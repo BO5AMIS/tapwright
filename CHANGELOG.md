@@ -32,6 +32,21 @@ Picture first, round 1. Runner 15 as before.
 - An action on such an app answers with what changed in the picture's text (`+` and `-` lines with `o` refs; a line
   read with a letter or two otherwise keeps its ref), or the whole text when most of it is new, and with the picture
   after it unless `screenshot: false` (as on a screen whose elements weren't read). `brief` cuts it to 12 lines.
+- Another app's notification text never reaches an answer (round PF2). On iOS 26.5 the route can name the app while a
+  banner shows, and a picture answer would have listed the banner's sender and message. Now a system layer over the app
+  is looked for in every answer made from the picture: the hit test's "banner over" of the last 8 s (asked only by a
+  touch's own check, never by a look), a banner's plate in the picture's top 220 pt (a panel whose two sides sit 8 pt in
+  from the screen's edges), the lock screen's large clock (Notification Center pulled down), and text that appeared in
+  the top 220 pt while the rest of the screen stayed and nothing you did explains it (no touch there, no `back`). Its
+  lines are never listed (no `o` ref, no `+`/`-` line), never matched by a `{text}` touch or a `wait_for` text, never
+  taken for the app's back button, and nothing of their words is kept (only a keyed digest and the place, to tell
+  whether the layer is still there). Lines inside a plate are cut; otherwise every line of the top 220 pt is, the app's
+  own title included, and the answer says `Note: a notification or a system panel covers the top of the screen, so the
+  text there is not shown (no sender, no content) …`; over Notification Center every line is (`Note: Notification
+  Center, Control Center or the lock screen covers the app …`). A layer found by text that appeared, or by its plate,
+  stays found while one of its lines is still there, 12 s at most. An `o` ref or a `{text}` that only a layer covers now
+  is refused `covered` with the banner's words, nothing touched; the quick flick up that sends a banner away stays a
+  swipe by points. A cut-short tree's picture lines (a fast app's) follow the same rule.
 
 ## 2.0.4
 
