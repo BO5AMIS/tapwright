@@ -106,6 +106,9 @@ class ClientView:
     logs_mark: dict = field(default_factory=dict)  # app: its log ring's count when this session last read logs (or first saw it)
     done_taken_back: str | None = None  # what a Done key's new line taken back says, for the refusal that follows
     road_known: bool | None = None
+    # (2.1.0, picture first) the agent's newest answer was made from the screen's picture, not its elements: the app's
+    # bundle id and the text lines it listed as o refs (daemon.PictureSeen); None after an answer that listed elements
+    picture: object | None = None
 
 
 class Controller:

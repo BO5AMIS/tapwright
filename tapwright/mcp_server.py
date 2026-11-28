@@ -141,7 +141,7 @@ class TapwrightServer(MCPServer):
 
 
 TARGET_SHORT = "Exactly one of ref, id, label, text, or x with y; index picks among matches."  # (1.9.0 round 2, eager only)
-ROUND2_ARGS = {"logs": ("all",)}  # (1.9.0 round 2) arguments 1.8.5's listing didn't have
+ROUND2_ARGS = {"logs": ("all",), "look": ("elements",)}  # (1.9.0 round 2; 2.1.0: look's elements) arguments 1.8.5's listing didn't have
 NEW_TOOLS_200 = ("pinch",)  # (2.0) tools 1.8.5's listing didn't have: left out of the lazy and --no-hints listing
 NEW_VALUES_200 = {"press_button": {"name": ("lock",)}}  # (2.0) values 1.8.5's listing didn't offer
 # (2.0) arguments whose default became "unset" (the daemon decides: an action's picture where a tree was cut short, a
@@ -306,9 +306,13 @@ async def _tool(tool: str, /, **args) -> CallToolResult:
 
 
 @server.tool(annotations=READ_ONLY, description=describe("look"), structured_output=False)
-async def look(screenshot: bool = True, width: int = 600, labels: bool = False, ocr: bool | None = None) -> CallToolResult:
-    # (2.0) `ocr` unset: the daemon reads the picture's text by itself only where the tree was cut short; false: never
-    return await _tool("look", screenshot=screenshot, width=width, labels=labels, **({} if ocr is None else {"ocr": ocr}))
+async def look(screenshot: bool = True, width: int = 600, labels: bool = False, ocr: bool | None = None,
+               elements: Literal["all"] | None = None) -> CallToolResult:
+    # (2.0) `ocr` unset: the daemon reads the picture's text by itself only where the tree was cut short; false: never.
+    # (2.1.0) `elements: "all"`: the screen's elements read whole, waiting for a slow app (else an app not known to read
+    # fast is answered from its picture)
+    return await _tool("look", screenshot=screenshot, width=width, labels=labels, **({} if ocr is None else {"ocr": ocr}),
+                       **({} if elements is None else {"elements": elements}))
 
 
 @server.tool(description=describe("tap"), structured_output=False)

@@ -1,0 +1,492 @@
+"""Tapwright 2.1.0, round PF1: the picture-first look. An app not known to read fast (session.AppSpeed) is answered from
+the screen's picture (the phone's Vision text, as o refs) with no tree read in the call; one short tree read may follow
+when the runner is idle, and a whole one is kept for the next call while the screen still looks the same."""
+import asyncio
+
+import pytest
+
+from fakes import DescribingSession, FrameFeeder, button
+from test_daemon import finish, make, started
+
+from tapwright import daemon as daemon_module
+from tapwright import ocr
+from tapwright import session as session_module
+from tapwright import ui
+from tapwright.control import Refused
+from tapwright.session import AppSpeed, BonusRead, Front, FRONT_APP
+
+SHOP = "com.example.shop"
+LINES = [ocr.Seen("12:31", (42.0, 19.0, 75.0, 19.0), 1.0),  # the phone's clock: never listed
+         ocr.Seen("Search products", (20.0, 110.0, 350.0, 36.0), 0.9),
+         ocr.Seen("Groceries", (24.0, 240.0, 96.0, 20.0), 1.0)]
+LATE_XML = ('<AppiumAUT><XCUIElementTypeApplication type="XCUIElementTypeApplication" name="Shop" label="Shop" '
+            f'bundleId="{SHOP}" x="0" y="0" width="400" height="800"/></AppiumAUT>')
+
+
+def run(go):
+    asyncio.run(go())
+
+
+class PictureSession(DescribingSession):
+    """A runner with the phone's OCR (route version 9), the front route (Session.front_state), AppSpeed, the short read
+    (bonus_tree) and the late tree (preread: the next read takes it instead of the tree)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.speed = AppSpeed()
+        self.app = ("Shop", SHOP)
+        self.scale = 3.0
+        self.tree = [button("e1", "Groceries", "groceries")]
+        self.late_tree = [button("e1", "Groceries", "groceries"), button("e2", "Cart", "cart")]
+        self.runner_text = list(LINES)
+        self.tw_version = 9
+        self.front_now: Front | None = Front(FRONT_APP, SHOP)
+        self.preread: str | None = None
+        self.bonus = BonusRead(None, 520.0, "cut short (root)")
+        self.bonus_delay = 0.0
+        self.bonus_asks: list = []
+        self.bonus_running = False
+
+    async def front_state(self):
+        self._record("front")
+        return self.front_now
+
+    def _take(self) -> bool:
+        if self.preread is None:
+            return False
+        self.preread = None
+        self._record("late")
+        return True
+
+    async def look(self, screenshot=True):
+        if self._take():
+            saved, self.tree = self.tree, self.late_tree
+            try:
+                return await super().look(screenshot)
+            finally:
+                self.tree = saved
+        return await super().look(screenshot)
+
+    async def snapshot(self, keyboard=False, timeout=None):
+        if self._take():
+            saved, self.tree = self.tree, self.late_tree
+            try:
+                return await super().snapshot(keyboard, timeout)
+            finally:
+                self.tree = saved
+        return await super().snapshot(keyboard, timeout)
+
+    async def refresh(self, timeout=None):
+        if self._take():
+            saved, self.tree = self.tree, self.late_tree
+            try:
+                return await super().refresh(timeout)
+            finally:
+                self.tree = saved
+        return await super().refresh(timeout)
+
+    async def bonus_tree(self, bundle, budget_ms, grace):
+        self.bonus_asks.append((bundle, budget_ms))
+        self._record("bonus_tree")
+        self.bonus_running = True
+        try:
+            await asyncio.sleep(self.bonus_delay)
+        finally:
+            self.bonus_running = False
+        return self.bonus
+
+    def tree_reads(self) -> int:
+        return sum(1 for c in self.calls if c in ("look", "snapshot", "refresh"))
+
+
+def fast(s: PictureSession, bundle=SHOP) -> None:
+    for _ in range(session_module.FAST_READS):
+        s.speed.note(bundle, True, 300.0)
+
+
+@pytest.fixture
+def quick_bonus(monkeypatch):
+    monkeypatch.setattr(daemon_module, "BONUS_DELAY", 0.01)
+
+
+async def idle(d, s, until=lambda: True, rounds=200):
+    for _ in range(rounds):
+        await asyncio.sleep(0.01)
+        if until() and (d._bonus_task is None or d._bonus_task.done()):
+            return
+
+
+# ---- AppSpeed ----
+
+def test_an_app_is_fast_only_while_its_last_three_reads_were_whole_within_a_second():
+    speed = AppSpeed()
+    assert not speed.fast(SHOP)  # never read
+    speed.note(SHOP, True, 300)
+    speed.note(SHOP, True, 900)
+    assert not speed.fast(SHOP)  # two are not three
+    speed.note(SHOP, True, 999)
+    assert speed.fast(SHOP)
+    speed.note(SHOP, True, 1400)  # whole, but slow
+    assert not speed.fast(SHOP)
+    for _ in range(2):
+        speed.note(SHOP, True, 200)
+    assert not speed.fast(SHOP)  # the slow one is still among the last three
+    speed.note(SHOP, True, 200)
+    assert speed.fast(SHOP)
+    speed.note(SHOP, False, 100)  # cut short, however quickly
+    assert not speed.fast(SHOP) and speed.row(SHOP) == [True, True, False]
+
+
+# ---- the look's order ----
+
+def test_a_fast_app_is_looked_at_as_before(quick_bonus):
+    async def go():
+        s = PictureSession()
+        fast(s)
+        d = make(s)
+        stop, task = await started(d)
+        r = await d.run_tool("a", "look", {"screenshot": False})
+        assert r["text"].splitlines()[:2] == ["Screen 400x800 pt @3x · 1 elements", f"App: Shop ({SHOP})"]
+        assert 'e1 button "Groceries"' in r["text"] and s.text_levels == [] and "look" in s.calls
+        await idle(d, s)
+        assert s.bonus_asks == []  # (no picture answer: nothing wanted)
+        await finish(stop, task)
+    run(go)
+
+
+def test_a_slow_app_is_answered_from_its_picture_with_no_tree_read_in_the_call(quick_bonus):
+    async def go():
+        s = PictureSession()
+        s.speed.note(SHOP, False, 1500)
+        d = make(s)
+        stop, task = await started(d)
+        before = s.tree_reads()
+        began = asyncio.get_running_loop().time()
+        r = await d.run_tool("a", "look", {"screenshot": False})
+        assert asyncio.get_running_loop().time() - began < 1.0
+        assert s.tree_reads() == before and "bonus_tree" not in s.calls  # nothing of the tree asked in the call
+        lines = r["text"].splitlines()
+        assert lines[:3] == ["Screen 400x800 pt @3x · 2 texts in the picture", f"App: Shop ({SHOP})",
+                             daemon_module.PICTURE_HEAD]
+        assert lines[3:5] == ['o1 "Search products" @20,110 350x36', 'o2 "Groceries" @24,240 96x20']  # (not the clock)
+        assert "Elements: none" not in r["text"] and "within the time given" not in r["text"]
+        assert s.text_levels == ["accurate"] and s.calls.count("front") == 2  # front, text, front
+        view = d.control.client("a")
+        assert view.ocr == {"o1": LINES[1].center, "o2": LINES[2].center}
+        await finish(stop, task)
+    run(go)
+
+
+def test_a_new_app_is_answered_from_its_picture_and_a_screen_with_no_text_says_so(quick_bonus):
+    async def go():
+        s = PictureSession()
+        s.runner_text = [LINES[0]]  # only the phone's clock
+        d = make(s)
+        stop, task = await started(d)
+        r = await d.run_tool("a", "look", {"screenshot": False})
+        assert daemon_module.PICTURE_EMPTY in r["text"].splitlines() and "Elements: none" not in r["text"]
+        assert s.tree_reads() == 0
+        await finish(stop, task)
+    run(go)
+
+
+def test_no_picture_answer_when_the_front_route_cant_name_the_app_or_it_changes(quick_bonus):
+    async def go():
+        s = PictureSession()
+        s.front_now = Front(session_module.FRONT_OVER, SHOP)  # something of the system over the app
+        d = make(s)
+        stop, task = await started(d)
+        r = await d.run_tool("a", "look", {"screenshot": False})
+        assert 'e1 button "Groceries"' in r["text"] and s.text_levels == []  # the tree, as before
+        await finish(stop, task)
+    run(go)
+
+
+def test_look_elements_all_reads_the_tree_with_the_long_budget_allowed(quick_bonus):
+    async def go():
+        s = PictureSession()
+        seen: list = []
+        plain = s.look
+
+        async def look(screenshot=True):
+            seen.append(session_module.LONG_READS.get())
+            return await plain(screenshot)
+        s.look = look
+        d = make(s)
+        stop, task = await started(d)
+        r = await d.run_tool("a", "look", {"screenshot": False, "elements": "all"})
+        assert 'e1 button "Groceries"' in r["text"] and s.text_levels == [] and seen == [True]
+        with pytest.raises(Refused) as e:
+            await d.run_tool("a", "look", {"elements": "some"})
+        assert e.value.code == "bad_params"
+        fast(s)
+        await d.run_tool("a", "look", {"screenshot": False})
+        assert seen == [True, False]  # a plain look of a fast app: no 8 s long read
+        await finish(stop, task)
+    run(go)
+
+
+# ---- the short read after the answer, and the late tree ----
+
+def test_a_whole_late_read_is_used_by_the_next_call_while_the_picture_matches(quick_bonus):
+    async def go():
+        s = PictureSession()
+        s.bonus = BonusRead(LATE_XML, 300.0)
+        d = make(s)
+        stop, task = await started(d)
+        feeder = FrameFeeder(d.hub).start(then=b"A")
+        await asyncio.sleep(0.05)
+        await d.run_tool("a", "look", {"screenshot": False})
+        await idle(d, s, lambda: d._late is not None)
+        assert s.bonus_asks == [(SHOP, daemon_module.BONUS_MS)] and d._late is not None
+        assert s.speed.row(SHOP) == []  # (the fake's bonus_tree doesn't note; the real one does: its own test)
+        r = await d.run_tool("a", "look", {"screenshot": False})
+        assert "late" in s.calls and 'e2 button "Cart"' in r["text"]  # the late tree, no read asked
+        assert "Note: elements read" in r["text"] and s.text_levels == ["accurate"]
+        # an id the picture answer couldn't know is found in the late tree while the screen still looks the same
+        await d.run_tool("a", "look", {"screenshot": False})  # (the late tree again: still alike)
+        assert s.calls.count("late") == 2
+        await feeder.stop()
+        await finish(stop, task)
+    run(go)
+
+
+def test_a_late_read_is_ignored_once_the_picture_changed(quick_bonus):
+    async def go():
+        s = PictureSession()
+        s.bonus = BonusRead(LATE_XML, 300.0)
+        d = make(s)
+        stop, task = await started(d)
+        feeder = FrameFeeder(d.hub).start(then=b"A")
+        await asyncio.sleep(0.05)
+        await d.run_tool("a", "look", {"screenshot": False})
+        await idle(d, s, lambda: d._late is not None)
+        assert d._late is not None
+        feeder.then = b"B"  # another screen now
+        await asyncio.sleep(0.05)
+        r = await d.run_tool("a", "look", {"screenshot": False})
+        assert "late" not in s.calls and r["text"].splitlines()[2] == daemon_module.PICTURE_HEAD
+        assert d._late is None
+        await feeder.stop()
+        await finish(stop, task)
+    run(go)
+
+
+def test_a_cut_short_read_stops_short_reads_of_that_app_for_a_minute(quick_bonus):
+    async def go():
+        s = PictureSession()  # its bonus read comes back cut
+        d = make(s)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        await idle(d, s, lambda: SHOP in d._bonus_off)
+        until, span = d._bonus_off[SHOP]
+        assert span == daemon_module.BONUS_OFF and len(s.bonus_asks) == 1
+        await d.run_tool("a", "look", {"screenshot": False})
+        await idle(d, s)
+        assert len(s.bonus_asks) == 1  # none within the minute
+        d._bonus_off[SHOP] = (0.0, span)  # the minute has passed
+        await d.run_tool("a", "look", {"screenshot": False})
+        await idle(d, s, lambda: len(s.bonus_asks) == 2)
+        assert len(s.bonus_asks) == 2 and d._bonus_off[SHOP][1] == 2 * daemon_module.BONUS_OFF  # (doubled)
+        await finish(stop, task)
+    run(go)
+
+
+def test_a_call_that_comes_during_the_short_read_waits_half_a_second_at_most(quick_bonus):
+    async def go():
+        s = PictureSession()
+        s.bonus_delay = 3.0  # the runner keeps the read past its budget
+        d = make(s)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        await idle(d, s, lambda: s.bonus_running, rounds=100)
+        assert s.bonus_running
+        loop = asyncio.get_running_loop()
+        began = loop.time()
+        await d.run_tool("a", "look", {"screenshot": False})
+        waited = loop.time() - began
+        assert waited < daemon_module.BONUS_MS / 1000 + 0.3  # the read's 500 ms at most, then the call goes on
+        d._bonus_task.cancel()
+        await asyncio.gather(d._bonus_task, return_exceptions=True)
+        await finish(stop, task)
+    run(go)
+
+
+def test_no_short_read_during_a_run_or_while_a_settle_is_owed(quick_bonus):
+    async def go():
+        s = PictureSession()
+        s.bonus = BonusRead(LATE_XML, 300.0)  # (whole: no pause of the short reads after the first)
+        d = make(s)
+        stop, task = await started(d)
+        asked_during: list = []
+        plain = s.bonus_tree
+
+        async def bonus_tree(bundle, budget_ms, grace):
+            asked_during.append(d._calls_now)
+            return await plain(bundle, budget_ms, grace)
+        s.bonus_tree = bonus_tree
+        await d.run_tool("a", "look", {"screenshot": False})
+        await idle(d, s, lambda: bool(asked_during))
+        asked_during.clear()
+        await d.run_tool("a", "run", {"steps": [{"tool": "tap", "target": {"x": 72, "y": 250}},
+                                                {"tool": "wait", "seconds": 0.3},
+                                                {"tool": "tap", "target": {"x": 72, "y": 250}}]})
+        await idle(d, s)
+        # the tap's answer wanted a short read; it would have gone out during the wait step if the run's steps were
+        # separate calls. None went out while the run ran (and after it, a settle is owed: none then either)
+        assert d._bonus_want is None and all(n == 0 for n in asked_during) and asked_during == []
+        d.unsettled = True  # a `look: false` action's settle is owed
+        d._bonus_want = (SHOP, 0.0)
+        assert d._bonus_idle(SHOP) == "a settle is owed"
+        d.unsettled = False
+        await finish(stop, task)
+    run(go)
+
+
+# ---- targets on a picture answer ----
+
+def test_an_id_on_a_picture_answer_without_a_late_read_is_not_found_with_words_for_o_refs(quick_bonus):
+    async def go():
+        s = PictureSession()
+        d = make(s)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        before = s.tree_reads()
+        with pytest.raises(Refused) as e:
+            await d.run_tool("a", "tap", {"target": {"id": "cart"}})
+        assert e.value.code == "not_found" and "o ref" in str(e.value) and s.tree_reads() == before
+        await finish(stop, task)
+    run(go)
+
+
+def test_an_id_on_a_picture_answer_with_a_late_read_is_found_in_it(quick_bonus):
+    async def go():
+        s = PictureSession()
+        s.bonus = BonusRead(LATE_XML, 300.0)
+        d = make(s)
+        stop, task = await started(d)
+        feeder = FrameFeeder(d.hub).start(then=b"A")
+        await asyncio.sleep(0.05)
+        await d.run_tool("a", "look", {"screenshot": False})
+        await idle(d, s, lambda: d._late is not None)
+        r = await d.run_tool("a", "tap", {"target": {"id": "cart"}, "look": False})
+        assert r["text"].startswith('Tapped e2 button "Cart"') and "late" in s.calls
+        await feeder.stop()
+        await finish(stop, task)
+    run(go)
+
+
+def test_a_text_on_a_picture_answer_is_found_in_the_picture_with_no_tree_read(quick_bonus):
+    async def go():
+        s = PictureSession()
+        d = make(s)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        before = s.tree_reads()
+        r = await d.run_tool("a", "tap", {"target": {"text": "Groceries"}, "look": False})
+        assert r["text"].startswith("Tapped (72, 250).") and s.tree_reads() == before
+        await finish(stop, task)
+    run(go)
+
+
+# ---- an action's answer on a slow app ----
+
+def test_an_action_on_a_slow_app_answers_what_changed_in_the_picture(quick_bonus):
+    async def go():
+        s = PictureSession()
+        d = make(s)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        s.runner_text = [LINES[1], ocr.Seen("Groceries", (26.0, 243.0, 96.0, 20.0), 1.0),  # moved 3 pt: the same
+                         ocr.Seen("Added to cart", (20.0, 600.0, 200.0, 20.0), 1.0)]
+        before = s.tree_reads()
+        r = await d.run_tool("a", "tap", {"target": {"ref": "o2"}, "screenshot": False})
+        lines = r["text"].splitlines()
+        # (the o ref's check before the touch reads the picture again: the line 3 pt lower is where it is touched)
+        assert lines[0].startswith("Tapped (74, 253).") and s.tree_reads() == before
+        assert '+ o3 "Added to cart" @20,600 200x20' in lines and not any(line.startswith("-") for line in lines)
+        assert "Elements: none" not in r["text"] and any(line.startswith("Settled in") for line in lines)
+        view = d.control.client("a")
+        assert set(view.ocr) == {"o1", "o2", "o3"}  # the refs carry on, the new line has the next one
+        s.runner_text = [LINES[1]]
+        r = await d.run_tool("a", "tap", {"target": {"ref": "o1"}, "screenshot": False})
+        assert '- o2 "Groceries"' in r["text"] and '- o3 "Added to cart"' in r["text"]
+        await finish(stop, task)
+    run(go)
+
+
+def test_an_action_on_a_fast_app_reads_its_tree_as_before(quick_bonus):
+    async def go():
+        s = PictureSession()
+        fast(s)
+        d = make(s)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        r = await d.run_tool("a", "tap", {"target": {"ref": "e1"}, "screenshot": False})
+        assert r["text"].startswith('Tapped e1 button "Groceries"') and s.text_levels == []
+        await finish(stop, task)
+    run(go)
+
+
+# ---- the session's short read ----
+
+def test_the_sessions_short_read_keeps_nothing_a_calls_read_keeps():
+    from test_vision_200 import V9Runner, _app
+    runner = V9Runner()
+    runner.trees = [{"token": "t9", "tree": _app(SHOP, "Shop", [{"t": "Button", "n": "cart", "l": "Cart",
+                                                                  "r": [0, 0, 10, 10]}]),
+                     "tier": "full", "truncated": False}]
+    s = session_module.Session(runner)
+    s.sid, s.tw_version = "S", 11
+    s.last_tier, s.last_compact = "root", ("old", "<old/>")
+    got = asyncio.run(s.bonus_tree(SHOP, 500, 1.0))
+    assert got.source is not None and "cart" in got.source and got.took_ms >= 0
+    assert (s.last_tier, s.last_compact) == ("root", ("old", "<old/>"))  # nothing of a call's read changed
+    assert s.speed.row(SHOP) == [True]
+    assert runner.paths("/wda/tw/tree") == ["/wda/tw/tree?budget=500&path=direct&attrs=lean"]
+    runner.trees = [{"token": "t9", "tree": _app(SHOP, "Shop"), "tier": "root", "truncated": True}]
+    got = asyncio.run(s.bonus_tree(SHOP, 500, 1.0))
+    assert got.source is None and "cut short" in got.why and s.speed.row(SHOP) == [True, False]
+    s.sid = None
+    assert asyncio.run(s.bonus_tree(SHOP, 500, 1.0)).why == "no session"  # (never starts one)
+
+
+def test_a_preread_is_taken_once_instead_of_the_tree():
+    from test_vision_200 import V9Runner
+    runner = V9Runner()
+    s = session_module.Session(runner)
+    s.preread = LATE_XML
+    assert asyncio.run(s._source()) == LATE_XML and s.preread is None and s.last_tier == "full"
+    assert runner.paths("/wda/tw/tree") == []
+
+
+def test_a_budgeted_read_teaches_app_speed(monkeypatch):
+    from test_vision_200 import V9Runner, _app
+    monkeypatch.setattr(session_module.store, "load_state", lambda: {"runner_id": "runner"})
+    monkeypatch.setattr(session_module, "FAST_READ", "1")
+    runner = V9Runner()
+    runner.trees = [{"token": "t1", "tree": _app(SHOP, "Shop"), "tier": "full", "truncated": False}]
+    s = session_module.Session(runner)
+    for _ in range(3):
+        asyncio.run(s.refresh())
+        s.last_compact = None  # (a whole read each time, not "unchanged")
+    assert s.speed.fast(SHOP)
+
+
+def test_ocr_false_reads_the_tree_and_personal_mode_wants_no_read_of_an_app_it_wasnt_given(quick_bonus):
+    async def go():
+        s = PictureSession()
+        d = make(s)
+        stop, task = await started(d)
+        r = await d.run_tool("a", "look", {"screenshot": False, "ocr": False})
+        assert 'e1 button "Groceries"' in r["text"] and s.text_levels == []  # never the picture's text
+        token = daemon_module._GIVEN.set({"com.example.other": "Other"})
+        try:
+            d._want_bonus(SHOP)
+            assert d._bonus_want is None
+            d._want_bonus("com.example.other")
+            assert d._bonus_want is not None and d._bonus_want[0] == "com.example.other"
+        finally:
+            daemon_module._GIVEN.reset(token)
+        await finish(stop, task)
+    run(go)

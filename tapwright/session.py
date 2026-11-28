@@ -3,6 +3,7 @@ holds the connection and WebDriverAgent's session, connecting on first use."""
 import asyncio
 import base64
 import binascii
+import collections
 import contextvars
 import io
 import math
@@ -229,6 +230,10 @@ READ_OWNER: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("t
 # (2.0.3 round S, the practice S-F1) a read made for an action's own use right before its input (type_text's look for its
 # field): the normal budget only, no long try. One such read during type_text on a busy app cost the keys 8 s
 NO_LONG: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_no_long", default=False)
+# (2.1.0, picture first) may this read have the long budget? The daemon sets False for a look's and an action's reads:
+# the 8 s read stays for audit, explore, wait_for and `look {"elements": "all"}`, whose callers wait for it knowingly.
+# Unlike NO_LONG, the read budgets learn from such a read as from any
+LONG_READS: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_long_reads", default=True)
 # (round S, S-F1) the words of a tree read cut while the app was busy redrawing (XCTest lost the application element
 # mid-read): it says nothing about whether the screen reads, so a long read cut so isn't counted in the app's row
 BUSY_WHY = "is not present in the current view anymore"
@@ -621,6 +626,49 @@ class ReadBudget:
         # (review R203 H2) not `_readable`, `_long_cut`, `_long_misses`, `_long_backoff` nor `_long_pics`: a reconnect changes nothing about an app's
         # screens, and a
         # paused video that restarted the runner was given a new 8 s try every time
+
+
+# (2.1.0, picture first) an app is "fast" while its last FAST_READS tree reads each came back whole within FAST_READ_MS:
+# a look of it reads the tree first, as before. Any other app (one not read yet, a slow one, one cut short) is answered
+# from the screen's picture first (the phone's Vision: about 0.3 s whatever the app does), with no tree read in the call
+FAST_READS = 3
+FAST_READ_MS = 1000.0
+
+
+class AppSpeed:
+    """(2.1.0) Per app, whether its recent tree reads came back whole and fast: the last FAST_READS reads of each bundle
+    id, each one True when it was whole within FAST_READ_MS. Kept for the service's life (a reconnect changes nothing
+    about an app's screens). One slow or cut read makes the app slow until FAST_READS fast ones in a row again, so an app
+    on the edge doesn't flip between the two kinds of answer at every call."""
+
+    def __init__(self, reads: int = FAST_READS, within_ms: float = FAST_READ_MS) -> None:
+        self.reads, self.within_ms = reads, within_ms
+        self._rows: dict[str, collections.deque[bool]] = {}
+
+    def note(self, bundle: str | None, whole: bool, took_ms: float | None) -> None:
+        """A tree read of `bundle` came back (`whole`: its tier was full) after `took_ms` (None: not timed: not fast)."""
+        if not bundle:
+            return
+        row = self._rows.setdefault(bundle, collections.deque(maxlen=self.reads))
+        row.append(bool(whole) and took_ms is not None and took_ms <= self.within_ms)
+
+    def fast(self, bundle: str | None) -> bool:
+        """Did the last `reads` reads of `bundle` each come back whole within `within_ms`?"""
+        row = self._rows.get(bundle) if bundle else None
+        return row is not None and len(row) >= self.reads and all(row)
+
+    def row(self, bundle: str | None) -> list[bool]:
+        """The kept reads of `bundle`, oldest first (for the trace and the tests)."""
+        return list(self._rows.get(bundle) or ()) if bundle else []
+
+
+@dataclass(frozen=True)
+class BonusRead:
+    """(2.1.0) What one short tree read after a picture answer got: the XML when it came back whole and of the app it
+    was for (else None), how long it took, and why it gave nothing (a word for the log)."""
+    source: str | None
+    took_ms: float
+    why: str = ""
 
 
 SHORT_SETTLE = 0.5  # seconds an action's settle may wait on a screen that never stands still (SettleCap)
@@ -1098,6 +1146,11 @@ class Session:
         self.last_tier = "full"
         self.last_why = ""
         self.budgets = ReadBudget()
+        # (2.1.0) which apps read whole and fast (AppSpeed): a look of any other app answers from its picture first
+        self.speed = AppSpeed()
+        # (2.1.0) a whole tree read after a picture answer (the daemon's late read), handed to the next read of this
+        # session instead of asking the runner, while the screen still looks the same: taken by _source once
+        self.preread: str | None = None
         # (2.0.3, brief Q fix 3) apps whose slowness a call's answer was told of (LONG_NOTE): not again until a long read
         # of the app is cut (_long_read); a session's own memory, kept through reconnects as the budgets are
         self.slow_told: set[str] = set()
@@ -1394,6 +1447,12 @@ class Session:
         """The tree as WebDriverAgent's XML. A read normally takes about 0.2 s; one that hasn't answered within
         READ_CUT seconds is cut, and the phone is asked why: an app that is in front and doesn't answer
         accessibility queries is named (AppNotAnswering), so the caller can say so instead of waiting on it."""
+        if (pre := getattr(self, "preread", None)) is not None:
+            # (2.1.0) the daemon's late read, whole, of the screen that still looks the same: no request
+            self.preread = None
+            self.last_tier, self.last_why = "full", ""
+            self.last_source = pre
+            return pre
         try:
             # (asked a second time by _call when the first got no answer: a frozen app answers neither)
             began = time.monotonic()
@@ -1466,8 +1525,9 @@ class Session:
         # (2.0.3) a long read needs the caller's time for it (wait_for's reads may have less); the newest frame is kept
         # to compare with the one after a cut read (Daemon._still_across). Asked only when one could follow.
         # (round S, S-F1) a read for an action's own use right before its input: no long budget at all (NO_LONG)
-        slow = self.budgets.slow(bundle) and not NO_LONG.get()
-        bundle_long = self.budgets.long_on and timeout >= long_wait and not NO_LONG.get() and (
+        long_here = not NO_LONG.get() and LONG_READS.get()  # (2.1.0: not for a look's or an action's read)
+        slow = self.budgets.slow(bundle) and long_here
+        bundle_long = self.budgets.long_on and timeout >= long_wait and long_here and (
             bundle is None or slow or self.budgets.long_try(bundle))
         # (the lead, after the phone test) the newest frame is kept, to compare with the frame after a cut read; a slow
         # app's planned long read is given up only when something plays (Daemon._plays: the picture a second ago).
@@ -1779,6 +1839,8 @@ class Session:
             return None
         if value.get("unchanged") is True:
             if last is not None and last[0] == token:
+                if remember and budget_ms is not None:
+                    self._note_speed(_root_bundle(last[1]) or budget_for, True, (time.monotonic() - began) * 1000)
                 if long and remember:
                     named = _root_bundle(last[1]) or budget_for
                     # (2.0.3, re-check R203b N1) an unchanged answer to a long read is a whole one: it lifts the block
@@ -1823,6 +1885,7 @@ class Session:
                                                 budget_asked=budget_asked or budget_ms)
             busy = tier != "full" and BUSY_WHY in self.last_why
             if remember:
+                self._note_speed(_root_bundle(source) or budget_for, tier == "full", took_ms)
                 if long and busy and TRACE:
                     getattr(self.device, "log", lambda *a: None)(
                         f"trace long read of {budget_for} cut while the app was busy (its application element "
@@ -1837,6 +1900,55 @@ class Session:
         # a cut-short tree is no baseline for "unchanged": the next read asks for the whole tree again
         self.last_compact = (token, source) if tier == "full" else None
         return source
+
+    def _note_speed(self, bundle: str | None, whole: bool, took_ms: float | None) -> None:
+        """(2.1.0) A budgeted read of `bundle` answered: AppSpeed learns from it (a session made without __init__ in a
+        test has none)."""
+        speed = getattr(self, "speed", None)
+        if speed is not None:
+            speed.note(bundle, whole, took_ms)
+
+    async def bonus_tree(self, bundle: str, budget_ms: int, grace: float) -> BonusRead:
+        """(2.1.0) One short tree read of `bundle` after a picture answer: `budget_ms` on the runner (the direct way, the
+        lean set, as a short-budget read goes), waited for `grace` seconds past it, never asked again. It changes nothing
+        a call's read keeps (the newest tier, the "unchanged" token, the read budgets, the app read), so a call that
+        starts while it is out reads as if it never was; only AppSpeed learns from it. Never starts a session (a line
+        that is down is the heartbeat's to find). A dropped line is raised."""
+        if self.sid is None or self.tw_version < BOUNDED_VERSION:
+            return BonusRead(None, 0.0, "no session")
+        normal = self.budgets.normal_ms
+        read_path = tree_path(budget_ms, normal)
+        lean = self.tw_version >= 10 and TREE_ATTRS != "std" and read_path == "direct" and \
+            TREE_PATH_FORCED not in ("direct", "xctest")
+        query = [f"budget={int(budget_ms)}", f"path={read_path}", *(["attrs=lean"] if lean else [])]
+        began = time.monotonic()
+        try:
+            answer = await self._call("GET", f"{TREE_PATH}?{'&'.join(query)}", timeout=budget_ms / 1000 + grace,
+                                      once=True)
+        except Unanswered:
+            return BonusRead(None, (time.monotonic() - began) * 1000, "no answer in its time")
+        except ConnectionLost:
+            raise
+        except DeviceError as e:
+            return BonusRead(None, (time.monotonic() - began) * 1000, f"refused ({e})")
+        took = (time.monotonic() - began) * 1000
+        value = answer.get("value") if isinstance(answer, dict) else None
+        if not isinstance(value, dict) or value.get("unchanged") is True:
+            return BonusRead(None, took, "no tree in the answer")
+        tier = value.get("tier") if value.get("tier") in TIERS else "full"
+        if value.get("truncated") is True:
+            tier = "shallow"
+        try:
+            source = ui.xml_of_tree(value.get("tree"))
+        except ValueError:
+            return BonusRead(None, took, "unreadable")
+        named = _root_bundle(source)
+        if named not in (None, bundle):
+            return BonusRead(None, took, f"another app's tree ({named})")  # (a banner's: says nothing of the app)
+        self._note_speed(bundle, tier == "full", took)
+        if tier != "full":
+            return BonusRead(None, took, f"cut short ({tier})")
+        return BonusRead(source, took)
 
     async def read_center(self, timeout: float = READ_CUT) -> str:
         """Notification Center's tree (SpringBoard's) as XML, read once and kept nowhere: not as the last read, not as the

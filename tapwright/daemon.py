@@ -107,6 +107,26 @@ O_REF_STILL = 12.0
 O_REF_FRESH = 1.0
 OCR_HEAD = "Text in the picture (OCR; not elements; touch one by its ref, at its centre):"
 OCR_NONE = "Text in the picture (OCR): nothing beyond what the elements say."
+# (2.1.0, picture first) a look of an app not known to read fast (session.AppSpeed) answers from the screen's picture:
+# the phone's Vision reads its text (about 0.3 s whatever the app does) and no tree is read in the call. 0 turns it off
+PICTURE_FIRST = os.environ.get("TAPWRIGHT_PICTURE_FIRST", "1").strip() != "0"
+PICTURE_HEAD = "Read from the picture: the text the screen shows and where (o refs; touch one by its ref, or by {text}):"
+PICTURE_EMPTY = "Read from the picture: no text shows on this screen; the screenshot shows what is there."
+NOTE_PICTURE = ('this app\'s screen was answered from its picture, to answer fast; look {"elements": "all"} waits for '
+                "its elements.")
+NOTE_LATE = "elements read {seconds:.1f} s after the picture; the screen still looks the same."
+# (2.1.0) one short tree read after a picture answer, only while the runner is idle: at most BONUS_MS on the runner,
+# answered within BONUS_GRACE past that or given up. A call that comes meanwhile waits for it BONUS_MS at most from its
+# start, never more. A read that is cut or slow stops them for that app BONUS_OFF s, doubled for each such read in a row
+# up to BONUS_OFF_MAX. BONUS_DELAY: none starts sooner than this after an answer (a driver's next call often follows)
+BONUS_MS = 500
+BONUS_GRACE = 1.0
+BONUS_OFF, BONUS_OFF_MAX = 60.0, 600.0
+BONUS_DELAY = 0.15
+# (2.1.0) a picture line that moved less than this many points between two answers is the same line, its o ref kept
+PICTURE_SAME = 12.0
+NOT_FOUND_PICTURE = ("this screen was answered from its picture, so its elements (ids and labels) weren't read; touch "
+                     "the text it shows by its o ref or as {text}, or look {\"elements\": \"all\"} to read its elements.")
 # (2.0) the calls that need no read of the app: while one blocks even the runner's bounded routes (not-answering),
 # Daemon._frozen_tool is where they are answered once hands exist (it answers none yet: refused as in 1.10.0)
 FROZEN_TOOLS = frozenset({"look", "tap", "long_press", "swipe", "press_button"})
@@ -526,6 +546,27 @@ class StillMark:
     during the read can't push it out of the hub: CodeRabbit, PR #30). None: the picture before the read couldn't be
     judged (comparing it failed), which counts as a video: no long read (review R203c L3)."""
     frame: Frame | None
+
+
+@dataclasses.dataclass
+class PictureSeen:
+    """(2.1.0) An answer made from the screen's picture (ClientView.picture): the app in front as the front route named
+    it before and after the text was read, the lines listed (ref -> the line), and the generation then."""
+    bundle: str
+    lines: "dict[str, ocr.Seen]"
+    gen: int
+
+
+@dataclasses.dataclass
+class LateTree:
+    """(2.1.0) A whole tree read after a picture answer (the bonus read): kept with the frame it was read against, and
+    handed to the next call's read (Session.preread) while the newest frame still looks like that one and the same app is
+    in front."""
+    bundle: str
+    source: str
+    frame: Frame
+    after: float  # seconds from the picture answer to the tree's arrival (said in the look that uses it)
+    gen: int
 
 
 def _unlike_box(x: "Image.Image", y: "Image.Image") -> tuple[int, int, int, int] | None:
@@ -1144,6 +1185,14 @@ class Rescope(Refused):
         super().__init__("rescope", "the read doesn't say which app is in front")
 
 
+class _PictureOnly(Refused):
+    """(2.1.0) A {text} target on a screen the agent's last answer made from its picture, with no late tree of it kept:
+    act() reads no tree, and the text is looked for in the picture (_by_picture_text)."""
+
+    def __init__(self, said: str) -> None:
+        super().__init__("not_found", said)
+
+
 class DryRun(Refused):
     """A dry run's whole answer (`Would tap ...`), raised where the touch would go out. It is a Refused so the
     controller counts nothing as done: no new screen generation, so the agent's refs stay good."""
@@ -1528,6 +1577,15 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         self._no_done: set[tuple] = set()  # (app, place) where the keyboard showed no Done key (1.9.0, _press_done)
         self._no_dismiss: set[str] = set()  # apps whose keyboard WebDriverAgent couldn't dismiss (see _dismiss_keyboard_now)
         self._recording: dict[str, dict] = {}  # client id -> the recording in progress (AGENT-TOOLS §9.4)
+        # (2.1.0, picture first) agent calls running now (a `run` and its steps count as one span); the short tree read
+        # wanted after a picture answer (the app, when the picture was read); the one out, when it began; the apps it is
+        # stopped for (bundle id -> (until, span)); the whole tree it got, kept for the next call
+        self._calls_now = 0
+        self._bonus_want: "tuple[str, float] | None" = None
+        self._bonus_task: "asyncio.Task | None" = None
+        self._bonus_began = 0.0
+        self._bonus_off: dict[str, tuple[float, float]] = {}
+        self._late: LateTree | None = None
         # while a client records, its calls run one at a time: a check's guard, its save and its registration in the
         # recording are one step, so two overlapping checks can't both pass the guard (Codex, PR #3 cycle 6)
         self._record_locks: dict[str, asyncio.Lock] = {}
@@ -2554,11 +2612,21 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             raise Refused("busy", schedulelib.ADMISSION_BUSY)
         hint_token = _APP_HINT.set(app_hint)
         rules_token = _FLOOR_RULES.set(floor_rules) if floor_rules is not None else None  # (a nested call keeps its caller's)
+        # (2.1.0, picture first) a call, a `run` with its steps included, is one span: the short read after a picture
+        # answer goes out only once no call is running, and a call that comes while it is out waits BONUS_MS at most
+        self._calls_now += 1
+        if self._calls_now == 1:
+            self._bonus_want = None  # (only this call's own answer may want the short read)
         try:
+            if self._calls_now == 1:
+                await self._bonus_yield()
             with self._phone_use(client_id):
                 return await self._run_tool_counted(client_id, name, args, scope, policy, ux_rules, via, maps, dialog,
                                                     accounts, hints)
         finally:
+            self._calls_now -= 1
+            if self._calls_now == 0 and self._bonus_want is not None:
+                self._bonus_schedule()
             if rules_token is not None:
                 _FLOOR_RULES.reset(rules_token)
             _APP_HINT.reset(hint_token)
@@ -4534,6 +4602,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if target is None or target.kind not in ("id", "label", "text"):
             return False
         view = self.control.client(client_id)
+        if isinstance(view.picture, PictureSeen):
+            return False  # (2.1.0) no tree is read for it: the question comes first
         return view.opened or not self._current(view) or self._missing(view.items, target)
 
     def _scope_by_touch(self, name: str, args: dict) -> bool:
@@ -4604,6 +4674,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         earned: list[str] = []
         token = _REFLEXED.set(earned)
         traced = trace.begin(name)  # (None unless TAPWRIGHT_TRACE=1 and a touch tool)
+        # (2.1.0) an action's reads have no 8 s long budget (audit, explore's floor, wait_for and look's elements: all do)
+        long_reads = session_module.LONG_READS.set(False) if name in ACTIONS else None
         try:
             answer = await self._run_tool_core(client_id, name, args)
             if client_id in self._scrolled_first:  # the action scrolled to its target first (§16.2): the first line says so
@@ -4613,6 +4685,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 answer = {**answer, "text": "\n".join([first, *earned, *([rest] if sep else [])])}
             return answer
         finally:
+            if long_reads is not None:
+                session_module.LONG_READS.reset(long_reads)
             trace.end(traced)
             _REFLEXED.reset(token)
             self._scrolled_first.discard(client_id)
@@ -4710,12 +4784,28 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if name == "compare_screen":
             return await self._compare_screen(view, args, notes, client_id)
         if name == "look":
+            if args.get("elements") not in (None, "all"):
+                raise Refused("bad_params", f'elements must be "all" (or left out), not {args["elements"]!r}')
+            all_elements = args.get("elements") == "all"
             await self._settle_pending()
             no_ocr = bool(args.get("ocr")) and not self._ocr_possible()
             if no_ocr and not self._hints_wanted():
                 raise Refused("unsupported", ocr.INSTALL)  # (--no-hints: 1.8.5's refusal)
             view.ocr = {}  # refs o1… belong to one look with ocr: true, and go with the next look
-            answer = await self._look(view, shot, [], notes, paired=args.get("ocr") is not False)
+            late = None
+            if not all_elements and args.get("ocr") is None and self._picture_ready():
+                # (2.1.0) an app not known to read fast: its picture answers, with no tree read in the call
+                pictured = await self._picture_look(view, shot, notes)
+                if isinstance(pictured, dict):
+                    return pictured
+                if pictured == "late":
+                    late = self._late
+            view.picture = None
+            long_reads = session_module.LONG_READS.set(all_elements)  # (2.1.0: the 8 s read only when asked for)
+            try:
+                answer = await self._look(view, shot, [], notes, paired=args.get("ocr") is not False, late=late)
+            finally:
+                session_module.LONG_READS.reset(long_reads)
             # (2.0) the runner learns its routes with the look's read: now the runner's OCR may be known to be there
             no_ocr = no_ocr and not self._ocr_possible()
             # the agent sees what is in front now: typing without a target goes there (1.7.8, X item 4), and not into
@@ -4785,7 +4875,25 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 raise Refused("stale", "the screen changed since your last look (someone else used the "
                                        "phone); look again")
             self._read_root = None
-            if live:
+            late = None
+            if live and isinstance(view.picture, PictureSeen) and target.kind in ("id", "label", "text"):
+                # (2.1.0) the agent's last answer came from the picture: no tree is read in this call. An id or a label
+                # is looked for in the late tree of this screen when one is kept (the screen still looks the same),
+                # else not_found; a text is looked for in the picture (_PictureOnly), as on a screen read in part
+                late = self._late_for(view.picture.bundle)
+                if late is None:
+                    if target.kind == "text" and name in TEXT_BY_PICTURE:
+                        raise _PictureOnly(f"no element was read with text {target.text!r}")
+                    if target.kind != "text":
+                        value = getattr(target, target.kind)
+                        raise Refused("not_found", f"no element with {target.kind} {value!r}: {NOT_FOUND_PICTURE}")
+            if live and late is not None:
+                s.preread = late.source  # (the silent read takes it: no request)
+                try:
+                    await self._silent_read(view)
+                finally:
+                    s.preread = None
+            elif live:
                 # Resolve on the live tree. The agent's refs follow their elements onto it, so `e3` still
                 # means the same element when it moved. The view's freshness doesn't change: a person's
                 # action still makes refs stale, and `view.shown` (what the agent was told) stays put.
@@ -4999,6 +5107,12 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                                           "happened") from None
         except DryRun as e:  # nothing was sent: the answer is what would have been
             return _answer([str(e)], notes)
+        except _PictureOnly as e:
+            # (2.1.0) a text on a screen answered from its picture: looked for in the picture's text now, no tree read
+            by_picture = await self._by_picture_text(client_id, view, name, args, target)
+            if by_picture is not None:
+                return by_picture
+            raise Refused("not_found", f"{e}: {NOT_FOUND_PICTURE}") from None
         except Refused as e:
             if box.get("input"):  # (CodeRabbit, PR #26) a touch or key of this call went out before the refusal
                 view.ocr = {}
@@ -5154,6 +5268,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # Not when something lies off screen: the action's effect may be there, and only a read shows it
             view.read_at, view.read_mark = self.control.clock(), self._mark()
             view.unlooked = 0  # this block covers them: nothing changed since the list
+            if isinstance(view.picture, PictureSeen):
+                # (2.1.0) the picture answer's o refs stay: the frames show its screen unchanged
+                view.ocr = {ref: line.center for ref, line in view.picture.lines.items()}
+                view.ocr_text = {ref: line.text for ref, line in view.picture.lines.items()}
+                view.ocr_gen = view.picture.gen = self.control.generation
             if _health_sheet(view.items):  # iOS's own Health access sheet takes touches and changes nothing
                 notes = [*notes, NOTE_HEALTH]
             elif box.get("hint"):
@@ -10990,14 +11109,288 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         shoots = getattr(self.session, "shoots", None)
         return self._runner_reads_text() and callable(shoots) and bool(shoots())
 
+    # ---- (2.1.0) picture first: the look's order, and the short read after it ----
+    def _picture_ready(self) -> bool:
+        """Can an answer come from the screen's picture here: picture first is on, the runner reads text (route version 9)
+        and the session learns which apps read fast (Session.speed)?"""
+        return (PICTURE_FIRST and self._runner_reads_text()
+                and isinstance(getattr(self.session, "speed", None), session_module.AppSpeed))
+
+    def _late_for(self, bundle: str) -> LateTree | None:
+        """The kept late tree of `bundle` while the newest frame, fresh, still looks like the one it was read against;
+        dropped once it doesn't."""
+        late = self._late
+        if late is None or late.bundle != bundle:
+            return None
+        frame = self.hub.latest
+        if frame is None or self.hub.now_ms() - frame.at > FRESH_FRAME * 1000:
+            return None  # (no frame to judge by now: not used, kept for a moment the stream shows it again)
+        if not self._alike(frame, late.frame):
+            self._late = None
+            return None
+        return late
+
+    async def _picture_read(self, view, width: int | None):
+        """One turn of the phone's queue for a picture answer: what is in front (the front route), the screen's text with
+        its picture when `width` is given and the stream has no fresh frame (one request), and what is in front again.
+        Returns "fast" (the app reads fast: its tree is read as before), "late" (a late tree of this screen is kept: read
+        it), None (no picture answer here: no app plainly in front, the two questions disagree, or the text couldn't be
+        read; the tree is read as before), else (the front state, the lines, the picture or None)."""
+        s = self.session
+
+        async def turn():
+            self._mark_read(view)
+            before = await self._front_state_now()
+            if (before is None or before.kind != session_module.FRONT_APP or not before.app or before.guessed
+                    or before.app == SPRINGBOARD):
+                return None
+            if s.speed.fast(before.app):
+                return "fast"
+            if self._late_for(before.app) is not None:
+                return "late"
+            asked = self.hub.mono()
+            paired = getattr(s, "read_text_and_picture", None)
+            shoots = getattr(s, "shoots", None)
+            try:
+                if (width is not None and view.read_frame is None and callable(paired) and callable(shoots)
+                        and shoots()):
+                    seen, picture = await paired("accurate", width)
+                else:
+                    seen, picture = await s.read_text("accurate"), None
+            except (ConnectionLost, Refused):
+                raise
+            except Exception as e:  # noqa: BLE001 - the tree is read as before
+                self.log(f"picture first: the phone's OCR failed ({type(e).__name__}: "
+                         f"{self._redact(str(e))[:160]}): the tree is read instead")
+                return None
+            if self.unlocked_since(asked):  # (M1: an unlock's keypad is never read)
+                raise Refused("busy", UNLOCK_BUSY)
+            after = await self._front_state_now()
+            agreed = self._front_agreed(before, after, before.app)
+            if agreed is None or agreed.kind != session_module.FRONT_APP or agreed.app != before.app:
+                return None
+            return agreed, list(seen), picture
+        return await self._read(turn)
+
+    def _picture_lines(self, seen: "list[ocr.Seen]") -> "list[ocr.Seen]":
+        """The lines of a picture answer: below the status bar in portrait (the clock and the battery are the phone's)."""
+        width, height = self.session.screen
+        top = STATUS_BAR if height > width else 0.0
+        return [line for line in seen if line.rect[1] >= top]
+
+    def _picture_taken(self, view, front: "session_module.Front", lines: "dict[str, ocr.Seen]") -> tuple[str, str]:
+        """What the agent now knows after a picture answer: the app (front route), no elements, the o refs of `lines`.
+        Returns the app as (name, bundle id)."""
+        bundle = str(front.app)
+        app = (self._app_named(bundle), bundle)
+        gen = self.control.generation
+        self.session.app = app
+        view.seen_front, view.front_moved = front, ""
+        view.items = view.shown = []
+        self.session.items = []
+        view.shown_off = []
+        view.top_ref, view.app, view.seen = 0, app, gen
+        view.alert = view.alert_now = None
+        view.keyboard = view.read_keyboard = False
+        view.read_at, view.moved, view.dropped = self.control.clock(), False, False
+        view.unlooked = 0
+        view.left_by_call = False
+        view.tree, view.place = None, None
+        view.opened = False
+        view.ocr, view.ocr_gen = {ref: line.center for ref, line in lines.items()}, gen
+        view.ocr_text = {ref: line.text for ref, line in lines.items()}
+        view.picture = PictureSeen(bundle, dict(lines), gen)
+        return app
+
+    def _picture_head(self, app: tuple[str, str], count: int) -> list[str]:
+        """The header lines of a picture answer: the screen, the app, what the lines below are."""
+        scale = getattr(self.session, "scale", None)
+        w, h = self.session.screen
+        size = f"{round(w)}x{round(h)} pt" + (f" @{scale:g}x" if scale else "")
+        return [f"Screen {size} · {count} texts in the picture", f"App: {app[0]} ({app[1]})",
+                PICTURE_HEAD if count else PICTURE_EMPTY]
+
+    async def _picture_look(self, view, shot: "tuple[int, bool] | None", notes: list) -> "dict | str | None":
+        """(2.1.0) A look of an app not known to read fast: the screen's text from its picture, as o refs, with no tree read
+        in the call; one short read may follow once the runner is idle (_bonus_schedule). "late": a late tree of this
+        screen is kept (the caller reads it as a look reads); None: the look reads the tree as before."""
+        got = await self._picture_read(view, shot[0] if shot is not None else None)
+        if got is None or isinstance(got, str):
+            return got
+        front, seen, picture = got
+        listed = self._picture_lines(seen)
+        lines = {f"o{n}": line for n, line in enumerate(listed, 1)}
+        app = self._picture_taken(view, front, lines)
+        view.aimed_app = app
+        refs = [dataclasses.replace(line, text=ui.shown(line.text)).line(ref) for ref, line in lines.items()]
+        self._want_bonus(app[1])
+        answer = _answer([*self._picture_head(app, len(lines)), *refs], [*notes, NOTE_PICTURE])
+        return await self._add_shot(answer, view, shot, picture=picture)
+
+    def _picture_change(self, view, seen: "list[ocr.Seen]") -> tuple[list[str], dict]:
+        """(2.1.0) What changed between the agent's last picture answer and the text read now: `+` a new line (a new o ref),
+        `-` a line gone, a line that moved less than PICTURE_SAME points keeps its ref and isn't said. (the change lines,
+        the lines now by ref)."""
+        was = view.picture.lines if isinstance(view.picture, PictureSeen) else {}
+        top = max((int(ref[1:]) for ref in was), default=0)
+        now: dict = {}
+        kept: set[str] = set()
+        added: list[str] = []
+        for line in self._picture_lines(seen):
+            text = ui.norm_text(line.text)
+            same = next((ref for ref, old in was.items() if ref not in kept and ui.norm_text(old.text) == text
+                         and abs(old.center[0] - line.center[0]) < PICTURE_SAME
+                         and abs(old.center[1] - line.center[1]) < PICTURE_SAME), None)
+            if same is not None:
+                kept.add(same)
+                now[same] = line
+                continue
+            top += 1
+            ref = f"o{top}"
+            now[ref] = line
+            added.append(ref)
+        gone = [ref for ref in was if ref not in kept]
+        change = [*(f"- {ref} \"{ui.shown(was[ref].text)}\"" for ref in gone),
+                  *("+ " + dataclasses.replace(now[ref], text=ui.shown(now[ref].text)).line(ref) for ref in added)]
+        return change, dict(sorted(now.items(), key=lambda kv: (kv[1].rect[1], kv[1].rect[0])))
+
+    async def _picture_after(self, view, result: str, notes: list, tail: list) -> dict | None:
+        """(2.1.0) An action's answer on an app not known to read fast: its result line, then what changed in the
+        picture's text since the agent's last picture answer (the whole picture's text when that answer listed elements,
+        or most of it changed), then `Settled in` (`tail`) and the notes. None: the tree is read as before (the app reads
+        fast, a late tree of this screen is kept, or no picture answer could be made)."""
+        got = await self._picture_read(view, None)
+        if got is None or isinstance(got, str):
+            return None
+        front, seen, _ = got
+        before = view.picture if isinstance(view.picture, PictureSeen) and view.picture.bundle == front.app else None
+        change, now = self._picture_change(view, seen) if before is not None else ([], {})
+        whole = before is None or (bool(before.lines) and len(change) > len(before.lines))
+        if whole:
+            now = {f"o{n}": line for n, line in enumerate(self._picture_lines(seen), 1)}
+        app = self._picture_taken(view, front, now)
+        self._want_bonus(app[1])
+        if whole:
+            refs = [dataclasses.replace(line, text=ui.shown(line.text)).line(ref) for ref, line in now.items()]
+            body = [*self._picture_head(app, len(now)), *refs]
+        else:
+            body = change or [changes.NO_CHANGE]
+        return _answer([result, *body, *tail], notes)
+
+    def _want_bonus(self, bundle: str) -> None:
+        """A picture answer of `bundle` went out: one short read of it may follow once no call runs. Never of an app
+        personal mode wasn't given (its screen is withheld, and nothing of it is read)."""
+        given = _GIVEN.get()
+        self._bonus_want = (bundle, time.monotonic()) if given is None or bundle in given else None
+
+    async def _bonus_yield(self) -> None:
+        """(2.1.0) A call starts while the short read after a picture answer is out: it waits for that read BONUS_MS from
+        the read's start at most, never more. (The runner answers one request at a time: a request sent sooner would only
+        wait there.)"""
+        task = self._bonus_task
+        if task is None or task.done():
+            return
+        left = self._bonus_began + BONUS_MS / 1000 - time.monotonic()
+        if left <= 0:
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(task), left)
+        except asyncio.TimeoutError:
+            pass
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the read's own fault is its own
+            pass
+
+    def _bonus_schedule(self) -> None:
+        """After the last call ends: start the short read a picture answer wanted, BONUS_DELAY later, if the runner is
+        idle then."""
+        if self._bonus_task is not None and not self._bonus_task.done():
+            return
+        try:
+            self._bonus_task = asyncio.get_running_loop().create_task(self._bonus_run(), name="bonus read")
+        except RuntimeError:
+            self._bonus_want = None
+
+    def _bonus_idle(self, bundle: str) -> str:
+        """Why no short read may go out now ("" when one may): a call runs, a settle is owed, the phone isn't live or is
+        stuck or held, the app's reads are stopped, or the runner can't read with a budget."""
+        s = self.session
+        held = getattr(s, "_held", None)
+        off = self._bonus_off.get(bundle)
+        if self._calls_now:
+            return "a call is running"
+        if self.unsettled:
+            return "a settle is owed"
+        if self.state != "live" or self.stuck is not None:
+            return f"the phone is {self.state}"
+        if callable(held) and held():
+            return "the runner is held"
+        if self.control.paused:
+            return "paused"
+        if off is not None and time.monotonic() < off[0]:
+            return f"stopped for {off[0] - time.monotonic():.0f} s more"
+        if not callable(getattr(s, "bonus_tree", None)) or getattr(s, "tw_version", 0) < session_module.BOUNDED_VERSION:
+            return "no budgeted read on this runner"
+        return ""
+
+    async def _bonus_run(self) -> None:
+        """The short read after a picture answer (BONUS_MS on the runner), once the runner is idle. Whole, of the app and
+        of the picture still in front: kept as the late tree (the next call's read uses it while the screen looks the
+        same). Cut, slow, refused or silent: none for that app BONUS_OFF s, doubled for each such read in a row."""
+        try:
+            await asyncio.sleep(BONUS_DELAY)
+        except asyncio.CancelledError:
+            return
+        want, self._bonus_want = self._bonus_want, None
+        if want is None:
+            return
+        bundle = want[0]
+        if why := self._bonus_idle(bundle):
+            if session_module.TRACE:
+                self.log(f"trace no short read of {bundle}: {why}")
+            return
+        frame = self.hub.latest
+        gen = self.control.generation
+        self._bonus_began = time.monotonic()
+        try:
+            got = await self.session.bonus_tree(bundle, BONUS_MS, BONUS_GRACE)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 - a dropped line is the heartbeat's to find; this read is only a bonus
+            self.log(f"short read of {bundle} failed: {type(e).__name__}: {self._redact(str(e))[:160]}")
+            got = session_module.BonusRead(None, (time.monotonic() - self._bonus_began) * 1000, type(e).__name__)
+        if got.source is None or got.took_ms > session_module.FAST_READ_MS:
+            # cut, silent, refused, or whole but slow: none for this app for a while (doubling)
+            span = min(BONUS_OFF_MAX, self._bonus_off[bundle][1] * 2) if bundle in self._bonus_off else BONUS_OFF
+            self._bonus_off[bundle] = (time.monotonic() + span, span)
+            self.log(f"short read of {bundle}: {got.why or 'slow'} after {got.took_ms:.0f} ms; none for {span:.0f} s")
+        else:
+            self._bonus_off.pop(bundle, None)
+        if got.source is None or frame is None or self.control.generation != gen or not self._alike(self.hub.latest, frame):
+            return  # (nothing whole, or the screen moved while it was read: the tree may be of either picture)
+        self._late = LateTree(bundle, got.source, frame, time.monotonic() - want[1], gen)
+
     async def _look(self, view, shot: tuple[int, bool] | None, lines: list, notes: list,
-                    paired: bool = False) -> dict:
+                    paired: bool = False, late: LateTree | None = None) -> dict:
         """The agent's look: the tree read into its list, and the picture when `shot`. `paired`: a look whose text is
-        read with its picture in one request (_pairs_text) leaves the picture to _with_ocr."""
+        read with its picture in one request (_pairs_text) leaves the picture to _with_ocr. `late` (2.1.0): a whole tree
+        read after a picture answer, of the screen that still looks the same: the read takes it, no request."""
+        used_late = [False]
+
         async def read():
             self._mark_read(view)
             before = await self._front_state_now()  # (review RP2 H2: what is in front as the read begins)
-            text, image = await self.session.look(screenshot=False)
+            handed = (late is not None and before is not None and before.kind == session_module.FRONT_APP
+                      and before.app == late.bundle and self._late_for(late.bundle) is late)
+            if handed:
+                self.session.preread = late.source
+            try:
+                text, image = await self.session.look(screenshot=False)
+            finally:
+                used_late[0] = handed and getattr(self.session, "preread", None) is None
+                if handed:
+                    self.session.preread = None
             front, left = await self._front_answer(
                 self.session.last_alert is not None,
                 self._bannerish(getattr(self.session, "last_source", None), self._tier_now() != "full"))
@@ -11029,6 +11422,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             view.place = None
             return _answer(lines, [*notes, f"couldn't look afterwards: {str(e).rstrip('.')}."])
         text, mapped = self._mapped_look(view, text)
+        view.picture = None  # (2.1.0) this answer listed elements
+        if used_late[0] and late is not None:
+            notes = [*notes, NOTE_LATE.format(seconds=late.after)]
         if (over := self._over_line(view)) is not None:
             text = f"{over}\n{text}"
         if paired and self._pairs_text(view, shot):
@@ -11047,12 +11443,34 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         s = self.session
         shorter = _BRIEF.get()  # §13.4: the change block cut to 12 lines, a new screen as its actionable elements
         tail = [] if seconds is None else [settled_line(seconds)]
+        if snap is None and self._picture_ready():
+            # (2.1.0) an app not known to read fast: what changed is read from the picture, no tree in the call
+            try:
+                pictured = await self._picture_after(view, result, notes, tail)
+            except Refused:
+                raise
+            except Exception as e:  # noqa: BLE001 - as a read that failed
+                view.moved = True
+                return _answer([result, *tail], [*notes, f"couldn't look afterwards: {str(e).rstrip('.')}."])
+            if pictured is not None:
+                return pictured
+        # (2.1.0) a late tree of the screen that still looks the same: the read below takes it, no request
+        late = self._late if snap is None and self._late is not None and             self._late_for(self._late.bundle) is not None else None
+        view.picture = None  # (this answer lists elements)
         app_before, listed_before = view.app, view.shown
 
         async def read():
             self._mark_read(view)
             before = await self._front_state_now() if snap is None else None  # (review RP2 H2)
-            read_now = snap or await s.snapshot()  # `snap`: a read the caller already made (wait_for's last poll)
+            handed = (late is not None and before is not None and before.kind == session_module.FRONT_APP
+                      and before.app == late.bundle)
+            if handed:
+                s.preread = late.source
+            try:
+                read_now = snap or await s.snapshot()  # `snap`: a read the caller already made (wait_for's last poll)
+            finally:
+                if handed:
+                    s.preread = None
             front, left = await self._front_answer(
                 read_now.tree.alert is not None,
                 self._bannerish(getattr(s, "last_source", None), _cut_short(read_now.tree)))
@@ -11334,6 +11752,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         return text
 
     async def close(self) -> None:
+        if self._bonus_task is not None:  # (2.1.0: the short read after a picture answer)
+            self._bonus_task.cancel()
+            await asyncio.gather(self._bonus_task, return_exceptions=True)
         try:
             await asyncio.wait_for(self._clear_network(), 10)  # first: the phone is never left in a condition
         except Exception as e:
