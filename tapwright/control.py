@@ -60,6 +60,7 @@ class ClientView:
     seen: int = -1
     items: list = field(default_factory=list)
     back_before: "tuple | None" = None  # `back` with look false: (the newest frame, the tree's signature) before its touch
+    swiped_from: "Frame | None" = None  # (2.0.4) `back`'s edge swipe: the newest frame before it, to tell a screen that didn't change
     read_at: float = float("-inf")  # the clock when `items` was read
     moved: bool = False  # an action that returned no list ran since: the screen has probably changed
     ocr: dict[str, tuple[float, float]] = field(default_factory=dict)  # ref (o1…) -> centre, from the last OCR reading

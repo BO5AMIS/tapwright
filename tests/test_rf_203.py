@@ -161,11 +161,15 @@ def test_rf4_back_doesnt_tap_an_older_lists_corner_button_when_its_own_read_list
 
 
 def test_back_on_a_cut_read_doesnt_look_for_its_own_button():
+    """(2.0.4) With an agent's list that is no longer the screen (an action that returned no list ran since): a cut read of
+    `back`'s own can't prove "exactly one" and the list may be another screen, so it swipes, as 2.0.3 did for any cut read.
+    (With a list that is still the screen it takes the button from it: tests/test_204_back.py.)"""
     async def go():
         d = make()
         stop, task = await started(d)
         d.session.screen = UPRIGHT
         await looked(d, SEARCH)
+        d.control.client("a").moved = True
         d.session.tier = "shallow"  # back's own read is cut: "exactly one" can't be proven
         d.session.front_items = list(SEARCH)
         r = await d.run_tool("a", "back", {"look": False})

@@ -626,6 +626,8 @@ LOOP_TICK, LOOP_HELD, LOOP_SAY_EVERY = 0.05, 0.3, 10.0  # seconds: see Daemon._w
 WATCH_TICK, BATTERY_EVERY = 15.0, 300.0  # seconds: the watchdog's look at the state, and at the battery (§24.5)
 WATCH_NOTES = 5  # the watchdog's messages an agent's next answer carries at most
 BACK_STILL_PAUSE, BACK_STILL_TRIES = 0.3, 6  # see Daemon._still_back
+SWIPE_UNCHANGED = "no_action: the screen didn't change after back's edge swipe (it moved and came back, or never moved)"
+BACK_PATCH_PAD = 12.0  # (2.0.4) points around the agent's list's back button that must look as they did (_patch_alike)
 BACK_STILL_WAIT = 0.3  # (2.0, worker I) seconds `back` waits for fresh frames to prove its list's screen still (_back_from_list)
 BACK_FIRST_FRAME = 0.12  # ... of which at most this for the first one (about 3 frame gaps at the stream's rate)
 STILL_UNPROVEN = "the screen isn't proven still"
@@ -5041,7 +5043,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                                        early=box["mark"][0] if settle == CAP else None)
             self.unsettled = False
             if not moved.changed or await self._back_unchanged(view):
+                view.swiped_from = None
                 raise Refused("not_actionable", "no_action: nothing changed after back" + self._still_open())
+            if self._swipe_unchanged(view):
+                raise Refused("not_actionable", SWIPE_UNCHANGED + self._still_open())
         if not looks:
             view.unlooked += 0 if reads_only else 1
             if not reads_only:
@@ -5089,7 +5094,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if done.capped:
             notes = [*notes, NOTE_CAPPED.format(cap=settle)]
         if name == "back" and not done.changed:
+            view.swiped_from = None
             raise Refused("not_actionable", "no_action: nothing changed after back" + self._still_open())
+        if name == "back" and self._swipe_unchanged(view):
+            raise Refused("not_actionable", SWIPE_UNCHANGED + self._still_open())
         # a toggle that changed nothing on the stream is not trusted: the tree says whether the switch flipped
         # Never on the AirPlay video's word alone: a mirror that stalls repeats its last picture, which looks exactly
         # like a still screen, so "No visible change" could be false. Then the tree read decides (0.16 s).
@@ -9923,6 +9931,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         button. A bar without one is a root screen (or has only Cancel,
         Done and the like): nothing is tapped. The edge swipe is only for screens with no bar at all."""
         s = self.session
+        view.swiped_from = None
         listed = await self._back_from_list(view)
         back = listed if listed is not None else await self._still_back()
         if listed is not None:
@@ -9935,7 +9944,17 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         # and on a cut read "exactly one" can't be proven
         own_items = getattr(s, "front_items", None) or []
         whole = bool(own_items) and getattr(s, "last_tier", "full") == "full"
-        own = None if back.point is not None or back.hosted or not whole else ui.own_back(own_items, s.screen)
+        how, rtl = "", None
+        if back.point is not None or back.hosted:
+            own = None
+        elif whole:
+            own = ui.own_back(own_items, s.screen)
+        else:
+            # (2.0.4, phone 2026-11-28) `back`'s own read was cut (a shopping app's product page): its own list can't prove
+            # "exactly one", but the agent's last answer may have the button, and the picture shows one: a person taps that
+            own, how, rtl = await self._own_back_elsewhere(view)
+        if rtl is None:
+            rtl = ui.is_rtl([t for e in (own_items or view.items) for t in (e.label, e.value, e.text) if t])
         if own is not None and (word := self._needs_person(own)) is not None:
             # (review RF M1) a control a touch on which would need a person's OK is never `back`'s to tap
             raise Refused("not_actionable", f"no_action: the control in the corner, {self._own_back_line(view, own)}, "
@@ -9947,10 +9966,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # read as a layer in front sent `back` there, 15.7 s and four reads, and nothing went back). Shown, so it
             # is in front: the touch passes the same checks and the same banner wait as the bar's button.
             said = self._own_back_line(view, own)
+            if how == "picture":  # (2.0.4) no element: the text the picture shows in the corner, at its centre
+                said = f'"{own.label}" in the picture at {round(own.center[0])},{round(own.center[1])}'
             self._dry(a, f"Would tap the screen's back button: {said}.")
-            await self._back_before(view, a, listed is not None)
+            await self._back_before(view, a, listed is not None or (how == "list" and view.tree is not None))
             await s.tap(ui.Target(x=own.center[0], y=own.center[1]))
-            return f"Tapped the screen's back button: {said}."
+            return (f"Tapped the screen's back button: {said}." if how != "picture"
+                    else f"Tapped the screen's back control, read from its picture: {said}.")
         behind = getattr(s, "behind", [])
         # A sheet in front with no region of its own to tap. A back button it hides belongs to the screen behind
         # (it can't be reached, and where the backdrop lets a touch through it would leave that screen with the
@@ -9972,13 +9994,19 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if back.bar:
             raise Refused("not_actionable", "no_action: the navigation bar has no back button")
         width, height = s.screen
-        self._dry(a, "Would swipe from the left edge.")
+        edge = "right" if rtl else "left"  # (2.0.4) a right-to-left screen goes back from its right edge
+        self._dry(a, f"Would swipe from the {edge} edge.")
         await self._back_before(view, a, listed is not None)
-        await s.swipe(2, height / 2, 0.6 * width, height / 2, 300)
-        if not whole:  # (review RF M2) a screen's own back control couldn't be looked for
-            return ("Swiped from the left edge. This screen's elements weren't read, so no back control of its own was "
-                    "looked for: if nothing went back, look, then aim at the back control yourself.")
-        return "Swiped from the left edge."
+        view.swiped_from = self.hub.latest  # (2.0.4) the picture before the swipe: the interactive pop snaps back
+        if rtl:
+            await s.swipe(width - 2, height / 2, 0.4 * width, height / 2, 300)
+        else:
+            await s.swipe(2, height / 2, 0.6 * width, height / 2, 300)
+        if not whole:  # (review RF M2) a screen's own back control couldn't be proven one
+            return (f"Swiped from the {edge} edge. This screen's elements weren't read whole, and neither the agent's last "
+                    "list nor the picture showed one back control of its own: if nothing went back, look, then aim at "
+                    "the back control yourself.")
+        return f"Swiped from the {edge} edge."
 
     @staticmethod
     def _needs_person(own: ui.Element) -> str | None:
@@ -9997,6 +10025,89 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         mine = next((e for e in view.items if e.identifier == own.identifier and e.label == own.label
                      and ui._same_rect(e.rect, own.rect)), None)
         return (mine or own).line(ref=mine is not None, actions=False, place=False)
+
+    async def _own_back_elsewhere(self, view) -> "tuple[ui.Element | None, str, bool | None]":
+        """(2.0.4, phone 2026-11-28) The screen's own back control when `back`'s own read was cut (its elements can't prove
+        "exactly one"): (the control, "list" | "picture", right to left) or (None, "", None). In order: the agent's last
+        answer's elements, when that answer is still the screen (the rule a touch uses: no one acted since, the front is the
+        one it showed, the picture around the button is the one it was read against); else a back control in the picture's
+        text (a chevron, or "Back" / "رجوع", in the top corner: _own_back_in_picture). A cut read held the button on a
+        product page whose answer had it, and `back` swiped from the edge instead."""
+        s = self.session
+        if _TOUCH_FLOOR.get() is not None:
+            return None, "", None  # explore's and a repair's moves are aimed by their own gate
+        if view.items and view.seen == self.control.generation and not (view.moved or view.dropped or view.opened):
+            mine = ui.own_back(view.items, s.screen)
+            if mine is not None and await self._list_still_shows(view, mine):
+                return mine, "list", None
+        return await self._own_back_in_picture()
+
+    async def _list_still_shows(self, view, element: ui.Element) -> bool:
+        """(2.0.4) Is the agent's last answer still the screen at this element: the front is what the answer showed (when both
+        are known) and the picture around the element is the one the list was read against (a list read a moment ago, as a
+        touch takes one, needs no frame to say so)?"""
+        shown = getattr(view, "seen_front", None)
+        now = await self._front_state_now()
+        if isinstance(shown, session_module.Front) and now is not None and not now.same(shown):
+            return False
+        if self.control.clock() - view.read_at < LIVE_AGE:
+            return True
+        return self._screen_unchanged(view) or self._patch_alike(view, element.rect)
+
+    def _patch_alike(self, view, rect: tuple[float, float, float, float]) -> bool:
+        """(2.0.4) Is the picture around a rectangle, in the newest fresh frame, the one at the agent's last read? True only
+        when the two can be compared and are alike (the guard _moved_under, the other way round: no frame proves nothing)."""
+        (_, was), now = view.read_mark, self.hub.latest
+        if was is None or now is None or self.hub.now_ms() - now.at > FRESH_FRAME * 1000:
+            return False
+        if now is was:
+            return True
+        a, b = was.thumb, now.thumb
+        w, h = self.session.screen
+        if a is None or b is None or a.size != b.size or (a.width > a.height) != (w > h):
+            return False
+        sx, sy = a.width / w, a.height / h
+        x, y, rw, rh = rect
+        pad = BACK_PATCH_PAD
+        box = (max(0, int((x - pad) * sx)), max(0, int((y - pad) * sy)),
+               min(a.width, int((x + rw + pad) * sx) + 1), min(a.height, int((y + rh + pad) * sy) + 1))
+        if box[2] <= box[0] or box[3] <= box[1]:
+            return False
+        return ImageChops.difference(a.crop(box), b.crop(box)).getextrema()[1] <= ALIKE_TOLERANCE
+
+    async def _own_back_in_picture(self) -> "tuple[ui.Element | None, str, bool | None]":
+        """(2.0.4) A back control in the picture's text: the one line in the top corner (the right one on a right-to-left
+        screen) that is "Back" or "رجوع" or "عودة", with or without a chevron, or only a chevron (ui.picture_back). Not the
+        status bar's (the phone's own "return to the app" link), not while a notification banner is over the app, and not
+        when two lines qualify. The control is an element of this answer only: no ref, a touch at the line's centre.
+        (None, "", right to left or None when the text said nothing of it)."""
+        if not self._ocr_possible():
+            return None, "", None
+        s = self.session
+        try:
+            seen, note = await self._screen_text("accurate", implicit=True, queued=False)
+        except Refused:
+            raise
+        except Exception as e:  # noqa: BLE001 - the swipe the caller makes stands
+            self.log(f"back by picture: {type(e).__name__}: {self._redact(str(e))[:160]}")
+            return None, "", None
+        if note or not seen:
+            return None, "", None
+        width, height = s.screen
+        rtl = ui.is_rtl([line.text for line in seen])
+        across, down = ui.OWN_BACK_LANDSCAPE if width > height else ui.OWN_BACK_UPRIGHT
+        top = STATUS_BAR if height > width else 0.0
+        found = [line for line in seen
+                 if ui.picture_back(line.text) and line.rect[1] >= top and line.rect[1] + line.rect[3] <= down
+                 and ((line.rect[0] >= width - across and line.rect[0] + line.rect[2] <= width + 1) if rtl
+                      else line.rect[0] + line.rect[2] <= across)]
+        if len(found) != 1:
+            return None, "", rtl
+        if await self._banner_shown():
+            return None, "", rtl  # (a banner's own words are no part of the app's screen)
+        line = found[0]
+        # (the visible text and, for the chevron alone, its own glyph: the element's label is what the answer shows)
+        return ui.Element("", "button", line.text, "", "", line.rect, actions=("tap",), type="Button"), "picture", rtl
 
     async def _back_from_list(self, view) -> ui.Back | None:
         """(2.0, worker H) What `back` would touch, from the agent's own list when nothing can have changed since it was
@@ -10070,6 +10181,20 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return
         items = view.tree.items if listed else (await self.session.refresh()).items
         view.back_before = (self.hub.latest, _screen_sig(items))
+
+    def _swipe_unchanged(self, view) -> bool:
+        """(2.0.4) After `back`'s edge swipe on a screen whose tree can't say what changed (a cut read): is the picture the
+        settled one shows the one before the swipe? The swipe made it move (an interactive pop that snaps back), so "changed"
+        says nothing, and the answer was "Swiped" for a screen that didn't change (phone 2026-11-28). A screen whose tree was
+        read whole is judged by that, as before; a stream with no new frame, or a screen that keeps moving, proves nothing."""
+        was, view.swiped_from = view.swiped_from, None
+        now = self.hub.latest
+        if was is None or now is None or now is was or self._tier_now() == "full" or self._fed_by_video():
+            return False
+        try:
+            return self._alike(was, now)
+        except Exception:  # noqa: BLE001 - a picture that can't be compared proves nothing
+            return False
 
     async def _back_unchanged(self, view) -> bool:
         """Is the end state of `back`'s touch the one before it? The settled frame against the frame before (when

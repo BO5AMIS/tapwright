@@ -1709,11 +1709,47 @@ def parse_target(raw: dict | None) -> Target:
 MAX_CANDIDATES = 5
 
 
+# (2.0.4) Arabic as people write it and as a picture's text reads it: the marks that carry no letter (short vowels and the
+# like, the stretching tatweel, the bidi controls) are dropped, the forms of alef, ya, ta marbuta and kaf are one, and
+# the Arabic-Indic and the Persian digits are the ASCII ones. Applied to both sides of every text match.
+_ARABIC_FOLD = {**{c: None for c in (*range(0x064B, 0x0660), 0x0670, 0x0640, 0x061C, 0x200E, 0x200F, 0x200B, 0x200C,
+                                     0x200D, *range(0x202A, 0x202F), *range(0x2066, 0x206A), 0xFEFF)},
+                **{c: "ا" for c in (0x0622, 0x0623, 0x0625, 0x0671)},  # آ أ إ ٱ -> ا
+                **{c: "ي" for c in (0x0649, 0x06CC, 0x064A)},  # ى ی ي -> ي
+                0x0629: "ه",  # ة -> ه
+                0x06A9: "ك",  # ک -> ك
+                **{0x0660 + i: str(i) for i in range(10)},  # ٠-٩
+                **{0x06F0 + i: str(i) for i in range(10)}}  # ۰-۹
+
+
+def fold_arabic(text: str) -> str:
+    """(2.0.4) `text` with Arabic written one way (see _ARABIC_FOLD); text with no Arabic character in it is returned as it is."""
+    return text.translate(_ARABIC_FOLD) if any("؀" <= c <= "ۿ" or c in "‎‏؜﻿" for c in text) else text
+
+
 def _norm(text: str) -> str:
     """A selector's text and the screen's as they are compared: casefolded, every run of white space (a no-break or
-    narrow no-break space too: iOS writes U+202F before "PM") one plain space, as an element's line shows it. Otherwise
-    exact (1.7.8, X item 3: a photo cell's label as listed was not_found)."""
-    return " ".join(text.split()).casefold()
+    narrow no-break space too: iOS writes U+202F before "PM") one plain space, as an element's line shows it, Arabic
+    written one way (fold_arabic, 2.0.4). Otherwise exact (1.7.8, X item 3: a photo cell's label as listed was not_found)."""
+    return " ".join(fold_arabic(text).split()).casefold()
+
+
+def norm_text(text: str) -> str:
+    """(2.0.4) _norm for the callers that match a picture's text against a selector (the daemon)."""
+    return _norm(text)
+
+
+def is_rtl(texts: "list[str] | tuple[str, ...]") -> bool:
+    """(2.0.4) Is this screen's text right to left: more letters of Arabic or Hebrew than of any other script? A right-to-left
+    layout has its back control in the top right corner, and its back swipe starts at the right edge."""
+    rtl = other = 0
+    for text in texts:
+        for c in text:
+            if "֐" <= c <= "ۿ" or "ݐ" <= c <= "ݿ" or "יִ" <= c <= "﷿" or "ﹰ" <= c <= "﻿":
+                rtl += 1
+            elif c.isalpha():
+                other += 1
+    return rtl > 0 and rtl >= other
 
 
 def _inside(inner: Element, outer: Element) -> bool:
@@ -1770,8 +1806,12 @@ def _hits(items: list[Element], target: Target) -> tuple[list[Element], str, str
         # in a user's eyes (a journey) text is what shows on the glass: an icon-only button's label is VoiceOver's
         pool = [e for e in items if not (USERS_EYES.get() and e.icon_only)]
         hits = [e for e in pool if want in _forms(e.label) | _forms(e.value)]
+        if not hits:  # (2.0.4) a field named by the words it shows while empty: after its label and value
+            hits = [e for e in pool if e.placeholder and want in _forms(e.placeholder)]
         if not hits:
             hits = [e for e in pool if shows(e, want)]
+        if not hits:
+            hits = [e for e in pool if e.placeholder and any(want in form for form in _forms(e.placeholder))]
         hits = _without_nested(hits)
         what, miss = f'text "{target.text}"', f'nothing on screen shows "{target.text}"; look, then pick another target.'
     return hits, what, miss
@@ -2007,18 +2047,35 @@ def _means_back(e: Element) -> bool:
     return True in said and False not in said
 
 
-def own_back(items: list[Element], screen: tuple[float, float]) -> Element | None:
+CHEVRONS = "<>‹›〈〉❮❯⟨⟩«»←→"
+
+
+def picture_back(text: str) -> bool:
+    """(2.0.4) Does a line of the picture's text say "back" and nothing else: a chevron or arrow alone, or one of BACK_LABELS
+    ("Back", "رجوع", "عودة"), with a chevron before or after it ("< Back", "‹ Back", "رجوع >") or none?"""
+    bare = _norm("".join(" " if c in CHEVRONS else c for c in text))
+    if not bare:
+        return len(text.strip()) == 1 and text.strip() in CHEVRONS
+    return bare in {_norm(label) for label in BACK_LABELS}
+
+
+def own_back(items: list[Element], screen: tuple[float, float], rtl: bool | None = None) -> Element | None:
     """(2.0.3) The screen's own back control, for a screen with no navigation bar's back button (a shopping app's search
     results: `button "icBrutalBack" id=searchResultBackButton @16,59 40x40`, phone 2026-11-26): the one element that
     takes a tap (a button, or anything with the tap action), enabled, not in an alert nor in a view another process draws,
     whose frame lies wholly in the top-left corner (OWN_BACK_UPRIGHT, OWN_BACK_LANDSCAPE), nothing drawn over it, and whose
     id or label says back and nothing else (_means_back, review RF M1). One thing listed twice (one_thing) counts once.
-    None when none or several qualify: nothing is guessed."""
+    None when none or several qualify: nothing is guessed. (2.0.4) `rtl` (None: told from the items' own words, is_rtl):
+    in a right-to-left layout the corner is the top right one."""
     across, down = OWN_BACK_LANDSCAPE if screen[0] > screen[1] else OWN_BACK_UPRIGHT
+    if rtl is None:
+        rtl = is_rtl([t for e in items for t in (e.label, e.value, e.text) if t])
+    right = screen[0] - across
     found = [e for e in items
              if (e.role == "button" or "tap" in e.actions) and e.enabled and not e.in_alert and not e.placed
-             and e.width > 0 and e.height > 0 and e.x >= -1 and e.y >= -1
-             and e.x + e.width <= across and e.y + e.height <= down and not e.covered_by
+             and e.width > 0 and e.height > 0 and e.y >= -1
+             and ((e.x >= right and e.x + e.width <= screen[0] + 1) if rtl else (e.x >= -1 and e.x + e.width <= across))
+             and e.y + e.height <= down and not e.covered_by
              and _means_back(e)]
     return found[0] if len(found) == 1 else one_thing(found)
 
