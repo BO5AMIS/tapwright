@@ -29,11 +29,15 @@ def run(go):
 
 class PictureSession(DescribingSession):
     """A runner with the phone's OCR (route version 9), the front route (Session.front_state), AppSpeed, the short read
-    (bonus_tree) and the late tree (preread: the next read takes it instead of the tree)."""
+    (bonus_tree) and the late tree (preread: the next read takes it instead of the tree). (PF1b) The app starts slow (its
+    one kept read was cut), as the picture answer is for; `new(s)` forgets it, `fast(s)` makes it fast. A read under the
+    probe's cap (session.READ_CAP) is recorded as "probe", comes back as `probe_tier` and teaches AppSpeed, as the real
+    session's does."""
 
     def __init__(self) -> None:
         super().__init__()
         self.speed = AppSpeed()
+        self.speed.note(SHOP, False, 520.0)  # (a slow app: its last read was cut)
         self.app = ("Shop", SHOP)
         self.scale = 3.0
         self.tree = [button("e1", "Groceries", "groceries")]
@@ -46,6 +50,8 @@ class PictureSession(DescribingSession):
         self.bonus_delay = 0.0
         self.bonus_asks: list = []
         self.bonus_running = False
+        self.probe_tier = "full"
+        self.long_reads: list = []  # session.LONG_READS as each tree read went out
 
     async def front_state(self):
         self._record("front")
@@ -58,32 +64,34 @@ class PictureSession(DescribingSession):
         self._record("late")
         return True
 
-    async def look(self, screenshot=True):
+    async def _tree_read(self, read):
+        self.long_reads.append(session_module.LONG_READS.get())
+        capped = session_module.READ_CAP.get() is not None
+        if capped:
+            self._record("probe")
+        saved_tree, saved_tier = self.tree, self.tier
         if self._take():
-            saved, self.tree = self.tree, self.late_tree
-            try:
-                return await super().look(screenshot)
-            finally:
-                self.tree = saved
-        return await super().look(screenshot)
+            self.tree = self.late_tree
+        if capped:
+            self.tier = self.probe_tier
+        try:
+            return await read()
+        finally:
+            self.tree, self.tier = saved_tree, saved_tier
+            if capped:
+                self.speed.note(SHOP, self.probe_tier == "full", 300.0)
+
+    async def look(self, screenshot=True):
+        got = await self._tree_read(lambda: DescribingSession.look(self, screenshot))
+        self.last_tree = ui.Tree(list(self.items), 0, self.last_alert, self.last_keyboard, app=self.app,
+                                 tier=self.last_tier)  # (as the real session's look keeps it)
+        return got
 
     async def snapshot(self, keyboard=False, timeout=None):
-        if self._take():
-            saved, self.tree = self.tree, self.late_tree
-            try:
-                return await super().snapshot(keyboard, timeout)
-            finally:
-                self.tree = saved
-        return await super().snapshot(keyboard, timeout)
+        return await self._tree_read(lambda: DescribingSession.snapshot(self, keyboard, timeout))
 
     async def refresh(self, timeout=None):
-        if self._take():
-            saved, self.tree = self.tree, self.late_tree
-            try:
-                return await super().refresh(timeout)
-            finally:
-                self.tree = saved
-        return await super().refresh(timeout)
+        return await self._tree_read(lambda: DescribingSession.refresh(self, timeout))
 
     async def bonus_tree(self, bundle, budget_ms, grace):
         self.bonus_asks.append((bundle, budget_ms))
@@ -104,6 +112,11 @@ def fast(s: PictureSession, bundle=SHOP) -> None:
         s.speed.note(bundle, True, 300.0)
 
 
+def new(s: PictureSession) -> None:
+    """No record of the app: a service's first look of it (PF1b: the probe)."""
+    s.speed = AppSpeed()
+
+
 @pytest.fixture
 def quick_bonus(monkeypatch):
     monkeypatch.setattr(daemon_module, "BONUS_DELAY", 0.01)
@@ -118,23 +131,59 @@ async def idle(d, s, until=lambda: True, rounds=200):
 
 # ---- AppSpeed ----
 
-def test_an_app_is_fast_only_while_its_last_three_reads_were_whole_within_a_second():
+def test_an_app_is_fast_while_two_of_its_last_three_reads_were_whole_within_a_second():
+    """(PF1b, the lead's rule for review PF1 H4; it replaces PF1's "all of the last three") Fast while two of the last
+    three reads were whole within 1 s (one of one or two); slow after a cut read, or two slow ones in a row."""
     speed = AppSpeed()
-    assert not speed.fast(SHOP)  # never read
+    assert not speed.fast(SHOP) and not speed.known(SHOP)  # never read: unknown (the probe decides), not fast
     speed.note(SHOP, True, 300)
-    speed.note(SHOP, True, 900)
-    assert not speed.fast(SHOP)  # two are not three
-    speed.note(SHOP, True, 999)
-    assert speed.fast(SHOP)
-    speed.note(SHOP, True, 1400)  # whole, but slow
-    assert not speed.fast(SHOP)
-    for _ in range(2):
-        speed.note(SHOP, True, 200)
-    assert not speed.fast(SHOP)  # the slow one is still among the last three
+    assert speed.fast(SHOP) and speed.known(SHOP)  # one of one
+    speed.note(SHOP, True, 1100)  # one read over 1 s, whole
+    assert speed.fast(SHOP)  # (PF1 put the app on picture answers here)
+    speed.note(SHOP, True, 300)
+    assert speed.fast(SHOP) and speed.kinds(SHOP) == ["f", "s", "f"]
+    speed.note(SHOP, True, 1100)
+    assert not speed.fast(SHOP)  # [s, f, s]: one fast of the last three
+    speed.note(SHOP, True, 1200)
+    assert not speed.fast(SHOP)  # two slow in a row
     speed.note(SHOP, True, 200)
-    assert speed.fast(SHOP)
+    speed.note(SHOP, True, 200)
+    assert speed.fast(SHOP)  # [s, f, f]
     speed.note(SHOP, False, 100)  # cut short, however quickly
     assert not speed.fast(SHOP) and speed.row(SHOP) == [True, True, False]
+    speed.note(SHOP, True, 200)
+    assert speed.fast(SHOP)  # [f, c, f]: the last read whole and fast, two of three
+    slow = AppSpeed()
+    slow.note(SHOP, True, 1300)
+    assert not slow.fast(SHOP)  # one read, slow: not fast
+    slow.note(SHOP, True, 300)
+    assert slow.fast(SHOP)  # [s, f]
+
+
+def test_the_speed_record_is_kept_across_restarts_with_bundle_ids_and_kinds_only(tmp_path):
+    """(PF1b, H4 option 4) A small JSON file under the tool's home, written at most every few seconds and when the
+    service stops; a new service reads it, so Settings is not a new app after every start."""
+    clock = [100.0]
+    path = tmp_path / "home" / session_module.SPEED_FILE
+    speed = AppSpeed(path=path, clock=lambda: clock[0])
+    speed.note(SHOP, True, 300)  # (the first note writes)
+    import json
+    assert json.loads(path.read_text(encoding="utf-8")) == {"version": 1, "apps": {SHOP: "f"}}
+    clock[0] += 1.0
+    speed.note(SHOP, False, 300)
+    speed.note("com.example.other", True, 1500)
+    assert json.loads(path.read_text(encoding="utf-8"))["apps"] == {SHOP: "f"}  # (within SPEED_SAVE_GAP: not yet)
+    clock[0] += session_module.SPEED_SAVE_GAP
+    speed.note(SHOP, True, 300)
+    assert json.loads(path.read_text(encoding="utf-8"))["apps"] == {SHOP: "fcf", "com.example.other": "s"}
+    speed.note(SHOP, True, 300)
+    speed.save()  # (the service stops: what is left is written)
+    again = AppSpeed(path=path)
+    assert again.kinds(SHOP) == ["c", "f", "f"] and again.fast(SHOP) and not again.fast("com.example.other")
+    path.write_text("not json", encoding="utf-8")
+    assert not AppSpeed(path=path).known(SHOP)  # (unreadable: every app unknown, nothing raised)
+    real = session_module.Session(object())
+    assert real.speed.path == session_module.store.HOME / session_module.SPEED_FILE
 
 
 # ---- the look's order ----
@@ -177,7 +226,7 @@ def test_a_slow_app_is_answered_from_its_picture_with_no_tree_read_in_the_call(q
     run(go)
 
 
-def test_a_new_app_is_answered_from_its_picture_and_a_screen_with_no_text_says_so(quick_bonus):
+def test_a_slow_app_with_no_text_on_screen_says_so(quick_bonus):
     async def go():
         s = PictureSession()
         s.runner_text = [LINES[0]]  # only the phone's clock
@@ -239,7 +288,7 @@ def test_a_whole_late_read_is_used_by_the_next_call_while_the_picture_matches(qu
         await d.run_tool("a", "look", {"screenshot": False})
         await idle(d, s, lambda: d._late is not None)
         assert s.bonus_asks == [(SHOP, daemon_module.BONUS_MS)] and d._late is not None
-        assert s.speed.row(SHOP) == []  # (the fake's bonus_tree doesn't note; the real one does: its own test)
+        assert s.speed.row(SHOP) == [False]  # (as it started: the fake's bonus_tree doesn't note; the real one does)
         r = await d.run_tool("a", "look", {"screenshot": False})
         assert "late" in s.calls and 'e2 button "Cart"' in r["text"]  # the late tree, no read asked
         assert "Note: elements read" in r["text"] and s.text_levels == ["accurate"]
@@ -320,9 +369,10 @@ def test_no_short_read_during_a_run_or_while_a_settle_is_owed(quick_bonus):
         stop, task = await started(d)
         asked_during: list = []
         plain = s.bonus_tree
+        loop = asyncio.get_running_loop()
 
         async def bonus_tree(bundle, budget_ms, grace):
-            asked_during.append(d._calls_now)
+            asked_during.append((d._calls_now, loop.time()))
             return await plain(bundle, budget_ms, grace)
         s.bonus_tree = bonus_tree
         await d.run_tool("a", "look", {"screenshot": False})
@@ -331,10 +381,12 @@ def test_no_short_read_during_a_run_or_while_a_settle_is_owed(quick_bonus):
         await d.run_tool("a", "run", {"steps": [{"tool": "tap", "target": {"x": 72, "y": 250}},
                                                 {"tool": "wait", "seconds": 0.3},
                                                 {"tool": "tap", "target": {"x": 72, "y": 250}}]})
+        ended = loop.time()
         await idle(d, s)
         # the tap's answer wanted a short read; it would have gone out during the wait step if the run's steps were
-        # separate calls. None went out while the run ran (and after it, a settle is owed: none then either)
-        assert d._bonus_want is None and all(n == 0 for n in asked_during) and asked_during == []
+        # separate calls. None went out while the run ran. (PF1b: the run's answer now settles its last step before its
+        # picture is read, H2, so a short read may follow the run; only after it returned)
+        assert d._bonus_want is None and all(n == 0 and at >= ended for n, at in asked_during)
         d.unsettled = True  # a `look: false` action's settle is owed
         d._bonus_want = (SHOP, 0.0)
         assert d._bonus_idle(SHOP) == "a settle is owed"
@@ -345,16 +397,38 @@ def test_no_short_read_during_a_run_or_while_a_settle_is_owed(quick_bonus):
 
 # ---- targets on a picture answer ----
 
-def test_an_id_on_a_picture_answer_without_a_late_read_is_not_found_with_words_for_o_refs(quick_bonus):
+def test_an_id_on_a_picture_answer_of_an_app_proven_slow_is_not_found_with_words_for_o_refs(quick_bonus):
+    """(PF1b, H4 option 3) not_found from the picture only when the app's short reads are stopped (it is proven slow)."""
     async def go():
         s = PictureSession()
         d = make(s)
         stop, task = await started(d)
         await d.run_tool("a", "look", {"screenshot": False})
+        await idle(d, s, lambda: SHOP in d._bonus_off)  # (the fake's short read comes back cut: stopped)
         before = s.tree_reads()
         with pytest.raises(Refused) as e:
             await d.run_tool("a", "tap", {"target": {"id": "cart"}})
         assert e.value.code == "not_found" and "o ref" in str(e.value) and s.tree_reads() == before
+        await finish(stop, task)
+    run(go)
+
+
+def test_an_id_on_a_picture_answer_of_an_app_not_proven_slow_reads_the_tree_once_as_before(quick_bonus):
+    """(PF1b, H4 option 3; review PF1 scenario A2) an id or a label on a picture answer of an app whose short reads aren't
+    stopped makes one read in the call, as in 2.0.4: an id the picture couldn't know is found."""
+    async def go():
+        s = PictureSession()
+        d = make(s)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})  # (no idle gap: no short read went out, none stopped)
+        before = s.tree_reads()
+        r = await d.run_tool("a", "tap", {"target": {"id": "groceries"}, "screenshot": False})
+        assert r["text"].startswith('Tapped e1 button "Groceries"') and s.tree_reads() > before
+        assert s.calls.count("refresh") == 1  # (one read for the target)
+        await d.run_tool("a", "look", {"screenshot": False})  # (the action's answer came from the picture again)
+        with pytest.raises(Refused) as e:
+            await d.run_tool("a", "type_text", {"target": {"label": "Nothing like it"}, "text": "x"})
+        assert e.value.code == "not_found" and "o ref" not in str(e.value)  # (a read was made: the usual words)
         await finish(stop, task)
     run(go)
 
@@ -438,6 +512,11 @@ def test_the_sessions_short_read_keeps_nothing_a_calls_read_keeps():
                      "tier": "full", "truncated": False}]
     s = session_module.Session(runner)
     s.sid, s.tw_version = "S", 11
+    fronts = [(SHOP, 1)]
+
+    async def front_app():
+        return fronts[0]
+    s.front_app = front_app
     s.last_tier, s.last_compact = "root", ("old", "<old/>")
     got = asyncio.run(s.bonus_tree(SHOP, 500, 1.0))
     assert got.source is not None and "cart" in got.source and got.took_ms >= 0
@@ -447,6 +526,23 @@ def test_the_sessions_short_read_keeps_nothing_a_calls_read_keeps():
     runner.trees = [{"token": "t9", "tree": _app(SHOP, "Shop"), "tier": "root", "truncated": True}]
     got = asyncio.run(s.bonus_tree(SHOP, 500, 1.0))
     assert got.source is None and "cut short" in got.why and s.speed.row(SHOP) == [True, False]
+    # (PF1b, review PF1 M8) the front first: another app in front (or none named) is never read
+    fronts[0] = ("com.example.other", 2)
+    got = asyncio.run(s.bonus_tree(SHOP, 500, 1.0))
+    assert got.source is None and "another app in front" in got.why and len(runner.paths("/wda/tw/tree")) == 2
+    fronts[0] = None
+    assert asyncio.run(s.bonus_tree(SHOP, 500, 1.0)).why.startswith("another app in front")
+    assert len(runner.paths("/wda/tw/tree")) == 2 and s.speed.row(SHOP) == [True, False]
+    # a root that names no app is not taken for the one asked about
+    fronts[0] = (SHOP, 1)
+    runner.trees = [{"token": "t9", "tree": _app("", "Shop"), "tier": "full", "truncated": False}]
+    got = asyncio.run(s.bonus_tree(SHOP, 500, 1.0))
+    assert got.source is None and "no app named" in got.why
+    # another app's tree (a banner's) is dropped and teaches nothing
+    runner.trees = [{"token": "t9", "tree": _app("com.example.other", "Other"), "tier": "full", "truncated": False}]
+    got = asyncio.run(s.bonus_tree(SHOP, 500, 1.0))
+    assert got.source is None and "another app's tree" in got.why and s.speed.row(SHOP) == [True, False]
+    assert s.speed.row("com.example.other") == []
     s.sid = None
     assert asyncio.run(s.bonus_tree(SHOP, 500, 1.0)).why == "no session"  # (never starts one)
 

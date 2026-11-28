@@ -6,6 +6,7 @@ import binascii
 import collections
 import contextvars
 import io
+import json
 import math
 import os
 import random
@@ -234,6 +235,13 @@ NO_LONG: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_no_lon
 # the 8 s read stays for audit, explore, wait_for and `look {"elements": "all"}`, whose callers wait for it knowingly.
 # Unlike NO_LONG, the read budgets learn from such a read as from any
 LONG_READS: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_long_reads", default=True)
+# (PF1b, review PF1 H4 option 1) the probe: a read of an app with no speed record yet, capped at this budget (ms), with no
+# long try, no read left unasked and no second read for another app. ReadBudget takes it as any short-budget read (a cut
+# below the normal budget isn't remembered; a whole one clears the app's cut memory). None: no cap
+READ_CAP: contextvars.ContextVar[int | None] = contextvars.ContextVar("tapwright_read_cap", default=None)
+# (PF1b, review PF1 M12) the seconds a picture answer's text read may take (None: OCR_WAIT): a look answered from the
+# picture has a limit of its own, and says so when it runs out instead of starting a tree read
+OCR_LIMIT: contextvars.ContextVar[float | None] = contextvars.ContextVar("tapwright_ocr_limit", default=None)
 # (round S, S-F1) the words of a tree read cut while the app was busy redrawing (XCTest lost the application element
 # mid-read): it says nothing about whether the screen reads, so a long read cut so isn't counted in the app's row
 BUSY_WHY = "is not present in the current view anymore"
@@ -628,38 +636,94 @@ class ReadBudget:
         # paused video that restarted the runner was given a new 8 s try every time
 
 
-# (2.1.0, picture first) an app is "fast" while its last FAST_READS tree reads each came back whole within FAST_READ_MS:
-# a look of it reads the tree first, as before. Any other app (one not read yet, a slow one, one cut short) is answered
-# from the screen's picture first (the phone's Vision: about 0.3 s whatever the app does), with no tree read in the call
+# (2.1.0, picture first) per app, its last FAST_READS tree reads, each one fast (whole within FAST_READ_MS), slow (whole,
+# later) or cut. An app is "fast" while two of its last three reads were fast (one of one or two, while it has fewer),
+# and it turns slow only after a cut read or two slow ones in a row (PF1b, review PF1 H4: one read over 1 s, about one
+# in ten on a quick app, no longer puts it on picture answers). A look of a fast app reads the tree first, as before; a
+# slow app is answered from the screen's picture first (the phone's Vision: about 0.3 s whatever the app does), with no
+# tree read in the call; an app with no record is read with the short PROBE budget first (the daemon's probe)
 FAST_READS = 3
 FAST_READ_MS = 1000.0
+FAST, SLOW, CUT = "f", "s", "c"  # (one read's kind, as kept and saved)
+SPEED_FILE = "app-speed.json"  # (PF1b, H4 option 4) under the tool's home: bundle ids and read kinds, no screen content
+SPEED_SAVE_GAP = 5.0  # seconds: the record is written at most this often (and once more when the service stops)
 
 
 class AppSpeed:
-    """(2.1.0) Per app, whether its recent tree reads came back whole and fast: the last FAST_READS reads of each bundle
-    id, each one True when it was whole within FAST_READ_MS. Kept for the service's life (a reconnect changes nothing
-    about an app's screens). One slow or cut read makes the app slow until FAST_READS fast ones in a row again, so an app
-    on the edge doesn't flip between the two kinds of answer at every call."""
+    """(2.1.0) Per app, how its recent tree reads came back (FAST, SLOW, CUT; the last FAST_READS of each bundle id).
+    Kept for the service's life and, when `path` is given, across restarts in a small JSON file (bundle ids and the
+    kinds only), so a service start doesn't make every app new again (PF1b, review PF1 H4)."""
 
-    def __init__(self, reads: int = FAST_READS, within_ms: float = FAST_READ_MS) -> None:
+    def __init__(self, reads: int = FAST_READS, within_ms: float = FAST_READ_MS, path: "os.PathLike | None" = None,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self.reads, self.within_ms = reads, within_ms
-        self._rows: dict[str, collections.deque[bool]] = {}
+        self.path, self.clock = path, clock
+        self._rows: dict[str, collections.deque[str]] = {}
+        self._saved_at = float("-inf")
+        self._dirty = False
+        if path is not None:
+            self._load()
 
     def note(self, bundle: str | None, whole: bool, took_ms: float | None) -> None:
-        """A tree read of `bundle` came back (`whole`: its tier was full) after `took_ms` (None: not timed: not fast)."""
+        """A tree read of `bundle` came back (`whole`: its tier was full) after `took_ms` (None: not timed: slow)."""
         if not bundle:
             return
         row = self._rows.setdefault(bundle, collections.deque(maxlen=self.reads))
-        row.append(bool(whole) and took_ms is not None and took_ms <= self.within_ms)
+        row.append(CUT if not whole else FAST if took_ms is not None and took_ms <= self.within_ms else SLOW)
+        self._dirty = True
+        if self.clock() - self._saved_at >= SPEED_SAVE_GAP:
+            self.save()
+
+    def known(self, bundle: str | None) -> bool:
+        """Has any read of `bundle` been kept?"""
+        return bool(bundle) and bool(self._rows.get(bundle))
 
     def fast(self, bundle: str | None) -> bool:
-        """Did the last `reads` reads of `bundle` each come back whole within `within_ms`?"""
-        row = self._rows.get(bundle) if bundle else None
-        return row is not None and len(row) >= self.reads and all(row)
+        """Is `bundle` read whole and fast: its last read not cut, its last two not both slow, and two of its last
+        three fast (one, while fewer than three are kept)?"""
+        row = list(self._rows.get(bundle) or ()) if bundle else []
+        if not row or row[-1] == CUT or row[-2:] == [SLOW, SLOW]:
+            return False
+        return row.count(FAST) >= (2 if len(row) >= self.reads else 1)
 
     def row(self, bundle: str | None) -> list[bool]:
-        """The kept reads of `bundle`, oldest first (for the trace and the tests)."""
+        """The kept reads of `bundle`, oldest first, True for a fast one (for the trace and the tests)."""
+        return [kind == FAST for kind in self.kinds(bundle)]
+
+    def kinds(self, bundle: str | None) -> list[str]:
+        """The kept reads of `bundle`, oldest first, as FAST, SLOW or CUT."""
         return list(self._rows.get(bundle) or ()) if bundle else []
+
+    def _load(self) -> None:
+        try:
+            data = json.loads(open(self.path, encoding="utf-8").read())
+        except (OSError, ValueError):
+            return  # (none yet, or unreadable: every app starts unknown, as before)
+        apps = data.get("apps") if isinstance(data, dict) else None
+        if not isinstance(apps, dict):
+            return
+        for bundle, kinds in apps.items():
+            if isinstance(bundle, str) and bundle and isinstance(kinds, str):
+                kept = [k for k in kinds if k in (FAST, SLOW, CUT)][-self.reads:]
+                if kept:
+                    self._rows[bundle] = collections.deque(kept, maxlen=self.reads)
+
+    def save(self) -> None:
+        """Write the record now when it changed since the last write (no file: nothing). A failed write is dropped: the
+        record is a speed-up, never a reason for a call to fail."""
+        if self.path is None or not self._dirty:
+            return
+        self._saved_at, self._dirty = self.clock(), False
+        try:
+            folder = os.path.dirname(os.fspath(self.path))
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+            spare = f"{os.fspath(self.path)}.tmp"
+            with open(spare, "w", encoding="utf-8") as f:
+                json.dump({"version": 1, "apps": {b: "".join(r) for b, r in self._rows.items()}}, f)
+            os.replace(spare, self.path)
+        except OSError:
+            pass
 
 
 @dataclass(frozen=True)
@@ -1147,7 +1211,7 @@ class Session:
         self.last_why = ""
         self.budgets = ReadBudget()
         # (2.1.0) which apps read whole and fast (AppSpeed): a look of any other app answers from its picture first
-        self.speed = AppSpeed()
+        self.speed = AppSpeed(path=store.HOME / SPEED_FILE)
         # (2.1.0) a whole tree read after a picture answer (the daemon's late read), handed to the next read of this
         # session instead of asking the runner, while the screen still looks the same: taken by _source once
         self.preread: str | None = None
@@ -1525,7 +1589,8 @@ class Session:
         # (2.0.3) a long read needs the caller's time for it (wait_for's reads may have less); the newest frame is kept
         # to compare with the one after a cut read (Daemon._still_across). Asked only when one could follow.
         # (round S, S-F1) a read for an action's own use right before its input: no long budget at all (NO_LONG)
-        long_here = not NO_LONG.get() and LONG_READS.get()  # (2.1.0: not for a look's or an action's read)
+        cap = READ_CAP.get()  # (PF1b: the probe of an app with no speed record)
+        long_here = not NO_LONG.get() and LONG_READS.get() and cap is None  # (2.1.0: not for a look's or an action's read)
         slow = self.budgets.slow(bundle) and long_here
         bundle_long = self.budgets.long_on and timeout >= long_wait and long_here and (
             bundle is None or slow or self.budgets.long_try(bundle))
@@ -1537,6 +1602,8 @@ class Session:
         long_ok = slow and not plays and self.still_mark is not None and \
             timeout - (time.monotonic() - began) >= long_wait
         budget, unasked = self.budgets.plan(bundle, still=self.screen_still, long_ok=long_ok)
+        if cap is not None:
+            budget, unasked = min(budget, cap), False
         if bundle_long and not slow and budget == normal and not unasked:
             mark, _ = await self._still_mark(check=False)
         if unasked and self.tw_version >= FRONT_VERSION and bundle is not None:
@@ -1565,7 +1632,7 @@ class Session:
                                           read_path=tree_path(budget, normal))
         asked, kept_for = budget, bundle
         named = _root_bundle(source)
-        if (source is not None and self.last_tier != "full" and budget < normal
+        if (source is not None and self.last_tier != "full" and budget < normal and cap is None
                 and named is not None and named != bundle):
             if self.budgets.long_on and self.budgets.long_try(named) and timeout >= long_wait:
                 mark, _ = await self._still_mark(check=False)  # (this read has the normal budget: a long one may follow)
@@ -1916,6 +1983,17 @@ class Session:
         that is down is the heartbeat's to find). A dropped line is raised."""
         if self.sid is None or self.tw_version < BOUNDED_VERSION:
             return BonusRead(None, 0.0, "no session")
+        if self.tw_version >= FRONT_VERSION:
+            # (PF1b, review PF1 M8) what is in front first (a few ms): another app that came forward meanwhile is never
+            # read (in personal mode, an app that wasn't given)
+            try:
+                front = await self.front_app()
+            except (ConnectionLost, AppNotAnswering):
+                raise
+            except Exception as e:  # noqa: BLE001 - no read, as when it names another app
+                return BonusRead(None, 0.0, f"front unknown ({type(e).__name__})")
+            if front is None or front[0] != bundle:
+                return BonusRead(None, 0.0, f"another app in front ({front[0] if front else 'unknown'})")
         normal = self.budgets.normal_ms
         read_path = tree_path(budget_ms, normal)
         lean = self.tw_version >= 10 and TREE_ATTRS != "std" and read_path == "direct" and \
@@ -1943,8 +2021,8 @@ class Session:
         except ValueError:
             return BonusRead(None, took, "unreadable")
         named = _root_bundle(source)
-        if named not in (None, bundle):
-            return BonusRead(None, took, f"another app's tree ({named})")  # (a banner's: says nothing of the app)
+        if named != bundle:  # (PF1b, M8: a root that names no app is not taken for this one)
+            return BonusRead(None, took, f"another app's tree ({named or 'no app named'})")  # (a banner's: says nothing of the app)
         self._note_speed(bundle, tier == "full", took)
         if tier != "full":
             return BonusRead(None, took, f"cut short ({tier})")
@@ -2148,7 +2226,7 @@ class Session:
                 path += f"&image=1{f'&width={int(image)}' if image else ''}&quality={SHOT_QUALITY}"
             return path
         try:
-            answer = await self._call("GET", path_of(languages), timeout=OCR_WAIT, again=False)
+            answer = await self._call("GET", path_of(languages), timeout=OCR_LIMIT.get() or OCR_WAIT, again=False)
         except (ConnectionLost, Unanswered):
             raise
         except DeviceError:
@@ -2156,7 +2234,7 @@ class Session:
                 raise
             # (2.0.4) this phone's Vision can't read a default language (an iOS before Arabic): English alone from now on
             self.default_languages_failed = True
-            answer = await self._call("GET", path_of(""), timeout=OCR_WAIT, again=False)
+            answer = await self._call("GET", path_of(""), timeout=OCR_LIMIT.get() or OCR_WAIT, again=False)
         value = answer.get("value", answer) if isinstance(answer, dict) else None
         if isinstance(value, dict) and isinstance(value.get("ms"), dict):
             trace.note("ocr_wda_ms", {k: v for k, v in value["ms"].items()
