@@ -52,8 +52,9 @@ Picture first, round 1. Runner 15 as before.
     "over" at the clock: Notification Center. An app's own large time alone never hides its screen;
   - text that appeared in the top 220 pt (120 pt in landscape) since your last picture answer (also after `look:
     false` actions and a `run`'s steps) while the rest of the screen stayed, that no touch of your own explains (a touch
-    in the top band explains new text at most 30 pt above it, not a banner over the header; `back` and typing explain
-    nothing; another agent's or a person's touch never explains yours). A line in the place of one before, about its
+    in the top band explains new text at most 30 pt above it, not a banner over the header; `back` explains nothing,
+    typing only text inside the field it typed into (round PF3b); another agent's or a person's touch never explains
+    yours). A line in the place of one before, about its
     size and alone (a count that changed, a promo that turned), is the app's. Its lines and the box around them are cut.
   - No picture of the text's moment at all (a runner that can't send one): the top 220 pt is cut, with `Note: the
     picture the text was read from couldn't be had …`.
@@ -72,27 +73,46 @@ Picture first, round 1. Runner 15 as before.
   ref does. The quick flick up that sends a banner away stays a swipe by points. Not covered, by design: a banner that
   none of these sees (no plate the detector finds, no hit-test word, read on a first look with nothing to compare)
   is listed; the thresholds are synthetic until the phone's frames confirm them.
-- Actions on a slow app read no tree of their own (round PF3). After an answer from the picture of an app proven slow:
-  - `type_text` at a point, an `o` ref or a `{text}` taps there (with every touch's checks) and types only once a
-    keyboard shows in the picture; with a keyboard up already, the field with its focus must be the one at that point
-    (the runner is asked about that one element). A point on the keyboard's keys is refused, nothing touched. `replace`
-    clears the field only when it is proven the one aimed at, else a note says the old text may remain. Without a target
-    the keys go to the focused field once a keyboard shows. The answer's own picture read says `Sent N characters …, but
-    the text doesn't show in the picture` when it isn't there. A saved account's value is never typed there.
-  - `toggle` finds an on switch by its green in the picture (the one under the point, or the only one on its row),
-    touches it, and says `now false` once the green is gone; `value: true` on a green one touches nothing. With no green
-    switch there (an off one, or a switch of another colour) the tree is read once, and the new state is said only as
-    the picture shows it.
-  - `scroll` drags through the screen; `to: "end"`/`"start"` stops when a drag leaves the picture as it was; `to:
-    "target"` with a `{text}` drags until the picture shows the text (`not_found` when the screen stops moving first).
-  - `back` taps the picture's own back control (2.0.4's rule), else swipes from the edge; with `look: false` the frames
-    say whether anything changed.
-  - `wait_for` a text and a `run` step's `if` (or `optional`) on a text poll the picture's text while the app is still
-    in front, and the answer comes from the picture; an id or a label keeps the tree.
+- Actions on a slow app read no tree of their own (rounds PF3, PF3b). After an answer from the picture of an app proven
+  slow, and after your own actions with `look: false` since it (each step of a `run` but the last) while the app is
+  still slow: their targets are then judged on a fresh picture read, never on the old one or a tree read (an `{id}` or
+  `{label}` reads the elements, as before). Keys or a touch go only where you aimed; when that can't be proven, nothing
+  is sent and the refusal says why:
+  - `type_text` at a point, an `o` ref or a `{text}`: before the tap the runner is asked whether a field has the
+    keyboard's focus. None has it (and the picture shows no keys): the tap must bring a keyboard up in the picture, and
+    that field is the one typed into, wherever the keyboard moves it. A field has it, or the runner can't say: after the
+    tap the field with the focus must be the one at your point (its frame), else `stale`, nothing typed, with `replace`
+    or without. A point on the keys or on the suggestion bar above them (56 pt) is refused `covered`, nothing touched;
+    with the keyboard possibly up and the picture unreadable, nothing is touched. `replace` (the default) clears the
+    proven field; when the clear fails the call is refused before any key (`replace: false` adds to the old text). The
+    answer says `Sent N characters …, but the text doesn't show in the picture` when its picture after the keys doesn't
+    show them (the status bar, the keyboard and its suggestions count on neither side). Without a target: only with the
+    app you typed into named in front (never the home screen, the system over the app, or no answer), a keyboard in the
+    picture and a field the runner says has the focus. A saved account's value is never typed there. Text that appears
+    inside the field typed into is your own typing: it is listed and never taken for a notification. By an `{id}` the
+    answer's picture checks the text too.
+  - `toggle` takes a switch from the picture only when it looks like one: a green track with a white knob at one end and
+    no word inside (a green Add or Buy button, an On badge is none), under your point, or the one green switch on the
+    point's row at the screen's trailing end. Touched, the answer says `Tapped the switch at …; it no longer shows green`
+    only when the picture right after the tap and the answer's own picture after the settle agree; else `look to check
+    it` (a switch the app turns back is never said off). Anything else, and when the picture's text can't be read to
+    tell a button from a switch: the tree is read once, and a label's point takes the one switch on its row; on a read
+    that was cut the refusal says to tap the switch's own point. By an `{id}` or `{label}` the state isn't claimed.
+  - `scroll` at a point or an `o` ref drags through it (at its height for left and right, at its x for up and down, as
+    `Scrolled the screen left at y 650.`); `to: "end"`/`"start"` stops when a drag leaves the picture as it was; `to:
+    "target"` with a `{text}` drags until the picture shows it (`not_found` when the screen stops moving first, or when
+    `index` is past its matches).
+  - `back` taps the picture's own back control (2.0.4's rule). With none in the picture it no longer swipes from the
+    edge: `no_action`, nothing touched, saying to tap the screen's back control (a sheet's Cancel or close) by its `o`
+    ref or text, or to swipe from the edge yourself if the app has none.
+  - `wait_for` a text and a `run` step's `if` (or `optional`) on a text poll the picture's text while the app is in
+    front (asked before and after each read, in one turn), and the answer comes from the picture; `gone` needs two reads
+    in a row without the text, and a notification cutting part of the picture leaves it undecided. An id or a label
+    keeps the tree.
   - No landing polls after a toggle or typing, no read for a swipe that is a touch, no reflex read where the app
     declares none, and a `run` step on such an app learns no place.
-  An `{id}` or `{label}` target keeps round PF1b's rule (the late read, one read, or `not_found` when proven slow). A fast
-  app's actions are as before.
+  An app that reads fast again by then: a point of `type_text`, `toggle` or `scroll` reads its elements (cheap now) and
+  acts on the one under it. A fast app's actions are as before.
 
 ## 2.0.4
 
