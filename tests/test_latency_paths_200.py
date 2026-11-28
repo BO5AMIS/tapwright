@@ -497,10 +497,12 @@ def _jpeg(width=400, height=868) -> bytes:
     return out.getvalue()
 
 
-def test_the_session_takes_jpeg_shots_and_reads_text_with_its_picture_on_a_v11_runner(state):
+def test_the_session_takes_jpeg_shots_and_reads_text_with_its_picture_on_a_v11_runner(state, monkeypatch):
     import base64
 
+    from tapwright import session as session_module
     from tapwright.session import Session
+    monkeypatch.setattr(session_module, "OCR_LANGUAGES", "")  # (2.0.4: unset means en-US,ar-SA; set empty: Vision's default)
     runner = _v11()
     picture = _jpeg()
     real = runner.http

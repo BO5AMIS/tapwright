@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.0.4
+
+A hotfix for four findings of a phone run on a shopping app (2026-11-28). Runner 15 as before.
+
+- `back` no longer swipes from the edge when the screen's own back button was in your last answer. Its own read of a busy
+  page is often cut; the button is now taken from your last answer's elements while nobody acted since, the app in front
+  is the one it showed and the picture around the button is the one it was read against, else from the picture's text (a
+  chevron or "Back" / "رجوع" / "عودة" in the top corner, never the status bar's, never under a banner). On a
+  right-to-left screen the control is in the top right corner and the swipe starts at the right edge. A swipe on a cut
+  read that leaves the settled picture as it was says `no_action: the screen didn't change`, not a success.
+- `type_text` without a target on a screen whose elements weren't read sends no key unless a keyboard shows (the read's
+  keyboard, or its keys in the picture's text) and says `Sent N characters, but the text doesn't show in the picture`
+  when the typed text isn't there afterwards. It answered `Typed` while no field had focus.
+- A tap by text is no longer refused `closing the keyboard opened another screen` on the screen it was made on. After the
+  keyboard closes, "another screen" is judged by the picture above the keyboard when a read was cut, not by a cut list.
+- A tap by the words an empty field shows (its placeholder) finds the field, after its label and value; a placeholder
+  shown in the picture can be matched there too.
+- The phone's text reading defaults to English and Arabic (`TAPWRIGHT_OCR_LANGUAGES` unset; empty means Vision's default,
+  and a phone that can't read a default language is read without languages). Text matching folds Arabic: short vowels,
+  tatweel and bidi marks left out, alef, ya, ta marbuta and kaf forms one, Arabic-Indic digits as ASCII.
+
 ## 2.0.3
 
 - An app that doesn't answer the hit test's question at its point holds the phone's accessibility. The question stays

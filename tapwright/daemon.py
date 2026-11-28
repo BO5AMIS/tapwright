@@ -10079,7 +10079,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # "exactly one", but the agent's last answer may have the button, and the picture shows one: a person taps that
             own, how, rtl = await self._own_back_elsewhere(view)
         if rtl is None:
-            rtl = ui.is_rtl([t for e in (own_items or view.items) for t in (e.label, e.value, e.text) if t])
+            rtl = ui.is_rtl([t for e in (own_items or getattr(view, "items", None) or []) for t in (e.label, e.value, e.text) if t])
         if own is not None and (word := self._needs_person(own)) is not None:
             # (review RF M1) a control a touch on which would need a person's OK is never `back`'s to tap
             raise Refused("not_actionable", f"no_action: the control in the corner, {self._own_back_line(view, own)}, "
