@@ -18,6 +18,7 @@ Picture first, round 1. Runner 15 as before.
 - `look {"elements": "all"}` reads the elements and waits for them (the 8 s read for a slow app). Where the picture can
   answer, a plain look and an action's answer no longer make the 8 s read; `audit`, `wait_for`, `explore`, journeys,
   `drive`, `replay` and the look after `unlock` or after a permission prompt read as in 2.0.4, never from the picture.
+  (Round PF3: `wait_for` a text answers from the picture too, see below.)
 - After a picture answer, with nothing else going on (no call, no settle owed, not inside a `run`, the runner not held,
   nobody driving the phone or being asked to confirm), and only while that app is still in front, one tree read of at
   most 0.5 s may follow. Whole, and the screen the same before and after it: the next look uses it while the screen
@@ -47,6 +48,27 @@ Picture first, round 1. Runner 15 as before.
   stays found while one of its lines is still there, 12 s at most. An `o` ref or a `{text}` that only a layer covers now
   is refused `covered` with the banner's words, nothing touched; the quick flick up that sends a banner away stays a
   swipe by points. A cut-short tree's picture lines (a fast app's) follow the same rule.
+- Actions on a slow app read no tree of their own (round PF3). After an answer from the picture of an app proven slow:
+  - `type_text` at a point, an `o` ref or a `{text}` taps there (with every touch's checks) and types only once a
+    keyboard shows in the picture; with a keyboard up already, the field with its focus must be the one at that point
+    (the runner is asked about that one element). A point on the keyboard's keys is refused, nothing touched. `replace`
+    clears the field only when it is proven the one aimed at, else a note says the old text may remain. Without a target
+    the keys go to the focused field once a keyboard shows. The answer's own picture read says `Sent N characters …, but
+    the text doesn't show in the picture` when it isn't there. A saved account's value is never typed there.
+  - `toggle` finds an on switch by its green in the picture (the one under the point, or the only one on its row),
+    touches it, and says `now false` once the green is gone; `value: true` on a green one touches nothing. With no green
+    switch there (an off one, or a switch of another colour) the tree is read once, and the new state is said only as
+    the picture shows it.
+  - `scroll` drags through the screen; `to: "end"`/`"start"` stops when a drag leaves the picture as it was; `to:
+    "target"` with a `{text}` drags until the picture shows the text (`not_found` when the screen stops moving first).
+  - `back` taps the picture's own back control (2.0.4's rule), else swipes from the edge; with `look: false` the frames
+    say whether anything changed.
+  - `wait_for` a text and a `run` step's `if` (or `optional`) on a text poll the picture's text while the app is still
+    in front, and the answer comes from the picture; an id or a label keeps the tree.
+  - No landing polls after a toggle or typing, no read for a swipe that is a touch, no reflex read where the app
+    declares none, and a `run` step on such an app learns no place.
+  An `{id}` or `{label}` target keeps round PF1b's rule (the late read, one read, or `not_found` when proven slow). A fast
+  app's actions are as before.
 
 ## 2.0.4
 
