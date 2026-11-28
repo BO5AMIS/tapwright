@@ -1,22 +1,25 @@
-"""(2.1.0 rounds PF2, PF2b) A system layer over the app in the screen's picture: a notification banner, a timer's or a
-call's banner, Notification Center, Control Center or the lock screen's style of overlay. Their text is another app's (a
-message's sender and preview) and never reaches an answer: lines inside a detected layer are cut before they become o
-refs, change lines, {text} targets or anything an answer keeps, and (PF2b) the picture an answer sends has the layer's
-region blacked out (the guide's rule: no private content of other apps; and no words of another app's in the agent's
-context to follow).
+"""(2.1.0 rounds PF2, PF2b, PF2c) A system layer over the app in the screen's picture: a notification banner, a timer's or
+a call's banner, Notification Center, Control Center or the lock screen's style of overlay. Their text is another app's (a
+message's sender and preview) and never reaches an answer, and the picture an answer sends has it blacked out (the
+guide's rule: no private content of other apps; and no words of another app's in the agent's context to follow).
 
-The signals (the caller combines them, Daemon._veil), each judged on the very capture the text was read from:
+(PF2c, the lead's rule, stated once) Text in the top band of a picture answer (the status bar to TOP_BAND points;
+TOP_BAND_LANDSCAPE in landscape) is shown only when it is proven the app's own: the same line at the same place in an
+earlier answer of this app that had no layer signal, or a line inside a box the agent's own action explains (the field it
+typed into, the target its touch aimed at). Everything else in the band is cut, and painted black in the picture sent.
+The detectors below only ever add cuts (and an answer with a layer signal proves none of its lines):
 
-- the hit test at the status bar's clock, asked in the same turn as the text (Session.clock_layer): SpringBoard's whole
-  screen there is Notification Center or Control Center; a banner's or a call's frame there is the layer's box;
+- the hit test at the status bar's clock, asked once in a call (Session.clock_layer): SpringBoard's whole screen there
+  is Notification Center or Control Center; a banner's or a call's frame there is a layer's region;
 - the hit test's witness: a touch's gate said "over" a moment ago (Session.banner_said, with the hit's frame);
-- a plate in the picture: a panel in the top band whose two sides sit at a banner's margins (plate()); one that starts
-  where a banner starts, with clear contrast, counts alone; any other needs a second signal (new text inside it);
-- the lock screen's large clock (clock()) with a second signal: the date line beside it (date_near()) or the hit test;
-- lines that appeared in the top band that nothing the agent did explains (appeared()): their box is cut (fail closed).
+- a plate in the picture: a panel whose two sides sit at a banner's margins (plate()) starting where a banner starts,
+  of any contrast; lower down only with new text inside it;
+- the lock screen's large centred clock with a short centred line beside it, in any language (overlay());
+- the lines of the agent's last answer's layer still there, and lines that appeared in the band while the rest of the
+  screen stayed (appeared()).
 
-No capture of the text's own moment at all: the top band is cut (the caller's "unjudged" layer). Nothing here keeps a
-line's text: what is remembered between answers is a keyed digest of it and its place (Mark)."""
+No capture of the text's own moment at all: the top band is cut whatever was proven. Nothing here keeps a line's text:
+what is remembered between answers is a keyed digest of it, its length and its place (Mark)."""
 from __future__ import annotations
 
 import dataclasses
@@ -58,6 +61,7 @@ APPEARED_PAD = 14.0
 # centre within SAME_ROW, its height within SAME_HEIGHT) and one edge or the centre within SAME_EDGE (PF2b, finding 6)
 SAME_ROW, SAME_HEIGHT, SAME_EDGE = 4.0, 6.0, 8.0
 SAME_WIDTH = 0.35  # (and its width within this share of the wider one, or 2 * SAME_EDGE)
+SAME_CHARS = 3  # (PF2c, review PF2b L9) characters a line in place may differ by from the one before (or half of that one's)
 APPEARED_NEAR = 40.0  # points: a line in place is new after all when another new line sits this near it (a banner's)
 # the lock screen's clock, also shown at the top of Notification Center: a time in the top 45 % of the screen, drawn at
 # least this tall. (PF2b, finding 7) iOS 26's glass clock is read without its colon now and then ("941")
@@ -65,8 +69,11 @@ CLOCK_MIN_H = 48.0
 CLOCK_TOP_SHARE = 0.45
 _CLOCK = re.compile(r"^\s*\d{1,2}\s*[:.٫]?\s*\d{2}\s*$")
 DATE_NEAR = 90.0  # points between the clock and the date line above or below it
-_DATE = re.compile(r"\b(mon|tue|wed|thu|fri|sat|sun)[a-z]*\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b",
-                   re.IGNORECASE)
+# (PF2c, review PF2b finding 8) the date line, in any language: a short line centred over or under the clock (its centre
+# within CENTRED of the clock's), lower than half the clock, no wider than DATE_WIDE of the screen; the clock is centred on
+# the screen too (its centre within CENTRED of the screen's middle)
+CENTRED = 24.0
+DATE_WIDE = 0.8
 # a hit frame this much of the screen (both ways) is a layer over the whole app (Notification Center, Control Center)
 WHOLE_SHARE = 0.9
 # how near (points, both axes) a line now must be to one before to be the same line (as daemon.PICTURE_SAME)
@@ -85,20 +92,29 @@ def band(screen: "tuple[float, float] | None") -> float:
     return TOP_BAND_LANDSCAPE if screen and screen[0] > screen[1] else TOP_BAND
 
 
+UNPROVEN = "unproven"
+
+
 @dataclasses.dataclass(frozen=True)
 class Veil:
     """A system layer over the app. `box` (x, y, w, h in points) is the layer's region; None: it can't be bounded, every
     line of the top band (`reach` points) is cut. `whole`: it covers the app (Notification Center, Control Center, the
     lock screen): every line is cut. `why` names the signal (traces and tests; never any text). `by`: the marks of the
-    lines it was found by, when it was found by their appearing. `spare` (PF3b, review PF3 finding 6): the boxes of the
-    fields the agent typed into, for a layer found by lines that appeared: a line with its centre in one is the typing's,
-    never the layer's."""
+    lines it was found by, when it was found by their appearing. `spare` (PF3b, review PF3 finding 6; PF2c): the boxes
+    of the fields the agent typed into and of the lines proven the app's own: a line with its centre in one is shown,
+    and the picture keeps it (mask paints around it). `why` UNPROVEN: no detector found anything, the band is cut by the
+    rule alone (text not proven the app's own)."""
     box: "tuple[float, float, float, float] | None"
     why: str
     whole: bool = False
     by: "tuple[Mark, ...]" = ()
     reach: float = TOP_BAND
     spare: "tuple[tuple[float, float, float, float], ...]" = ()
+
+    @property
+    def signal(self) -> bool:
+        """(PF2c) Did a detector find a layer (not only the rule's cut of text not proven the app's own)?"""
+        return self.why != UNPROVEN
 
     def region(self, screen: "tuple[float, float]") -> "tuple[float, float, float, float]":
         """The region the layer covers, in points: its box, the band, or the whole screen."""
@@ -128,9 +144,11 @@ class Veil:
 
 @dataclasses.dataclass(frozen=True)
 class Mark:
-    """A line remembered without its text: a keyed digest of its words (as ui.norm_text has them) and its place."""
+    """A line remembered without its text: a keyed digest of its words (as ui.norm_text has them), its place, and (PF2c,
+    review PF2b L9) how many characters it has."""
     digest: bytes
     rect: "tuple[float, float, float, float]"
+    chars: int = 0
 
     def center(self) -> "tuple[float, float]":
         x, y, w, h = self.rect
@@ -138,8 +156,9 @@ class Mark:
 
 
 def mark(line: "ocr.Seen") -> Mark:
-    words = ui.norm_text(line.text).encode("utf-8")
-    return Mark(hashlib.blake2b(words, digest_size=12, key=_KEY).digest(), tuple(line.rect))  # type: ignore[arg-type]
+    norm = ui.norm_text(line.text)
+    return Mark(hashlib.blake2b(norm.encode("utf-8"), digest_size=12, key=_KEY).digest(),
+                tuple(line.rect), len(norm))  # type: ignore[arg-type]
 
 
 def marks(lines: "Iterable[ocr.Seen]") -> "tuple[Mark, ...]":
@@ -178,9 +197,14 @@ def in_band(line: "ocr.Seen", screen: "tuple[float, float] | None" = None) -> bo
 
 def in_place(line: "ocr.Seen", known: "Iterable[Mark]") -> bool:
     """(PF2b, finding 6) Does this line sit where a line of `known` sat (the same row, one edge or the centre at the same
-    place): a count that changed, a promo that turned? New words in a box that was there before are no layer's."""
+    place): a count that changed, a promo that turned? New words in a box that was there before are no layer's. (PF2c,
+    review PF2b L9) Only when the line there before held about as much text (SAME_CHARS): a banner's sender over the
+    title is another thing in that place."""
     x, y, w, h = line.rect
+    chars = len(ui.norm_text(line.text))
     for k in known:
+        if k.chars and abs(chars - k.chars) > max(SAME_CHARS, k.chars // 2):
+            continue
         kx, ky, kw, kh = k.rect
         if abs((y + h / 2) - (ky + kh / 2)) > SAME_ROW or abs(h - kh) > SAME_HEIGHT:
             continue
@@ -195,24 +219,32 @@ def in_place(line: "ocr.Seen", known: "Iterable[Mark]") -> bool:
 def clock(lines: "Iterable[ocr.Seen]", screen: "tuple[float, float]") -> "ocr.Seen | None":
     """The lock screen's large clock near the picture's top (the lock screen, Notification Center pulled over the app):
     a time like 9:41 (or 941, its colon not read), drawn at least CLOCK_MIN_H tall, its centre in the top
-    CLOCK_TOP_SHARE. An app's own large time looks the same: alone it never decides (PF2b, finding 7)."""
+    CLOCK_TOP_SHARE, centred on the screen (PF2c). An app's own large time looks the same: alone it never decides
+    (PF2b, finding 7)."""
     height = max(screen) if screen else 0.0
+    middle = screen[0] / 2 if screen else 0.0
     for line in lines:
-        _, y, _, h = line.rect
-        if h >= CLOCK_MIN_H and height and y + h / 2 <= height * CLOCK_TOP_SHARE and _CLOCK.match(line.text):
+        x, y, w, h = line.rect
+        if (h >= CLOCK_MIN_H and height and y + h / 2 <= height * CLOCK_TOP_SHARE
+                and abs(x + w / 2 - middle) <= CENTRED and _CLOCK.match(line.text)):
             return line
     return None
 
 
-def date_near(lines: "Iterable[ocr.Seen]", time_line: "ocr.Seen") -> bool:
-    """Is there a date line (a weekday's or a month's name) just above or below the clock, as on the lock screen and
-    Notification Center?"""
-    _, y, _, h = time_line.rect
+def date_near(lines: "Iterable[ocr.Seen]", time_line: "ocr.Seen", screen: "tuple[float, float] | None" = None) -> bool:
+    """Is there a date line just above or below the clock, as on the lock screen and Notification Center? (PF2c, review
+    PF2b finding 8) In any language: a short line centred on the clock (CENTRED), lower than half of it, no wider than
+    DATE_WIDE of the screen. It never decides alone: only beside a large centred clock (clock())."""
+    x, y, w, h = time_line.rect
+    centre = x + w / 2
+    wide = (screen[0] if screen else 0.0) * DATE_WIDE
     for line in lines:
-        if line is time_line:
+        if line is time_line or not line.text.strip():
             continue
-        ly, lh = line.rect[1], line.rect[3]
-        if (y - DATE_NEAR <= ly + lh <= y + 4 or y + h - 4 <= ly <= y + h + DATE_NEAR) and _DATE.search(line.text):
+        lx, ly, lw, lh = line.rect
+        if not (y - DATE_NEAR <= ly + lh <= y + 4 or y + h - 4 <= ly <= y + h + DATE_NEAR):
+            continue
+        if abs(lx + lw / 2 - centre) <= CENTRED and lh * 2 < h and (not wide or lw <= wide):
             return True
     return False
 
@@ -221,7 +253,7 @@ def overlay(lines: "Iterable[ocr.Seen]", screen: "tuple[float, float]") -> bool:
     """The lock screen's clock with its date line: a whole overlay by the picture alone."""
     lines = list(lines)
     found = clock(lines, screen)
-    return found is not None and date_near(lines, found)
+    return found is not None and date_near(lines, found, screen)
 
 
 def whole_frame(frame: "Iterable[float] | None", screen: "tuple[float, float]") -> bool:
@@ -258,6 +290,12 @@ class Plate:
         """Does it count on its own: clear contrast, starting where a banner starts? (PF2b, finding 5: an app's own card
         8 pt in, lower down, needs a second signal.)"""
         return self.contrast >= PLATE_STRONG and self.top <= PLATE_TOP_MAX
+
+    @property
+    def at_banner(self) -> bool:
+        """(PF2c, review PF2b finding 2) Does it start where a banner starts? Then it is a layer signal whatever its
+        contrast (an app's own faint card there is cut too: the cost of failing closed)."""
+        return self.top <= PLATE_TOP_MAX
 
 
 def _profile(img: Image.Image, x0: float, x1: float, rows: int) -> "list[float]":
@@ -381,14 +419,25 @@ def cut(lines: "list[ocr.Seen]", veil: "Veil | None") -> "tuple[list[ocr.Seen], 
 
 
 def mask(picture: bytes, screen: "tuple[float, float]", veil: Veil) -> bytes:
-    """(PF2b, review PF2 finding 3) The picture with the layer's region painted black, nothing of it left readable: a
-    JPEG of the same size. (Upright pictures in the screen's points, as an answer's are.)"""
+    """(PF2b, review PF2 finding 3; PF2c) The picture with the layer's region painted black, nothing of it left readable,
+    except the boxes of the lines proven the app's own and of the fields typed into (Veil.spare; never in a whole
+    layer): a JPEG of the same size. Upright pictures in the screen's points, as an answer's are; (review PF2b L12) a
+    picture whose sides don't run the screen's way (a portrait capture of a landscape screen) is painted black whole."""
     img = Image.open(io.BytesIO(picture))
     img = img.convert("RGB")
-    sx, sy = img.width / screen[0], img.height / screen[1]
-    x, y, w, h = veil.region(screen)
-    ImageDraw.Draw(img).rectangle([int(x * sx) - 1, int(y * sy) - 1, int((x + w) * sx) + 1, int((y + h) * sy) + 1],
-                                  fill=(0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    if not screen or not screen[0] or not screen[1] or (img.width > img.height) != (screen[0] > screen[1]):
+        draw.rectangle([0, 0, img.width, img.height], fill=(0, 0, 0))
+    else:
+        sx, sy = img.width / screen[0], img.height / screen[1]
+        original = img.copy() if veil.spare and not veil.whole else None
+        x, y, w, h = veil.region(screen)
+        draw.rectangle([int(x * sx) - 1, int(y * sy) - 1, int((x + w) * sx) + 1, int((y + h) * sy) + 1], fill=(0, 0, 0))
+        for bx, by, bw, bh in (veil.spare if original is not None else ()):
+            box = (max(0, int(bx * sx)), max(0, int(by * sy)), min(img.width, int((bx + bw) * sx)),
+                   min(img.height, int((by + bh) * sy)))
+            if box[2] > box[0] and box[3] > box[1]:
+                img.paste(original.crop(box), box[:2])
     out = io.BytesIO()
     img.save(out, "JPEG", quality=90)
     return out.getvalue()

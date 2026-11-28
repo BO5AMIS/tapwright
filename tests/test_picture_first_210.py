@@ -215,11 +215,18 @@ def test_a_slow_app_is_answered_from_its_picture_with_no_tree_read_in_the_call(q
         assert asyncio.get_running_loop().time() - began < 1.0
         assert s.tree_reads() == before and "bonus_tree" not in s.calls  # nothing of the tree asked in the call
         lines = r["text"].splitlines()
+        # (2.1.0 round PF2c, the lead's rule) the first look shows no text of the top band: none is proven the app's own
+        assert lines[:4] == ["Screen 400x800 pt @3x · 1 texts in the picture", f"App: Shop ({SHOP})",
+                             daemon_module.PICTURE_HEAD, 'o1 "Groceries" @24,240 96x20']
+        assert daemon_module.VEIL_UNPROVEN in r["text"] and "Search products" not in r["text"]
+        assert "Elements: none" not in r["text"] and "within the time given" not in r["text"]
+        assert s.text_levels == ["accurate"] and s.calls.count("front") == 2  # front, text, front
+        r = await d.run_tool("a", "look", {"screenshot": False})  # (the same line at the same place: the app's)
+        lines = r["text"].splitlines()
         assert lines[:3] == ["Screen 400x800 pt @3x · 2 texts in the picture", f"App: Shop ({SHOP})",
                              daemon_module.PICTURE_HEAD]
         assert lines[3:5] == ['o1 "Search products" @20,110 350x36', 'o2 "Groceries" @24,240 96x20']  # (not the clock)
-        assert "Elements: none" not in r["text"] and "within the time given" not in r["text"]
-        assert s.text_levels == ["accurate"] and s.calls.count("front") == 2  # front, text, front
+        assert daemon_module.VEIL_UNPROVEN not in r["text"] and s.tree_reads() == before
         view = d.control.client("a")
         assert view.ocr == {"o1": LINES[1].center, "o2": LINES[2].center}
         await finish(stop, task)
@@ -498,6 +505,7 @@ def test_an_action_on_a_slow_app_answers_what_changed_in_the_picture(quick_bonus
         d = make(s)
         stop, task = await started(d)
         await d.run_tool("a", "look", {"screenshot": False})
+        await d.run_tool("a", "look", {"screenshot": False})  # (PF2c: the second look lists the top, proven the app's)
         s.runner_text = [LINES[1], ocr.Seen("Groceries", (26.0, 243.0, 96.0, 20.0), 1.0),  # moved 3 pt: the same
                          ocr.Seen("Added to cart", (20.0, 600.0, 200.0, 20.0), 1.0)]
         before = s.tree_reads()

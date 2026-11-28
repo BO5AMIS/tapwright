@@ -247,6 +247,7 @@ def test_a_banners_own_words_are_never_a_match_and_the_touch_waits_a_banner_out(
             await d.run_tool("a", "tap", {"target": {"text": "Reply"}})
         assert e.value.code == "not_found" and "tap" not in s.calls
         shown[0] = False  # no banner: the line is the app's own
+        await d.run_tool("a", "look", {"ocr": True, "screenshot": False})  # (2.1.0 round PF2c: the look proves the top's text the app's own)
         guarded = []
         original = d._guards_banners
 

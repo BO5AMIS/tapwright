@@ -146,7 +146,7 @@ def test_text_that_appeared_in_the_top_band_while_the_rest_stayed_is_unexplained
     assert veil.appeared(veil.marks([ocr.Seen("1", (240.0, 62.0, 14.0, 18.0), 1.0)]), BELOW, [count, *BELOW], same) == []
     # ...but not beside another new line: a banner's sender may fall where the title was, its message below it
     sender = ocr.Seen("Someone Private", (130.0, 61.0, 120.0, 18.0), 1.0)  # (where the title was, about its size)
-    assert veil.in_place(sender, before)
+    assert not veil.in_place(sender, before)  # (PF2c, review PF2b L9: far more text than the title had: another thing)
     assert veil.appeared(before, BELOW, [sender, PREVIEW, *BELOW], same) == [sender, PREVIEW]
     moved = [ocr.Seen(line.text, (line.rect[0], line.rect[1] + 200, *line.rect[2:]), 1.0) for line in BELOW]
     assert veil.appeared(before, BELOW, [*BANNER, *moved], same) == []  # (the screen moved: the agent's move explains it)
@@ -189,7 +189,9 @@ def test_a_banner_with_the_hit_tests_witness_and_the_front_naming_the_app_is_nev
     run(go)
 
 
-def test_without_any_signal_the_apps_own_top_text_stays(quick_bonus):
+def test_without_any_signal_the_apps_own_top_text_shows_from_the_second_look(quick_bonus):
+    """(PF2c, the lead's rule) with no layer signal the first look proves the band's lines the app's own; they are
+    listed from the next answer on (before PF2c they were listed at once)."""
     async def go():
         s = PictureSession()
         s.runner_text = [LINES[0], TITLE, LINES[1], *BELOW]
@@ -198,10 +200,11 @@ def test_without_any_signal_the_apps_own_top_text_stays(quick_bonus):
         feeder = FrameFeeder(d.hub).start(then=jpeg(picture()))
         await asyncio.sleep(0.05)
         r = await d.run_tool("a", "look", {"screenshot": False})
-        assert '"Groceries" @150,60' in r["text"] and '"Search products"' in r["text"]
-        assert daemon_module.VEIL_TOP not in r["text"]
+        assert '"Groceries" @150,60' not in r["text"] and '"Search products"' not in r["text"]
+        assert daemon_module.VEIL_TOP not in r["text"] and daemon_module.VEIL_UNPROVEN in r["text"]
         r = await d.run_tool("a", "look", {"screenshot": False})  # (a second look of the same screen)
-        assert '"Groceries" @150,60' in r["text"] and daemon_module.VEIL_TOP not in r["text"]
+        assert '"Groceries" @150,60' in r["text"] and '"Search products"' in r["text"]
+        assert daemon_module.VEIL_TOP not in r["text"] and daemon_module.VEIL_UNPROVEN not in r["text"]
         await feeder.stop()
         await finish(stop, task)
     run(go)
@@ -250,6 +253,7 @@ def test_text_that_appears_in_the_top_band_between_two_looks_with_no_action_is_c
         d = make(s)
         stop, task = await started(d)
         await d.run_tool("a", "look", {"screenshot": False})
+        await d.run_tool("a", "look", {"screenshot": False})  # (PF2c: the title proven the app's own)
         s.runner_text = [LINES[0], *BANNER, *BELOW]  # a banner came over the title; the route still names the app
         r = await d.run_tool("a", "look", {"screenshot": False})
         assert "Someone" not in r["text"] and "station" not in r["text"], r["text"]
@@ -263,9 +267,10 @@ def test_text_that_appears_in_the_top_band_between_two_looks_with_no_action_is_c
     run(go)
 
 
-def test_a_layer_found_by_mistake_shows_the_apps_text_again_once_the_hit_test_says_clear(quick_bonus, monkeypatch):
-    """(PF2b, review PF2 finding 2) never released on time alone: at VEIL_CARRY the hit test is asked once at the
-    layer's place; only a clear answer lets it go, any other keeps it cut (and asks again VEIL_CARRY later)."""
+def test_a_layer_found_by_mistake_shows_the_apps_text_once_seen_with_no_signal_and_nothing_is_asked(quick_bonus,
+                                                                                                   monkeypatch):
+    """(PF2c, review PF2b finding 4) no hit question at the layer's place: a line found as a layer's is carried
+    VEIL_CARRY s; after that an answer with no layer signal proves it the app's own, and the next lists it."""
     async def go():
         s = PictureSession()
         s.runner_text = [LINES[0], *BELOW]
@@ -274,20 +279,15 @@ def test_a_layer_found_by_mistake_shows_the_apps_text_again_once_the_hit_test_sa
         await d.run_tool("a", "look", {"screenshot": False})
         s.runner_text = [LINES[0], TITLE, *BELOW]  # the app's own title drawn late
         r = await d.run_tool("a", "look", {"screenshot": False})
-        assert '"Groceries" @150,60' not in r["text"]  # (fail closed: unexplained)
-        monkeypatch.setattr(daemon_module, "VEIL_CARRY", 0.0)
-        for answer in ("unasked", "slow", "unsure"):  # ("over" makes it a witness layer: test_veil_210b)
-            s.banner_answer = answer
-            s.banner_said = None
-            r = await d.run_tool("a", "look", {"screenshot": False})
-            assert '"Groceries" @150,60' not in r["text"] and daemon_module.VEIL_TOP in r["text"], answer
-        asks = len(s.banner_asks)
-        s.banner_answer, s.banner_said = "clear", None
+        assert '"Groceries" @150,60' not in r["text"] and daemon_module.VEIL_TOP in r["text"]  # (fail closed)
         r = await d.run_tool("a", "look", {"screenshot": False})
-        assert len(s.banner_asks) == asks + 1 and s.banner_asks[-1][1] == SHOP
-        x, y = s.banner_asks[-1][0]
-        assert 48 <= y <= 120  # (asked at the layer's place: the box around the line that appeared)
+        assert '"Groceries" @150,60' not in r["text"] and daemon_module.VEIL_TOP in r["text"]  # (carried)
+        monkeypatch.setattr(daemon_module, "VEIL_CARRY", 0.0)
+        for answer in ("unasked", "slow", "unsure", "clear"):
+            s.banner_answer = answer
+            r = await d.run_tool("a", "look", {"screenshot": False})
         assert '"Groceries" @150,60' in r["text"] and daemon_module.VEIL_TOP not in r["text"]
+        assert s.banner_asks == []
         await finish(stop, task)
     run(go)
 
@@ -328,22 +328,27 @@ def test_a_banner_that_appears_during_an_action_is_cut_from_its_answer(quick_bon
     run(go)
 
 
-def test_new_top_text_after_a_touch_in_the_top_band_is_the_apps(quick_bonus):
+def test_new_top_text_inside_the_touched_target_is_the_apps(quick_bonus):
+    """(PF2c, review PF2b finding 1) a touch explains the text inside the box of what it aimed at (here the search
+    field's line of the last answer), never a line above or beside it."""
     async def go():
         s = PictureSession()
-        s.runner_text = [LINES[0], TITLE, *BELOW]
+        s.runner_text = [LINES[0], TITLE, LINES[1], *BELOW]
         d = make(s)
         stop, task = await started(d)
         await d.run_tool("a", "look", {"screenshot": False})
+        await d.run_tool("a", "look", {"screenshot": False})  # (the search field's line proven the app's own)
         field = ocr.Seen("Search groceries", (20.0, 110.0, 300.0, 30.0), 1.0)  # the touch opened the app's search
         s.runner_text = [LINES[0], TITLE, field, *BELOW]
-        r = await d.run_tool("a", "tap", {"target": {"x": 200, "y": 120}, "screenshot": False})
-        assert '+ o5 "Search groceries"' in r["text"] and daemon_module.VEIL_TOP not in r["text"], r["text"]
+        r = await d.run_tool("a", "tap", {"target": {"x": 200, "y": 128}, "screenshot": False})
+        assert '"Search groceries"' in r["text"] and daemon_module.VEIL_TOP not in r["text"], r["text"]
         await finish(stop, task)
     run(go)
 
 
-def test_a_new_screen_after_an_action_lists_its_own_top(quick_bonus):
+def test_a_new_screen_after_an_action_lists_its_own_top_from_the_next_answer(quick_bonus):
+    """(PF2c, the lead's rule) a new screen's top is not proven on its first answer; no detector found anything, so
+    the note says so plainly, and the next answer lists it."""
     async def go():
         s = PictureSession()
         s.runner_text = [LINES[0], TITLE, *BELOW]
@@ -353,7 +358,10 @@ def test_a_new_screen_after_an_action_lists_its_own_top(quick_bonus):
         s.runner_text = [LINES[0], ocr.Seen("Checkout", (150.0, 60.0, 100.0, 22.0), 1.0),
                          ocr.Seen("Pay", (24.0, 500.0, 60.0, 20.0), 1.0)]
         r = await d.run_tool("a", "tap", {"target": {"x": 200, "y": 600}, "screenshot": False})
-        assert '"Checkout"' in r["text"] and daemon_module.VEIL_TOP not in r["text"], r["text"]
+        assert '"Checkout"' not in r["text"] and daemon_module.VEIL_TOP not in r["text"], r["text"]
+        assert daemon_module.VEIL_UNPROVEN in r["text"] and '"Pay"' in r["text"]
+        r = await d.run_tool("a", "look", {"screenshot": False})
+        assert '"Checkout"' in r["text"] and daemon_module.VEIL_UNPROVEN not in r["text"]
         await finish(stop, task)
     run(go)
 
@@ -366,7 +374,8 @@ def test_a_touch_by_an_o_ref_a_layer_now_covers_is_refused_covered(quick_bonus):
         s.runner_text = [LINES[0], TITLE, *BELOW]
         d = make(s)
         stop, task = await started(d)
-        await d.run_tool("a", "look", {"screenshot": False})  # o1: the title
+        await d.run_tool("a", "look", {"screenshot": False})
+        await d.run_tool("a", "look", {"screenshot": False})  # o1: the title (PF2c: proven by the first look)
         over(s)
         s.runner_text = [LINES[0], *BANNER, *BELOW]
         r = await d.run_tool("a", "tap", {"target": {"x": 200, "y": 600}, "screenshot": False})
@@ -420,16 +429,19 @@ def test_a_cut_short_trees_picture_lines_leave_a_layer_out():
 
 
 def test_wait_for_never_finds_a_text_only_a_layer_shows():
+    """(PF2c) never found, and (review PF2b L10) never proven absent either: lines were cut there."""
     async def go():
         s = PictureSession()
         s.runner_text = [LINES[0], *BANNER, *BELOW]
         d = make(s)
         stop, task = await started(d)
+        token = daemon_module._CALLER.set("a")  # (the call's agent, as run_tool sets it)
         target = ui.Target(text="Someone Private")
-        assert await d._presence([], target, "text", "Someone Private", True, 2.0) is True  # (no layer seen yet)
+        assert await d._presence([], target, "text", "Someone Private", True, 2.0) is None  # (not proven the app's)
         over(s)
-        assert await d._presence([], target, "text", "Someone Private", True, 2.0) is False
+        assert await d._presence([], target, "text", "Someone Private", True, 2.0) is None
         assert await d._presence([], ui.Target(text="Fruit"), "text", "Fruit", True, 2.0) is True
+        daemon_module._CALLER.reset(token)
         await finish(stop, task)
     run(go)
 
@@ -441,10 +453,15 @@ def test_back_by_picture_never_takes_a_layers_word_for_the_apps_back_button():
         s.runner_text = [LINES[0], back, *BELOW]
         d = make(s)
         stop, task = await started(d)
+        token = daemon_module._CALLER.set("a")  # (the call's agent, as run_tool sets it)
+        found, _, _ = await d._own_back_in_picture()
+        assert found is None  # (PF2c: not proven the app's own yet)
+        await d.run_tool("a", "look", {"screenshot": False})  # (seen with no layer signal: the app's)
         found, _, _ = await d._own_back_in_picture()
         assert found is not None  # (no layer: the app's own back control)
         over(s)
         found, _, _ = await d._own_back_in_picture()
         assert found is None
+        daemon_module._CALLER.reset(token)
         await finish(stop, task)
     run(go)

@@ -111,10 +111,14 @@ class ClientView:
     picture: object | None = None
     # (2.1.0 round PF2b, review PF2 finding 1) the last picture answer kept across an action that made none (`look:
     # false`, a run's steps): only what the next answer compares its top band with is used of it (its band's marks, its
-    # lines, a system layer); and the points this agent's own actions touched since its last picture answer (what may
-    # explain new text at the top: per agent, never another's touch, review PF2 L9)
+    # lines, a system layer); and (PF2c) the boxes of the targets this agent's own actions aimed at since its last picture
+    # answer (text inside one is explained: per agent, never another's touch, review PF2 L9)
     picture_before: object | None = None
     acted: list = field(default_factory=list)
+    # (2.1.0 round PF2c) (bundle id, marks): the lines of the top band seen in this agent's answers of that app that had no
+    # system layer signal (veil.Mark: a keyed digest, a length and a place; never the text). A line of the band is shown
+    # only when one of them proves it the app's own (the same line at the same place), or the agent's own action explains it
+    own_top: tuple | None = None
     # (2.1.0 round PF3) typing aimed by a slow app's picture, until its answer reads the picture (daemon.PictureTyped)
     typed_check: object | None = None
     # (2.1.0 round PF3b, review PF3 finding 6) the boxes (points) of the fields this agent's typing went into since its last

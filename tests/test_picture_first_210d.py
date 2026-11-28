@@ -290,8 +290,10 @@ def test_new_top_text_outside_the_typed_field_is_still_a_layer_and_never_cuts_th
         below = ocr.Seen("Free delivery today", (20.0, 170.0, 300.0, 20.0), 1.0)
         found = d._veil([LINES[1], typed, banner, below, LINES[2]], picture(None), view.picture, [], typed=[FIELD])
         assert found is not None and found.covers(below.rect) and not found.covers(typed.rect)
-        assert d._veil([LINES[1], typed, LINES[2]], picture(None), view.picture, [], typed=[FIELD]) is None
-        assert d._veil([LINES[1], typed, LINES[2]], picture(None), view.picture, []) is not None  # (no typing: a layer)
+        # (PF2c: the layer is never None, the band is cut by the rule; what matters is whether a detector found one)
+        alone = d._veil([LINES[1], typed, LINES[2]], picture(None), view.picture, [], typed=[FIELD])
+        assert not alone.signal and not alone.covers(typed.rect)
+        assert d._veil([LINES[1], typed, LINES[2]], picture(None), view.picture, []).signal  # (no typing: a layer)
         assert before is not None
         await finish(stop, task)
     run(go)

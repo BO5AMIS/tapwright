@@ -129,7 +129,8 @@ def test_an_actions_answer_never_takes_the_late_tree(quick_bonus):
         stop, task = await started(d)
         feeder = await with_late(d, s)
         fast(s)  # (the answer reads the tree: the place where PF1 handed the late tree on)
-        r = await d.run_tool("a", "tap", {"target": {"ref": "o2"}, "screenshot": False})
+        # (PF2c: Groceries is o1: the first look shows no text of the top band, none is proven the app's own yet)
+        r = await d.run_tool("a", "tap", {"target": {"ref": "o1"}, "screenshot": False})
         assert "late" not in s.calls and 'e2 button "Cart"' not in r["text"]
         await feeder.stop()
         await finish(stop, task)
@@ -405,6 +406,9 @@ def test_a_new_app_whose_probe_is_cut_is_answered_from_its_picture(quick_bonus):
         assert r["text"].splitlines()[2] == daemon_module.PICTURE_HEAD and "probe" in s.calls
         assert s.speed.kinds(SHOP) == ["c"] and 'e1 button' not in r["text"]
         view = d.control.client("a")
+        # (PF2c: the top band's line isn't proven the app's own on a first look; the next look lists it)
+        assert view.ocr == {"o1": LINES[2].center} and view.items == []
+        await d.run_tool("a", "look", {"screenshot": False})
         assert view.ocr == {"o1": LINES[1].center, "o2": LINES[2].center} and view.items == []
         await finish(stop, task)
     run(go)
@@ -424,7 +428,8 @@ def test_an_actions_answer_on_a_new_app_probes_too(quick_bonus):
         assert "probe" in s.calls and daemon_module.PICTURE_HEAD in r["text"]
         new(s)
         s.probe_tier = "full"
-        r = await d.run_tool("a", "tap", {"target": {"ref": "o2"}, "screenshot": False})
+        # (PF2c: Groceries is o1: the picture answer before showed no text of the top band, none proven the app's own)
+        r = await d.run_tool("a", "tap", {"target": {"ref": "o1"}, "screenshot": False})
         assert daemon_module.PICTURE_HEAD not in r["text"] and 'e1 button "Groceries"' in r["text"]
         await finish(stop, task)
     run(go)
@@ -555,7 +560,7 @@ def test_a_touch_by_o_ref_on_a_moving_picture_screen_is_not_refused_stale(quick_
         feeder.then = jpeg(230)  # (every pixel changes: a playing video)
         await asyncio.sleep(0.05)
         assert d._moved_under(view, 72, 250) is False
-        r = await d.run_tool("a", "tap", {"target": {"ref": "o2"}, "look": False})
+        r = await d.run_tool("a", "tap", {"target": {"ref": "o1"}, "look": False})  # (PF2c: Groceries, o1 now)
         assert r["text"].startswith("Tapped (72, 250).")
         await feeder.stop()
         await finish(stop, task)
@@ -568,6 +573,7 @@ def test_an_action_on_a_picture_view_sends_its_picture_by_default(quick_bonus):
         d = make(s)
         stop, task = await started(d)
         await d.run_tool("a", "look", {"screenshot": False})
+        await d.run_tool("a", "look", {"screenshot": False})  # (PF2c: the second look lists the top, proven the app's)
         s.runner_text = [LINES[1]]
         r = await d.run_tool("a", "tap", {"target": {"ref": "o1"}})
         assert r.get("image") is not None
@@ -841,6 +847,7 @@ def test_a_touch_that_changed_nothing_keeps_the_picture_answers_o_refs(quick_bon
         feeder = FrameFeeder(d.hub).start(then=b"A")
         await asyncio.sleep(0.05)
         await d.run_tool("a", "look", {"screenshot": False})
+        await d.run_tool("a", "look", {"screenshot": False})  # (PF2c: the second look lists the top, proven the app's)
         r = await d.run_tool("a", "tap", {"target": {"ref": "o2"}, "screenshot": False})
         view = d.control.client("a")
         assert set(view.ocr) == {"o1", "o2"}, r["text"]
@@ -888,6 +895,7 @@ def test_a_touch_that_changed_nothing_on_a_picture_view_says_its_elements_werent
         d = make(s)
         stop, task = await started(d)
         await d.run_tool("a", "look", {"screenshot": False})
+        await d.run_tool("a", "look", {"screenshot": False})  # (PF2c: the second look lists the top, proven the app's)
         r = await d.run_tool("a", "tap", {"target": {"x": 300, "y": 600}, "screenshot": False})
         assert daemon_module.HINT_BARE_POINT not in r["text"]
         assert daemon_module.HINT_PICTURE_POINT in r["text"] or "No visible change" in r["text"]

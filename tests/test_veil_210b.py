@@ -161,19 +161,22 @@ def test_M_a_runs_answer_after_look_false_steps_cuts_a_banner():
 
 # ---- finding 2: never released on time alone ----
 
-def test_F_a_banner_that_stays_past_the_carry_stays_cut_until_the_hit_test_says_clear(monkeypatch):
+def test_F_a_banner_that_stays_past_the_carry_stays_cut_while_a_detector_sees_it(monkeypatch):
+    """(PF2c, review PF2b finding 4) no question at the layer's place: a persistent banner (a call's, a timer's) is
+    seen by the clock's word on every answer, which renews its layer; nothing is asked of the app."""
     async def go():
         s = PictureSession()
         d, stop, task = await opened(s)
         s.runner_text = [LINES[0], *BANNER, *BELOW]  # (a persistent banner, a call's, a timer's)
+        s.clock_said = (session_module.BANNER_OVER, [8, 8, 384, 130])
         r = await d.run_tool("a", "look", NOSHOT)
         assert not leaked(r["text"]) and daemon_module.VEIL_TOP in r["text"]
         first = d.control.client("a").picture.veil_at
-        monkeypatch.setattr(daemon_module, "VEIL_CARRY", 0.0)  # (12 s later, still there)
-        s.banner_answer = "slow"  # (the app holds the runner: no clear answer)
+        monkeypatch.setattr(daemon_module, "VEIL_CARRY", 0.0)  # (long after, still there)
+        s.banner_answer = "slow"  # (the app would hold the runner: it is never asked)
         r = await d.run_tool("a", "look", NOSHOT)
-        assert not leaked(r["text"]) and daemon_module.VEIL_TOP in r["text"] and len(s.banner_asks) == 1
-        assert d.control.client("a").picture.veil_at > first  # (renewed: asked again VEIL_CARRY later)
+        assert not leaked(r["text"]) and daemon_module.VEIL_TOP in r["text"] and s.banner_asks == []
+        assert d.control.client("a").picture.veil_at > first  # (renewed: the clock's word saw it again)
         taps = len(s.tap_points)
         with pytest.raises(Refused):
             await d.run_tool("a", "tap", {"target": {"text": "Someone Private"}, **NOSHOT})
@@ -208,7 +211,7 @@ def test_a_plates_lines_are_carried_when_the_next_capture_shows_no_plate():
         assert len(d.control.client("a").picture.veiled) == 2
         s.runner_picture = None  # (the plate not found this time: a busy top, the banner fading)
         r = await d.run_tool("a", "look", NOSHOT)
-        assert not leaked(r["text"]) and d.control.client("a").picture.veil.why == "plate"
+        assert not leaked(r["text"]) and d.control.client("a").picture.veil.why == "carried"  # (PF2c: its name)
         await finish(stop, task)
     run(go)
 
@@ -289,7 +292,7 @@ def test_H_a_tall_layer_is_bounded_by_the_hit_tests_frame():
         stop, task = await started(d)
         r = await d.run_tool("a", "look", NOSHOT)
         assert not leaked(r["text"]) and '"Bread"' in r["text"] and s.clock_asks == 1
-        assert d.control.client("a").picture.veil.box[1] + d.control.client("a").picture.veil.box[3] >= 501
+        assert d.control.client("a").picture.veil.reach >= 501  # (PF2c: the cut reaches the frame's bottom)
         assert s.banner_said[0] == "over" and s.banner_said[2] == [11, 11, 378, 490]  # (kept for the next answers)
         await finish(stop, task)
     run(go)
@@ -304,7 +307,8 @@ def test_a_gates_witness_keeps_its_hits_frame_as_the_box():
         stop, task = await started(d)
         r = await d.run_tool("a", "look", NOSHOT)
         layer = d.control.client("a").picture.veil
-        assert not leaked(r["text"]) and layer.why == "witness" and layer.box[1] == 44 and layer.box[3] == 97
+        # (PF2c: the frame's region is cut with the band; the band reaches lower than its 141 pt)
+        assert not leaked(r["text"]) and layer.why == "witness" and layer.reach == veil.TOP_BAND
         await finish(stop, task)
     run(go)
 
@@ -422,7 +426,9 @@ def test_a_weak_plate_counts_with_new_text_inside_it_and_not_alone():
         d = make(s)
         stop, task = await started(d)
         r = await d.run_tool("a", "look", NOSHOT)
-        assert '"Fresh Market"' in r["text"] and daemon_module.VEIL_TOP not in r["text"]  # (alone: not a layer)
+        assert daemon_module.VEIL_TOP not in r["text"]  # (alone: not a layer)
+        r = await d.run_tool("a", "look", NOSHOT)  # (PF2c: the first look proved the title the app's own)
+        assert '"Fresh Market"' in r["text"] and daemon_module.VEIL_TOP not in r["text"]
         s.runner_text = [LINES[0], TITLE, ocr.Seen("Someone Private", (64.0, 120.0, 180.0, 18.0), 1.0), *BELOW]
         r = await d.run_tool("a", "look", NOSHOT)
         assert not leaked(r["text"]) and d.control.client("a").picture.veil.why == "plate"
@@ -446,17 +452,23 @@ def test_G_a_live_counter_in_the_header_is_the_apps_own():
     run(go)
 
 
-def test_G2_a_rotating_promo_never_hides_the_top():
+def test_G2_a_rotating_promo_never_reads_as_a_layer():
+    """(PF2c, the lead's rule) a promo that turns is no layer signal (in the place of the one before), so the title
+    stays shown; each promo's words show once seen at their place in an answer before (a promo that turns at every
+    answer is not shown: the rule's cost)."""
     async def go():
         s = PictureSession()
         d = make(s)
         stop, task = await started(d)
         promos = [("Free delivery this week", 300.0), ("New: fresh bakery", 210.0), ("Half price fruit", 190.0),
                   ("Order again in one tap", 280.0)]
-        for words, width in promos:
+        for n, (words, width) in enumerate(promos):
             s.runner_text = [LINES[0], TITLE, ocr.Seen(words, (30.0, 150.0, width, 22.0), 1.0), *BELOW]
             r = await d.run_tool("a", "look", NOSHOT)
-            assert daemon_module.VEIL_TOP not in r["text"] and words in r["text"]
+            assert daemon_module.VEIL_TOP not in r["text"] and words not in r["text"]
+            assert n == 0 or '"Fresh Market"' in r["text"]
+        r = await d.run_tool("a", "look", NOSHOT)  # (the last one again, at its place)
+        assert "Order again in one tap" in r["text"] and '"Fresh Market"' in r["text"]
         await finish(stop, task)
     run(go)
 
@@ -592,7 +604,7 @@ def test_another_agents_touch_never_explains_this_agents_new_top_text():
         d, stop, task = await opened(s)
         s.runner_text = [LINES[0], TITLE, *BELOW]
         await d.run_tool("b", "look", NOSHOT)
-        await d.run_tool("b", "tap", {"target": {"x": 200, "y": 120}, "look": False})  # (b touches the band)
+        await d.run_tool("b", "tap", {"target": {"x": 72, "y": 250}, "look": False})  # (b touches a line it saw)
         assert d.control.client("b").acted and not d.control.client("a").acted
         s.runner_text = [LINES[0], *BANNER, *BELOW]
         r = await d.run_tool("a", "look", NOSHOT)
@@ -601,13 +613,16 @@ def test_another_agents_touch_never_explains_this_agents_new_top_text():
     run(go)
 
 
-def test_this_agents_own_touch_in_the_band_explains_a_line_below_it():
+def test_this_agents_own_touch_explains_a_line_inside_its_targets_box():
+    """(PF2c, review PF2b finding 1) inside the box of what the touch aimed at, as the last answer had it; a touch
+    explains nothing above or beside its target."""
     async def go():
         s = PictureSession()
-        d, stop, task = await opened(s)
+        d, stop, task = await opened(s, [LINES[0], TITLE, LINES[1], *BELOW])
+        await d.run_tool("a", "look", NOSHOT)  # (the search field's line proven: a target with a box)
         field = ocr.Seen("Search groceries", (20.0, 110.0, 300.0, 30.0), 1.0)
         s.runner_text = [LINES[0], TITLE, field, *BELOW]
-        await d.run_tool("a", "tap", {"target": {"x": 200, "y": 120}, "look": False})
+        await d.run_tool("a", "tap", {"target": {"x": 200, "y": 128}, "look": False})
         r = await d.run_tool("a", "look", NOSHOT)
         assert '"Search groceries"' in r["text"] and daemon_module.VEIL_TOP not in r["text"]
         await finish(stop, task)
@@ -615,12 +630,14 @@ def test_this_agents_own_touch_in_the_band_explains_a_line_below_it():
 
 
 def test_back_alone_explains_no_new_top_text():
+    """(PF2c) what a touch explains is the box of its target: a bare point (back's edge swipe) explains nothing, and
+    a box explains only a line whose centre is inside it."""
     d = make(PictureSession())
     line = SENDER
-    assert not d._explained(line, [], veil.TOP_BAND)
-    assert not d._explained(line, [(8.0, 400.0)], veil.TOP_BAND)  # (back's edge swipe from mid-height)
-    assert d._explained(line, [(200.0, 80.0)], veil.TOP_BAND)
-    assert not d._explained(line, [(200.0, 215.0)], veil.TOP_BAND)  # (a tab under the header: the banner is above)
+    assert not d._explained(line, [])
+    assert not d._explained(line, [(8.0, 400.0)])  # (a point, not a target's box)
+    assert d._explained(line, [(60.0, 58.0, 190.0, 26.0)])
+    assert not d._explained(line, [(0.0, 200.0, 400.0, 30.0)])  # (a tab under the header: the banner is above)
 
 
 def test_another_apps_last_answer_is_nothing_to_compare_with():
@@ -638,6 +655,7 @@ def test_an_o_ref_whose_point_lies_in_the_stored_layer_is_refused():
     async def go():
         s = PictureSession()
         d, stop, task = await opened(s, [LINES[0], TITLE, *BELOW])
+        await d.run_tool("a", "look", NOSHOT)  # (PF2c: o1 is the title, proven by the first look)
         view = d.control.client("a")
         view.picture = daemon_module.dataclasses.replace(view.picture, veil=veil.Veil((0.0, 44.0, W, 97.0), "plate"))
         with pytest.raises(Refused) as e:

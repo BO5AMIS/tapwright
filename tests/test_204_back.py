@@ -98,6 +98,7 @@ def test_back_finds_a_back_control_in_the_pictures_text_when_no_list_has_one(wor
         d.session.screen = UPRIGHT
         d.session.tier, d.session.tree = "shallow", []
         picture_session_back(d, [seen(word, (16, 60, 60, 24)), seen("Shoes", (16, 200, 80, 20))])
+        await d.run_tool("a", "look", {"screenshot": False})  # (2.1.0 round PF2c: the look proves the top's text the app's own)
         r = await d.run_tool("a", "back", {"look": False})
         assert r["text"].startswith("Tapped the screen's back control, read from its picture:")
         assert d.session.tap_points == [(46.0, 72.0)] and "swipe" not in d.session.calls
@@ -139,6 +140,7 @@ def test_back_in_a_right_to_left_screen_taps_the_top_right_control_and_swipes_fr
         # the control by its picture: top right
         d.session.tier, d.session.tree = "shallow", []
         picture_session_back(d, [seen("رجوع", (360, 60, 54, 24)), seen("حذاء رياضي", (300, 200, 100, 20))])
+        await d.run_tool("a", "look", {"screenshot": False})  # (2.1.0 round PF2c: the look proves the top's text the app's own)
         r = await d.run_tool("a", "back", {"look": False})
         assert d.session.tap_points == [(387.0, 72.0)] and r["text"].startswith("Tapped the screen's back control")
         # nothing to tap: the swipe starts at the right edge

@@ -1123,6 +1123,15 @@ KEYS ={"backspace": "\b", "enter": "\n"}  # what /wda/keys types for these keys
 ROOT_BUNDLE = re.compile(r'<XCUIElementTypeApplication[^>]*?\bbundleId="([^"]*)"')
 
 
+class NoPicture(DeviceError):
+    """(2.1.0 round PF2c, review PF2b L15) The runner's OCR read came without its picture: the text it read is here
+    (`seen`), so it isn't read a second time."""
+
+    def __init__(self, message: str, seen: "list[ocr.Seen]") -> None:
+        super().__init__(message)
+        self.seen = seen
+
+
 def _jpeg_of(value: object, what: str) -> bytes:
     """The JPEG bytes of a runner answer's `jpeg` (base64, route version 11). Raises DeviceError when there are none."""
     data = value.get("jpeg") if isinstance(value, dict) else None
@@ -2236,7 +2245,10 @@ class Session:
         if not self.shoots():
             raise DeviceError("this runner can't send the OCR read's picture (route version 11)")
         seen, value = await self._read_text(level, width or 0)
-        return seen, _jpeg_of(value, "OCR read")
+        try:
+            return seen, _jpeg_of(value, "OCR read")
+        except DeviceError as e:
+            raise NoPicture(str(e), seen) from None
 
     async def _read_text(self, level: str, image: int | None) -> "tuple[list[ocr.Seen], object]":
         """(the lines, the answer's value): read_text's request; with `image` (a width, 0: full size) it asks for the
@@ -2491,7 +2503,9 @@ class Session:
         redrawn (a layer coming or going); (BANNER_CLEAR, frame): SpringBoard's own status bar answers (nothing reaches
         over it; an ordinary banner below it is not seen here). None: not asked or no word (the check off, an older
         runner, landscape, the runner held, no answer). A banner's frame (not a whole screen's) is kept as banner_said,
-        as a gate's is."""
+        as a gate's is. (PF2c, review PF2b finding 7) Round M's rule: a slow "no element answered" sets the hold (the
+        runner waits on the app), and the answer is no word; a silence sets no HIT_QUIET (no touch follows this question:
+        the next touch's gate asks for itself)."""
         if HIT_CHECK == "0" or self.tw_version < 6 or self.turn != 0 or self._held():
             return None
         lock = getattr(self, "_hit_lock", None)
@@ -2502,9 +2516,10 @@ class Session:
             if self._held():
                 return None
             kind, value, took = await self._hit_once(HIT_WITNESS, time.monotonic() + CLOCK_LAYER_WAIT, where,
-                                                     wait=CLOCK_LAYER_WAIT)
+                                                     wait=CLOCK_LAYER_WAIT, sets_quiet=False)
         if kind == "nothing":
             if slow_nothing(value if isinstance(value, float) else None, took):
+                self._hold("clock", HIT_WITNESS)  # (round M: any slow "nothing" holds the runner, whatever the verdict)
                 return None  # (the runner waits on the app: no word)
             return BANNER_OVER, None
         if kind != "answer":

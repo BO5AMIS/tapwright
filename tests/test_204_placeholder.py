@@ -45,10 +45,13 @@ def test_a_placeholder_shown_in_the_picture_is_found_there():
         s.tree = [field(), button("e2", "Cart", "cart", rect=(300, 60, 60, 40))]
         d = make(s)
         stop, task = await started(d)
-        await d.run_tool("a", "look", {"screenshot": False})
+        await d.run_tool("a", "look", {"ocr": True, "screenshot": False})  # (2.1.0 round PF2c: the look proves the
+        # picture's top text the app's own; a whole tree's look without ocr reads no text)
         view = d.control.client("a")
+        token = daemon_module._CALLER.set("a")  # (the call's agent, as run_tool sets it)
         r = await d._by_picture_text("a", view, "tap", {"target": {"text": "Search products"}, "screenshot": False},
                                      ui.Target(text="Search products"), whole=True)
+        daemon_module._CALLER.reset(token)
         assert r is not None and r["text"].startswith("Tapped (110, 140).")
         assert s.tap_points[-1] == (110.0, 140.0)
         await finish(stop, task)

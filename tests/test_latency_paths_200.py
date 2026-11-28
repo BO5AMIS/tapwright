@@ -595,7 +595,9 @@ def test_a_cut_short_look_without_a_stream_frame_gets_picture_and_text_in_one_re
         stop, task = await started(d)
         r = await d.run_tool("a", "look", {})
         assert s.pictures == [("ocr+image", shotlib.DEFAULT_WIDTH)] and "read_text" not in s.calls and "screenshot" not in s.calls
-        assert r["image"] is not None and ui.ELEMENTS_NONE + "; text read from the picture:" in r["text"]
+        # (2.1.0 round PF2c, the lead's rule: the feed's text is all in the top band, not proven the app's own on a
+        # first look: read, not shown, said so)
+        assert r["image"] is not None and ui.ELEMENTS_NONE + "; the text read from the picture isn't shown (see the note)."             in r["text"] and daemon_module.VEIL_UNPROVEN in r["text"]
         # an action's picture on the cut-short screen: the JPEG shot, never the PNG
         r = await d.run_tool("a", "swipe", {"x0": 200, "y0": 700, "x1": 200, "y1": 200})
         assert s.pictures[-1] == ("shot", shotlib.DEFAULT_WIDTH) and "screenshot" not in s.calls and r["image"] is not None
@@ -623,7 +625,7 @@ def test_a_paired_look_during_an_unlock_shows_no_picture(monkeypatch):
     run(go)
 
 
-def test_a_whole_look_or_a_stream_frame_keeps_the_picture_and_the_text_apart(monkeypatch):
+def test_a_cut_short_look_with_a_stream_frame_sends_the_capture_its_text_was_judged_on(monkeypatch):
     from fakes import FrameFeeder
     from test_daemon import finish, run, started
 
@@ -637,10 +639,11 @@ def test_a_whole_look_or_a_stream_frame_keeps_the_picture_and_the_text_apart(mon
         stop, task = await started(d)
         feeder = FrameFeeder(d.hub).start(then=_jpeg())
         await asyncio.sleep(0.05)
-        await d.run_tool("a", "look", {})  # the stream's fresh frame is the picture sent
+        r = await d.run_tool("a", "look", {})
         # (2.1.0 round PF2b, review PF2 finding 1) the text comes with the capture it was read from, in the same one
-        # request, at one pixel per point: a notification is judged on it. No other picture is asked
-        assert s.pictures == [("ocr+image", 400)]  # (its text with it: no read_text of its own)
+        # request: a notification is judged on it. (PF2c, review PF2b finding 3) That capture, judged and painted, is
+        # the picture sent (the look's width), never the stream's frame from before the judgement; no other picture
+        assert s.pictures == [("ocr+image", 600)] and "read_text" not in s.calls and r["image"] is not None
         await feeder.stop()
         await finish(stop, task)
     run(go)

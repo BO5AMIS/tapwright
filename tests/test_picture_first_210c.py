@@ -122,7 +122,10 @@ class ActSession(PictureSession):
 
 
 async def picture_view(s, d):
-    """The agent's look: answered from the picture (the app is slow), o1 the field, o2 the row."""
+    """The agent's look: answered from the picture (the app is slow), o1 the field, o2 the row. (2.1.0 round PF2c, the
+    lead's rule) Two looks: the first proves the top band's lines the app's own (seen with no layer signal), the second
+    lists them; the field at the top is o1 only then."""
+    await d.run_tool("a", "look", {"screenshot": False})
     r = await d.run_tool("a", "look", {"screenshot": False})
     assert daemon_module.PICTURE_HEAD in r["text"], r["text"]
     return s.tree_reads()
