@@ -834,8 +834,9 @@ def _answer(lines: list[str], notes: list[str] | None = None, image: bytes | Non
 def _said(text: str, known: list[str]) -> bool:
     """Does an element already say this OCR reading (the same words, or one inside the other: OCR adds an icon
     as a letter: "Q Search destinations")?"""
-    t = text.casefold().strip()
-    return any(t == k or (len(t) >= 3 and t in k) or (len(k) >= 3 and k in t and len(k) >= 0.6 * len(t)) for k in known)
+    t = ui.norm_text(text)  # (2.0.4) Arabic written one way on both sides
+    return any(t == k or (len(t) >= 3 and t in k) or (len(k) >= 3 and k in t and len(k) >= 0.6 * len(t))
+               for k in map(ui.norm_text, known))
 
 
 KEYBOARD_NOT_SHOWN = ("no_action: this screen's elements weren't read, and its picture shows no keyboard, so no field is "
@@ -887,8 +888,8 @@ def _cut_short(tree: object) -> bool:
 def _seen_text(want: str, seen: "list[ocr.Seen]") -> bool:
     """Does a line read from the picture show this text (the same words, or them inside a longer line)? wait_for's
     fallback on a screen that doesn't answer accessibility reads."""
-    w = " ".join(want.casefold().split())
-    return bool(w) and any(w in " ".join(s.text.casefold().split()) for s in seen)
+    w = ui.norm_text(want)  # (2.0.4) Arabic written one way on both sides
+    return bool(w) and any(w in ui.norm_text(s.text) for s in seen)
 
 
 # (2.0, review R200v H2) a condition (wait_for, expect, a step's `if`) that a cut-short tree can't decide: an id or label
@@ -7022,8 +7023,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                        note: str) -> "tuple[float, float]":
         """(rounds N, O) Where an o ref's text is now: the centre of the same text within O_REF_STILL of `point`, else
         `stale` (saying where it is when it moved further, or that the picture can't be read)."""
-        want = " ".join(text.casefold().split())
-        alike = sorted((s for s in seen if " ".join(s.text.casefold().split()) == want),
+        want = ui.norm_text(text)
+        alike = sorted((s for s in seen if ui.norm_text(s.text) == want),
                        key=lambda s: math.dist(s.center, point))
         if alike and math.dist(alike[0].center, point) <= O_REF_STILL:
             return alike[0].center
@@ -7323,7 +7324,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 if inset is None:
                     return None  # the keyboard is up and the read doesn't say where: no line can be told from a key
                 keys_top = self.session.screen[1] - inset
-        want = " ".join(str(target.text).casefold().split())
+        want = ui.norm_text(str(target.text))  # (2.0.4) Arabic written one way on both sides
         if not want:
             return None
         # (review K-H2) the text is read here and the touch goes in a turn of its own: whoever uses the phone between
@@ -7345,9 +7346,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if await self._banner_shown():
             top = max(top, session_module.BANNER_ZONE)  # (the banner's own words are no part of the app's screen)
         sheet = getattr(self.session, "sheet_over", None)  # (round N, N-F5: the hit test found another app's sheet)
-        lines = [(s, " ".join(s.text.casefold().split())) for s in seen if s.rect[1] >= top]
+        lines = [(s, ui.norm_text(s.text)) for s in seen if s.rect[1] >= top]
         if whole:
-            known = [k.casefold() for e in view.items for k in (e.text, e.label, e.value, e.placeholder) if k]
+            # (2.0.4) what an element says, but not its placeholder: a placeholder shown in the picture may be the text a tap
+            # names (an element's own placeholder is searched first, ui._hits; this is the picture's turn for it)
+            known = [k.casefold() for e in view.items for k in (e.text, e.label, e.value) if k]
             lines = [(s, text) for s, text in lines if not _said(s.text, known)
                      and (keys_top is None or s.rect[1] + s.rect[3] <= keys_top)]
         hits = [s for s, text in lines if text == want] or [s for s, text in lines if want in text]
