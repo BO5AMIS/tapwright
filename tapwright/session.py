@@ -1109,6 +1109,16 @@ class _FieldGone(Exception):
     caller says what happened so far (1.7.8, Opus review 8)."""
 
 
+@dataclass(frozen=True)
+class FieldFocus:
+    """(2.1.0 round PF3b) Session.focused_field's answer. `proven`: True, the field with the keyboard's focus is the one
+    asked about (its frame holds the point, when one was given); False, another field has it or none does; None, the
+    phone can't say. `rect`: that field's frame (points) when it was read. `cleared`: a clear was asked and made."""
+    proven: bool | None
+    rect: "tuple[float, float, float, float] | None" = None
+    cleared: bool = False
+
+
 KEYS ={"backspace": "\b", "enter": "\n"}  # what /wda/keys types for these keys
 ROOT_BUNDLE = re.compile(r'<XCUIElementTypeApplication[^>]*?\bbundleId="([^"]*)"')
 
@@ -3814,23 +3824,48 @@ class Session:
             return None
         return focused.get("ELEMENT") or next(iter(focused.values()), None)
 
-    async def focused_field(self, at: tuple[float, float] | None, clear: bool = False) -> bool:
-        """(2.1.0 round PF3) Is there a field with the keyboard's focus, and (`at` given) does its frame hold that point? If
-        so and `clear`, it is cleared (WebDriverAgent's clear). True when proven (and cleared). For typing aimed by the
-        picture: two or three questions to the runner about one element, never a read of the tree."""
-        element = await self._active_element()
+    async def focus_now(self) -> str | None:
+        """(2.1.0 round PF3b, review PF3 finding 2) Which element has the keyboard's focus, as WebDriverAgent says it: its
+        id, "" when none has it, None when the phone can't say (an error other than "no such element"). One question,
+        never a read of the tree."""
+        try:
+            element = await self._active_element()
+        except ConnectionLost:
+            raise
+        except DeviceError:
+            return None
+        return element or ""
+
+    async def focused_field(self, at: tuple[float, float] | None, clear: bool = False) -> FieldFocus:
+        """(2.1.0 rounds PF3, PF3b) Is there a field with the keyboard's focus, and (`at` given) does its frame hold that
+        point? If so and `clear`, it is cleared (WebDriverAgent's clear). Three answers, never one for two (review PF3
+        L18): proven (True), another field or none (False), the phone can't say (None); with the field's frame when it
+        was read, and whether the clear was made. For typing aimed by the picture: two or three questions to the runner
+        about one element, never a read of the tree."""
+        element = await self.focus_now()
+        if element is None:
+            return FieldFocus(None)
         if not element:
-            return False
+            return FieldFocus(False)
+        try:
+            rect = await self._rect_of(element)
+        except _FieldGone:
+            return FieldFocus(None)  # (the element went stale as it was asked about: nothing proven either way)
+        box = tuple(rect) if rect is not None and len(rect) == 4 and all(math.isfinite(v) for v in rect) else None
         if at is not None:
-            try:
-                rect = await self._rect_of(element)
-            except _FieldGone:
-                return False
-            if rect is None or not ui._holds(rect, at):
-                return False
-        if clear:
+            if box is None:
+                return FieldFocus(None)
+            if not ui._holds(box, at):
+                return FieldFocus(False, box)
+        if not clear:
+            return FieldFocus(True, box)
+        try:
             await self._call("POST", f"/session/{{sid}}/element/{element}/clear", {})
-        return True
+        except ConnectionLost:
+            raise
+        except DeviceError:
+            return FieldFocus(True, box, cleared=False)
+        return FieldFocus(True, box, cleared=True)
 
     async def _attribute(self, element: str, name: str) -> str | None:
         try:

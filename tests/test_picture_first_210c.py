@@ -15,7 +15,7 @@ from test_picture_first_210 import LINES, SHOP, PictureSession
 from tapwright import daemon as daemon_module
 from tapwright import ocr, switchlook
 from tapwright.control import Refused
-from tapwright.session import Front, FRONT_APP
+from tapwright.session import Front, FRONT_APP, FieldFocus
 
 KEYS = [ocr.Seen("q w e r t y u i o p", (5.0, 600.0, 390.0, 40.0), 1.0),
         ocr.Seen("a s d f g h j k l", (20.0, 650.0, 360.0, 40.0), 1.0),
@@ -60,7 +60,11 @@ class ActSession(PictureSession):
     def __init__(self) -> None:
         super().__init__()
         self.field_at = FIELD
-        self.focus_proof = True
+        self.focus_proof = True  # (a point asked about: the focused field's frame holds it: True, False, or None, can't say)
+        self.focus_any = True  # (no point: a field has the focus: True, False, or None)
+        self.focus_rect = FIELD
+        self.focus_before: str | None = "auto"  # (focus_now: "auto" says a field has it while the keys show, else none)
+        self.clears = True  # (WebDriverAgent's clear succeeds)
         self.focus_asks: list = []
         self.switch: bool | None = None
         self.switch_flips = True
@@ -88,14 +92,29 @@ class ActSession(PictureSession):
             self.runner_text = [*self.runner_text, ocr.Seen(text, (24.0, 116.0, 200.0, 22.0), 1.0)]
         return done
 
+    async def focus_now(self):
+        self._record("focus_now")
+        if self.focus_before == "auto":
+            return "f-other" if any(k in self.runner_text for k in KEYS) else ""
+        return self.focus_before
+
     async def focused_field(self, at, clear=False):
         self._record("focused_field")
         self.focus_asks.append((at, clear))
-        return self.focus_proof
+        proven = self.focus_any if at is None else self.focus_proof
+        return FieldFocus(proven, self.focus_rect if proven is not None else None,
+                          cleared=bool(clear and proven is True and self.clears))
 
     async def screen_picture(self, width=None):
         self._record("screen_picture")
         return picture(self.switch)
+
+    async def read_text_and_picture(self, level="accurate", width=None):
+        """(PF3b) The text and the very capture it was read from: the screen with the switch as it is now (an answer's
+        picture judges a picture-aimed toggle after the settle)."""
+        seen = await self.read_text(level)
+        self.picture_widths.append(width)
+        return seen, picture(self.switch)
 
     async def back_point(self):
         self._record("back_point")
@@ -123,7 +142,9 @@ def test_type_text_by_o_ref_types_with_no_tree_read_and_checks_the_text_in_the_a
         assert s.tree_reads() == before, s.calls  # no tree request in the call
         assert r["text"].splitlines()[0] == "Typed 4 characters into the field at (195, 128) (read from the picture)."
         assert s.tap_points[-1] == (195.0, 128.0) and s.typed == [("milk", False, False, None)]
-        assert s.focus_asks == [((195.0, 128.0), True)]  # (replace: the focused field is proven there, then cleared)
+        # (PF3b: no field had the focus before, so the keyboard the tap brought is the tapped field's: replace clears it
+        # wherever the keyboard moved it, review PF3 finding 4)
+        assert s.focus_asks == [(None, True)]
         assert "Note: the field wasn't cleared" not in r["text"]
         await finish(stop, task)
     run(go)
@@ -273,7 +294,10 @@ def test_toggle_by_a_rows_o_ref_finds_the_green_switch_and_sees_it_turn_off():
         stop, task = await started(d)
         before = await picture_view(s, d)
         r = await d.run_tool("a", "toggle", {"target": {"ref": "o2"}, "screenshot": False})
-        assert r["text"].splitlines()[0] == "Toggled the switch at (356, 251): now false (read from the picture)."
+        # (PF3b, review PF3 findings 1 and 5: the look proves no switch, so no "now false"; the state is said once the
+        # answer's own picture after the settle agrees with the first reading)
+        assert r["text"].splitlines()[0] == ("Tapped the switch at (356, 251); it no longer shows green (read from the "
+                                             "picture after the tap and once it settled).")
         assert s.tap_points[-1] == (356.0, 251.0) and s.tree_reads() == before
         await finish(stop, task)
     run(go)
@@ -300,7 +324,8 @@ def test_toggle_says_so_when_the_switch_still_shows_on():
         stop, task = await started(d)
         await picture_view(s, d)
         r = await d.run_tool("a", "toggle", {"target": {"ref": "o2"}, "screenshot": False})
-        assert r["text"].startswith("Tapped the switch at (356, 251); the picture still shows it true")
+        assert r["text"].startswith("Tapped the switch at (356, 251); the picture shows green there once the screen "
+                                    "settled. Look to check it.")
         await finish(stop, task)
     run(go)
 
@@ -389,7 +414,8 @@ def test_scroll_to_the_end_on_a_picture_view_reads_no_tree_and_ignores_an_older_
         assert r["text"].startswith("Scrolled the screen down.") and s.tree_reads() == before
         assert len(s.scrolls) == 1  # (the drag left the picture as it was before it: the end)
         r = await d.run_tool("a", "scroll", {"target": {"x": 200, "y": 300}, "screenshot": False})
-        assert r["text"].startswith("Scrolled the screen down.") and s.tree_reads() == before
+        # (PF3b, review PF3 finding 3: the drag goes through the agent's point)
+        assert r["text"].startswith("Scrolled the screen down at x 200.") and s.tree_reads() == before
         await feeder.stop()
         await finish(stop, task)
     run(go)
@@ -411,18 +437,82 @@ def test_back_taps_the_pictures_back_control_with_no_tree_read():
     run(go)
 
 
-def test_back_with_no_control_in_the_picture_swipes_and_look_false_judges_by_the_frames():
+def test_back_with_no_control_in_the_picture_touches_nothing_and_says_how_to_go_on():
+    """(PF3b, review PF3 finding 8, the lead's word) no blind edge swipe on a slow app: no_action with words, nothing
+    touched, no tree read; a dry run says the same."""
     async def go():
         s = ActSession()
         d = make(s)
         stop, task = await started(d)
-        feeder = FrameFeeder(d.hub).start(then=b"A")  # (nothing changes after the swipe)
+        feeder = FrameFeeder(d.hub).start(then=b"A")
+        await asyncio.sleep(0.05)
+        before = await picture_view(s, d)
+        for args in ({"look": False}, {"screenshot": False}, {"dry_run": True}):
+            with pytest.raises(Refused) as e:
+                await d.run_tool("a", "back", args)
+            assert e.value.code == "not_actionable" and "shows no back control" in str(e.value)
+            assert "swipe from the left edge yourself" in str(e.value) and "Nothing was touched" in str(e.value)
+            await picture_view(s, d)
+        assert "swipe" not in s.calls and "tap" not in s.calls and s.tree_reads() == before
+        await feeder.stop()
+        await finish(stop, task)
+    run(go)
+
+
+def test_back_on_a_right_to_left_screen_names_the_right_edge():
+    async def go():
+        s = ActSession()
+        s.runner_text = [ocr.Seen("البقالة والمشتريات", (100.0, 240.0, 200.0, 20.0), 1.0),
+                         ocr.Seen("ابحث عن المنتجات", (20.0, 110.0, 350.0, 36.0), 1.0)]
+        d = make(s)
+        stop, task = await started(d)
+        await picture_view(s, d)
+        with pytest.raises(Refused) as e:
+            await d.run_tool("a", "back", {"screenshot": False})
+        assert "swipe from the right edge yourself" in str(e.value) and "swipe" not in s.calls
+        await finish(stop, task)
+    run(go)
+
+
+def _back_control(s):
+    s.runner_text = [*LINES, ocr.Seen("< Back", (8.0, 60.0, 60.0, 22.0), 1.0)]
+
+
+def test_back_look_false_after_a_tap_that_moved_the_picture_is_no_refusal():
+    async def go():
+        s = ActSession()
+        _back_control(s)
+        d = make(s)
+        stop, task = await started(d)
+        feeder = FrameFeeder(d.hub).start(then=b"A")
+        await asyncio.sleep(0.05)
+        before = await picture_view(s, d)
+        plain = s.tap
+
+        async def tap(*a, **k):
+            feeder.then = b"B"  # (the page went back: another picture)
+            return await plain(*a, **k)
+        s.tap = tap
+        r = await d.run_tool("a", "back", {"look": False})
+        assert r["text"].startswith("Tapped the screen's back control, read from its picture:") and s.tree_reads() == before
+        await feeder.stop()
+        await finish(stop, task)
+    run(go)
+
+
+def test_back_look_false_whose_tap_changed_nothing_is_no_action_by_the_frames_alone():
+    async def go():
+        s = ActSession()
+        _back_control(s)
+        d = make(s)
+        stop, task = await started(d)
+        feeder = FrameFeeder(d.hub).start(then=b"A")  # (nothing changes after the tap)
         await asyncio.sleep(0.05)
         before = await picture_view(s, d)
         with pytest.raises(Refused) as e:
             await d.run_tool("a", "back", {"look": False})
         assert e.value.code == "not_actionable" and "nothing changed after back" in str(e.value)
-        assert "swipe" in s.calls and s.tree_reads() == before
+        assert "tap" in s.calls and s.tree_reads() == before
         await feeder.stop()
         await finish(stop, task)
     run(go)
@@ -519,54 +609,10 @@ def test_a_swipe_that_is_a_touch_reads_no_tree_on_a_picture_view():
     run(go)
 
 
-def test_back_look_false_after_a_swipe_that_moved_the_picture_is_no_refusal():
-    async def go():
-        s = ActSession()
-        d = make(s)
-        stop, task = await started(d)
-        feeder = FrameFeeder(d.hub).start(then=b"A")
-        await asyncio.sleep(0.05)
-        before = await picture_view(s, d)
-        plain = s.swipe
-
-        async def swipe(*a, **k):
-            feeder.then = b"B"  # (the page went back: another picture)
-            return await plain(*a, **k)
-        s.swipe = swipe
-        r = await d.run_tool("a", "back", {"look": False})
-        assert r["text"].startswith("Swiped from the left edge.") and s.tree_reads() == before
-        await feeder.stop()
-        await finish(stop, task)
-    run(go)
-
-
-def test_back_look_false_whose_swipe_snapped_back_is_no_action_by_the_frames_alone():
-    async def go():
-        s = ActSession()
-        d = make(s)
-        stop, task = await started(d)
-        feeder = FrameFeeder(d.hub).start(then=b"A")
-        await asyncio.sleep(0.05)
-        before = await picture_view(s, d)
-        plain = s.swipe
-
-        async def swipe(*a, **k):
-            feeder.then = b"B"
-            done = await plain(*a, **k)
-            await asyncio.sleep(0.02)
-            feeder.then = b"A"  # (the interactive pop snapped back: the page as before)
-            return done
-        s.swipe = swipe
-        with pytest.raises(Refused) as e:
-            await d.run_tool("a", "back", {"look": False})
-        assert e.value.code == "not_actionable" and "nothing changed after back" in str(e.value)
-        assert s.tree_reads() == before
-        await feeder.stop()
-        await finish(stop, task)
-    run(go)
-
-
-def test_an_app_that_reads_fast_now_acts_as_before_on_its_old_picture_view():
+def test_an_app_that_reads_fast_now_reads_its_tree_for_a_point_on_its_old_picture_view():
+    """(PF3b, review PF3 finding 9, open point 6 of PF3) a point (an o ref is one by then) of type_text, toggle or scroll on
+    a picture answer of an app that reads fast now: its tree is read (cheap now) and the element under the point found
+    there, never a false "Nothing at …"; nothing is aimed by the picture."""
     async def go():
         from test_picture_first_210 import fast
         s = ActSession()
@@ -575,8 +621,8 @@ def test_an_app_that_reads_fast_now_acts_as_before_on_its_old_picture_view():
         stop, task = await started(d)
         before = await picture_view(s, d)
         fast(s)  # (a whole read since made it fast)
-        with pytest.raises(Refused) as e:  # (PF1's rule for a point on a picture view a moment old: no read, no element)
-            await d.run_tool("a", "toggle", {"target": {"x": 355, "y": 250}, "screenshot": False})
-        assert e.value.code == "not_actionable" and "screen_picture" not in s.calls and s.tree_reads() == before
+        r = await d.run_tool("a", "toggle", {"target": {"x": 355, "y": 250}, "screenshot": False})
+        assert r["text"].startswith('Tapped e1 switch "Groceries"') or r["text"].startswith('Toggled e1 switch "Groceries"')
+        assert "screen_picture" not in s.calls and s.tree_reads() > before
         await finish(stop, task)
     run(go)

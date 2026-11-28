@@ -90,12 +90,15 @@ class Veil:
     """A system layer over the app. `box` (x, y, w, h in points) is the layer's region; None: it can't be bounded, every
     line of the top band (`reach` points) is cut. `whole`: it covers the app (Notification Center, Control Center, the
     lock screen): every line is cut. `why` names the signal (traces and tests; never any text). `by`: the marks of the
-    lines it was found by, when it was found by their appearing."""
+    lines it was found by, when it was found by their appearing. `spare` (PF3b, review PF3 finding 6): the boxes of the
+    fields the agent typed into, for a layer found by lines that appeared: a line with its centre in one is the typing's,
+    never the layer's."""
     box: "tuple[float, float, float, float] | None"
     why: str
     whole: bool = False
     by: "tuple[Mark, ...]" = ()
     reach: float = TOP_BAND
+    spare: "tuple[tuple[float, float, float, float], ...]" = ()
 
     def region(self, screen: "tuple[float, float]") -> "tuple[float, float, float, float]":
         """The region the layer covers, in points: its box, the band, or the whole screen."""
@@ -112,6 +115,8 @@ class Veil:
             return True
         x, y, w, h = rect
         cx, cy = x + w / 2, y + h / 2
+        if any(sx <= cx <= sx + sw and sy <= cy <= sy + sh for sx, sy, sw, sh in self.spare):
+            return False
         if self.box is None:
             return cy < self.reach
         bx, by, bw, bh = self.box

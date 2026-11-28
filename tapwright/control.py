@@ -117,6 +117,16 @@ class ClientView:
     acted: list = field(default_factory=list)
     # (2.1.0 round PF3) typing aimed by a slow app's picture, until its answer reads the picture (daemon.PictureTyped)
     typed_check: object | None = None
+    # (2.1.0 round PF3b, review PF3 finding 6) the boxes (points) of the fields this agent's typing went into since its last
+    # picture answer: text that appears inside one is its own typing, never a system layer's
+    typed_in: list = field(default_factory=list)
+    # (2.1.0 round PF3b, review PF3 finding 7) the app of the agent's last picture answer, kept across its actions with no
+    # answer of their own (`look: false`, a run's steps) while it stays slow: its actions keep the picture rules (the o refs
+    # and the lines still end with the action; ids and labels read the tree, PF1b M6). None once an answer listed elements
+    picture_app: str | None = None
+    # (2.1.0 round PF3b, review PF3 finding 7) an action with no answer of its own came since the last picture answer: the
+    # next call's targets are judged on a fresh picture read, never on the old one or a tree read
+    picture_owed: bool = False
 
 
 class Controller:
