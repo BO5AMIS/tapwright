@@ -109,6 +109,8 @@ class ClientView:
     # (2.1.0, picture first) the agent's newest answer was made from the screen's picture, not its elements: the app's
     # bundle id and the text lines it listed as o refs (daemon.PictureSeen); None after an answer that listed elements
     picture: object | None = None
+    # (2.1.0 round PF3) typing aimed by a slow app's picture, until its answer reads the picture (daemon.PictureTyped)
+    typed_check: object | None = None
 
 
 class Controller:

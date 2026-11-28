@@ -3754,6 +3754,24 @@ class Session:
             return None
         return focused.get("ELEMENT") or next(iter(focused.values()), None)
 
+    async def focused_field(self, at: tuple[float, float] | None, clear: bool = False) -> bool:
+        """(2.1.0 round PF3) Is there a field with the keyboard's focus, and (`at` given) does its frame hold that point? If
+        so and `clear`, it is cleared (WebDriverAgent's clear). True when proven (and cleared). For typing aimed by the
+        picture: two or three questions to the runner about one element, never a read of the tree."""
+        element = await self._active_element()
+        if not element:
+            return False
+        if at is not None:
+            try:
+                rect = await self._rect_of(element)
+            except _FieldGone:
+                return False
+            if rect is None or not ui._holds(rect, at):
+                return False
+        if clear:
+            await self._call("POST", f"/session/{{sid}}/element/{element}/clear", {})
+        return True
+
     async def _attribute(self, element: str, name: str) -> str | None:
         try:
             value = (await self._call("GET", f"/session/{{sid}}/element/{element}/attribute/{name}")).get("value")

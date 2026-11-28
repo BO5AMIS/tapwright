@@ -141,6 +141,13 @@ TOUCHES = {
     ("daemon", "Daemon._press_done", "tap"): "an input accessory's or toolbar's Done button just above the keyboard",
     ("daemon", "Daemon._back", "tap"): "the navigation bar's back button, or outside a popover: leaving",
     ("daemon", "Daemon._back", "swipe"): "the edge swipe back: leaving",
+    # (2.1.0 round PF3) the same touches aimed by a slow app's picture
+    ("daemon", "Daemon._toggle_by_picture", "tap"): "checked",
+    ("daemon", "Daemon._type_by_picture", "tap"): "checked",  # its focusing tap
+    ("daemon", "Daemon._type_by_picture", "type_text"): "checked",  # the keys (typing itself: §11.1, Return guarded)
+    ("daemon", "Daemon._scroll_to_picture", "scroll"): "a drag through the screen (activates nothing)",
+    ("daemon", "Daemon._back_by_picture", "tap"): "the screen's back control read from its picture: leaving",
+    ("daemon", "Daemon._back_by_picture", "swipe"): "the edge swipe back: leaving",
     ("daemon", "Daemon._close_sheet", "tap"): "beside a sheet, to close it: leaving",
     ("daemon", "Daemon._close_sheet", "swipe"): "a sheet pulled down: leaving",
     ("daemon", "Daemon._person_action", "tap"): "a person's own input from the live view",

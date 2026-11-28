@@ -33,6 +33,25 @@ CALLS = {
             ("run", {"steps": [{"tool": "tap", "target": {"ref": "e1"}}, {"tool": "tap", "target": {"id": "groceries"}}],
                      "screenshot": False})],
     "not found": [("look", {"screenshot": False}), ("tap", {"target": {"id": "nothing"}, "screenshot": False})],
+    # (round PF3) every action whose own reads a slow app's picture view replaces: a fast app's answers are the same bytes
+    "toggle at a point": [("look", {"screenshot": False}),
+                          ("toggle", {"target": {"x": 60, "y": 220}, "screenshot": False})],
+    "type_text at a point, and with no target": [("look", {"screenshot": False}),
+                                                 ("type_text", {"target": {"x": 100, "y": 320}, "text": "milk",
+                                                                "screenshot": False}),
+                                                 ("type_text", {"text": "eggs", "screenshot": False})],
+    "type_text by text": [("look", {"screenshot": False}),
+                          ("type_text", {"target": {"text": "Search"}, "text": "milk", "screenshot": False})],
+    "scroll": [("look", {"screenshot": False}), ("scroll", {"screenshot": False}),
+               ("scroll", {"to": "end", "screenshot": False}),
+               ("scroll", {"target": {"text": "Groceries"}, "to": "target", "screenshot": False})],
+    "back": [("look", {"screenshot": False}), ("back", {"screenshot": False}), ("back", {"look": False})],
+    "wait_for": [("look", {"screenshot": False}), ("wait_for", {"text": "Groceries", "timeout": 1}),
+                 ("wait_for", {"id": "groceries", "timeout": 1, "look": False})],
+    "a run's if": [("look", {"screenshot": False}),
+                   ("run", {"steps": [{"tool": "tap", "target": {"ref": "e1"}, "if": {"text": "Groceries"}, "look": False},
+                                      {"tool": "tap", "target": {"ref": "e1"}, "if": {"text": "Nothing"}}],
+                            "screenshot": False})],
 }
 
 
