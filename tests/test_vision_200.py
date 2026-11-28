@@ -270,6 +270,7 @@ def test_the_runners_ocr_answer_is_placed_in_points_in_reading_order():
 
 
 def test_the_session_reads_text_on_the_phone(state, monkeypatch):
+    monkeypatch.setattr(session_module, "OCR_LANGUAGES", "")  # (2.0.4: unset means en-US,ar-SA; set empty: Vision's default)
     runner = V9Runner()
     runner.ocr_value = {"screen": [430, 932], "ms": {"shot": 40, "ocr": 210},
                         "lines": [{"text": "For You", "rect": [220, 61, 70, 20], "confidence": 1.0}]}

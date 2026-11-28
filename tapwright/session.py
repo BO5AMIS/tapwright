@@ -130,8 +130,12 @@ OCR_PATH = "/wda/tw/ocr"
 OCR_WAIT = 8.0  # seconds the runner's OCR may take (Vision's accurate level: about 0.5-1.5 s, and the shot first)
 # BCP 47 codes, comma-separated, in order of preference, for the runner's OCR (Vision's recognitionLanguages), e.g.
 # "en-US,ar-SA"; empty: Vision's default (English). Vision's fast level reads Latin script only; a language the level
-# doesn't support fails the read, and the picture is then read on this computer instead
-OCR_LANGUAGES = os.environ.get("TAPWRIGHT_OCR_LANGUAGES", "").strip()
+# doesn't support fails the read, and the picture is then read on this computer instead.
+# (2.0.4) Unset: English and Arabic (an Arabic screen read with English alone gave nothing); set to an empty value: Vision's
+# default. A phone whose Vision can't read a default language fails the read: it is made again with no languages, and
+# the default isn't sent again by that session (Session._read_text)
+DEFAULT_OCR_LANGUAGES = "en-US,ar-SA"
+OCR_LANGUAGES = os.environ.get("TAPWRIGHT_OCR_LANGUAGES", DEFAULT_OCR_LANGUAGES).strip()
 TIERS = ("full", "shallow", "root")
 _TIER_RANK = {"root": 0, "shallow": 1, "full": 2}  # (2.0.3) how much of the tree a read got
 # (review R200v M4) the languages Vision's fast level reads (Latin script; Apple's fast revision lists English, French,
@@ -2020,12 +2024,27 @@ class Session:
         if level not in ("fast", "accurate"):
             raise ValueError(f"level must be fast or accurate, not {level!r}")
         languages = ",".join(p.strip() for p in OCR_LANGUAGES.split(",") if p.strip())
+        by_default = languages == DEFAULT_OCR_LANGUAGES  # (2.0.4) not the user's choice: a phone that can't read it falls back
+        if by_default and getattr(self, "default_languages_failed", False):
+            languages = ""
         if level == "fast" and not fast_reads(languages):
             level = "accurate"  # (review R200v M4) the fast level would fail every read in these languages
-        path = f"{OCR_PATH}?level={level}" + (f"&languages={urllib.parse.quote(languages, safe=',-')}" if languages else "")
-        if image is not None:
-            path += f"&image=1{f'&width={int(image)}' if image else ''}&quality={SHOT_QUALITY}"
-        answer = await self._call("GET", path, timeout=OCR_WAIT, again=False)
+
+        def path_of(langs: str) -> str:
+            path = f"{OCR_PATH}?level={level}" + (f"&languages={urllib.parse.quote(langs, safe=',-')}" if langs else "")
+            if image is not None:
+                path += f"&image=1{f'&width={int(image)}' if image else ''}&quality={SHOT_QUALITY}"
+            return path
+        try:
+            answer = await self._call("GET", path_of(languages), timeout=OCR_WAIT, again=False)
+        except (ConnectionLost, Unanswered):
+            raise
+        except DeviceError:
+            if not (by_default and languages):
+                raise
+            # (2.0.4) this phone's Vision can't read a default language (an iOS before Arabic): English alone from now on
+            self.default_languages_failed = True
+            answer = await self._call("GET", path_of(""), timeout=OCR_WAIT, again=False)
         value = answer.get("value", answer) if isinstance(answer, dict) else None
         if isinstance(value, dict) and isinstance(value.get("ms"), dict):
             trace.note("ocr_wda_ms", {k: v for k, v in value["ms"].items()
