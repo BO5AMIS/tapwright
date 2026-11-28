@@ -455,6 +455,7 @@ def test_swipe_scroll_and_buttons_work_on_a_screen_with_no_elements(no_pc_ocr):
 def test_typing_without_a_target_goes_to_the_focused_field(no_pc_ocr):
     async def go():
         s = feed_session()
+        s.last_keyboard, s.show_typed = True, True  # (2.0.4) the keyboard is up, and the picture shows what is typed
         d = make(s)
         stop, task = await started(d)
         await d.run_tool("a", "look", {"screenshot": False})

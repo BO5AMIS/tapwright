@@ -11,7 +11,7 @@ from test_daemon import finish, make, started
 from test_vision_200 import BUTTON, FEED, TIKTOK, V9Runner, Clock, _app, feed_session, no_pc_ocr, state  # noqa: F401
 
 from tapwright import daemon as daemon_module
-from tapwright import ui
+from tapwright import ocr, ui
 from tapwright.control import Refused
 from tapwright.session import ReadBudget, Session
 from tapwright import session as session_module
@@ -366,6 +366,7 @@ def test_o_refs_stay_after_a_refusal_before_any_input(no_pc_ocr):
 def test_a_cut_short_look_aims_typing_at_the_app_it_shows(no_pc_ocr):
     async def go():
         s = feed_session()
+        s.last_keyboard, s.show_typed = True, True  # (2.0.4) the keyboard is up, and the picture shows what is typed
         d = make(s)
         stop, task = await started(d)
         d.control.client("a").aimed_app = ("Lab", "com.example.lab")  # an earlier touch; TikTok came by a link
@@ -384,6 +385,8 @@ def test_a_recording_keeps_no_text_typed_into_a_field_that_wasnt_read(no_pc_ocr,
 
     async def go():
         s = feed_session()
+        s.show_typed = True  # (2.0.4) the picture shows what is typed, and the keys of a keyboard
+        s.runner_text = [*s.runner_text, *(ocr.Seen(c, (30.0 + 30 * i, 700.0, 20.0, 20.0), 1.0) for i, c in enumerate("qwertyuiop"))]
         d = make(s)
         stop, task = await started(d)
         await d.run_tool("a", "look", {"screenshot": False})

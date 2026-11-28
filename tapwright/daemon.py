@@ -835,6 +835,47 @@ def _said(text: str, known: list[str]) -> bool:
     return any(t == k or (len(t) >= 3 and t in k) or (len(k) >= 3 and k in t and len(k) >= 0.6 * len(t)) for k in known)
 
 
+KEYBOARD_NOT_SHOWN = ("no_action: this screen's elements weren't read, and its picture shows no keyboard, so no field is "
+                      "known to have the focus. Nothing was typed. Tap the field first (by its text or its point), look "
+                      "to see the keyboard, then type_text again.")
+TYPED_SHOWS_WAIT = 0.3  # (2.0.4) seconds before the picture is read a second time for the text just typed
+_KEY_ROWS = ("qwertyuiop", "asdfghjkl", "zxcvbnm", "qwertzuiop", "azertyuiop", "1234567890")
+_KEY_WORDS = frozenset({"space", "return", "go", "search", "done", "next", "send", "join", "123", "abc", "مسافة"})
+_BULLETS = "•●∙·*⚫"
+
+
+def keyboard_in_text(seen: "list[ocr.Seen]", screen: tuple[float, float]) -> bool:
+    """(2.0.4) Does the picture's text show a keyboard: in the lower part of the screen, at least 10 keys (single glyphs, or
+    a row of them read as one line), or at least 3 with one of its words (space, return, go, 123...)? Vision reads the keys
+    of Latin and Arabic layouts alike; nothing in the app's own screen is a row of single letters."""
+    keys, words = 0, False
+    for line in seen:
+        if line.rect[1] < 0.6 * screen[1]:
+            continue
+        tokens = line.text.split()
+        if tokens and all(len(t) == 1 for t in tokens):
+            keys += len(tokens)
+        elif len(line.text) >= 4 and any(line.text.casefold().replace(" ", "") in row for row in _KEY_ROWS):
+            keys += len(line.text.replace(" ", ""))
+        elif line.text.casefold().strip() in _KEY_WORDS:
+            words = True
+    return keys >= 10 or (keys >= 3 and words)
+
+
+def typed_shows(text: str, before: "list[ocr.Seen]", after: "list[ocr.Seen]") -> bool:
+    """(2.0.4) Does the picture after typing show `text` (or its last 8 characters, a long one wraps) more often than before
+    it, in the screen's words (Arabic folded), or, for a secure field, more bullets than before?"""
+    want = ui.norm_text(text)
+    if not want:
+        return True
+
+    def count(seen: "list[ocr.Seen]", part: str) -> int:
+        return sum(ui.norm_text(line.text).count(part) for line in seen)
+    if any(count(after, part) > count(before, part) for part in {want, want[-8:]}):
+        return True
+    return sum(line.text.count(c) for line in after for c in _BULLETS) > sum(line.text.count(c) for line in before for c in _BULLETS)
+
+
 def _cut_short(tree: object) -> bool:
     """Was this tree read only in part (runner route version 9: tier shallow or root)?"""
     return getattr(tree, "tier", "full") in ("shallow", "root")
@@ -8417,6 +8458,12 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if not text and not submit:
             raise Refused("not_actionable", "no_action: this screen's elements weren't read, so a field "
                                             "can't be cleared. Nothing was typed.")
+        # (2.0.4, phone 2026-11-28) keys sent with no field in focus succeed and type nothing: the answer said "Typed". A
+        # keyboard must show (the read's keyboard region, or its keys in the picture's text) before any key is sent
+        before = await self._picture_text_or_none()
+        if not (getattr(self.session, "last_keyboard", False)
+                or (before is not None and keyboard_in_text(before, self.session.screen))):
+            raise Refused("not_actionable", KEYBOARD_NOT_SHOWN)
         await self._last_checks("type_text", a, None, hit=False, police=False)
         self._dry(a, f"Would type {len(text)} character{'s' if len(text) != 1 else ''} into whatever has the "
                      "keyboard's focus (this screen's elements weren't read).")
@@ -8424,13 +8471,48 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # (CodeRabbit, PR #26) nothing tells whether the focused field is a password's: a recording keeps no text
             typed_secure.append(True)
         await self.session.type_text(text, replace=False, submit=submit)
-        done = Noted(f"Typed {len(text)} character{'s' if len(text) != 1 else ''}"
-                     + (" and pressed return" if submit else "") + " into whatever has the keyboard's focus (this "
-                     "screen's elements weren't read, so no field was checked).")
+        counted = f"{len(text)} character{'s' if len(text) != 1 else ''}"
+        # (2.0.4) the typed text must show in the picture; a return key may have taken the screen elsewhere (nothing to prove)
+        shown = None if submit or not text or before is None else await self._typed_shows_in_picture(text, before)
+        if shown is False:
+            done = Noted(f"Sent {counted}, but the text doesn't show in the picture: no field may have had the keyboard's "
+                         "focus (this screen's elements weren't read, so no field was checked). Tap the field first, then "
+                         "look and type again.")
+        else:
+            done = Noted(f"Typed {counted}" + (" and pressed return" if submit else "")
+                         + " into whatever has the keyboard's focus (this screen's elements weren't read, so no field was "
+                         "checked).")
         if a.get("replace", True) and text:
             done.note = ("the field wasn't cleared first: this screen's elements weren't read, so nothing "
                          "could tell what it held.")
         return done
+
+    async def _picture_text_or_none(self) -> "list[ocr.Seen] | None":
+        """(2.0.4) The picture's text read now inside the caller's turn, or None when it can't be read (no reader, or a note
+        says why): a proof that fails to read is no proof, never a failed call."""
+        if not self._ocr_possible():
+            return None
+        try:
+            seen, note = await self._screen_text("accurate", implicit=True, queued=False)
+        except Refused:
+            raise
+        except Exception as e:  # noqa: BLE001 - nothing can be proven from it
+            self.log(f"picture text: {type(e).__name__}: {self._redact(str(e))[:160]}")
+            return None
+        return None if note else seen
+
+    async def _typed_shows_in_picture(self, text: str, before: "list[ocr.Seen]") -> bool | None:
+        """(2.0.4) Does the picture now show the text that was typed (typed_shows)? Read twice, the second after a short wait
+        (the app draws the keys a moment after they are sent). None: the picture can't be read."""
+        for attempt in range(2):
+            after = await self._picture_text_or_none()
+            if after is None:
+                return None
+            if typed_shows(text, before, after):
+                return True
+            if attempt == 0:
+                await asyncio.sleep(TYPED_SHOWS_WAIT)
+        return False
 
     def _typing_aim(self, point: tuple[float, float]) -> "Callable[[ui.Element], tuple[float, float]]":
         """The focusing tap of a type_text at a point: at that point, unless something is drawn over it there (the

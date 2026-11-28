@@ -379,6 +379,7 @@ class FakeSession:
         # the runner's OCR (Session.read_text): None means this runner can't (older than 9); a list of ocr.Seen is what
         # it reads; an Exception is raised by the read
         self.runner_text = None
+        self.show_typed = False  # (2.0.4) type_text adds the typed text to what the runner's OCR reads
         self.text_levels: list = []  # the level of each runner OCR read
 
     def reads_text(self) -> bool:
@@ -616,6 +617,9 @@ class FakeSession:
         if target is not None and isinstance(hit, ui.Element) and hit.role == "input":
             self.focused = hit.identifier or hit.label  # successful targeted typing has acquired this field's focus
         self.typed.append((text, replace, submit, target))
+        if self.show_typed and isinstance(self.runner_text, list):  # (2.0.4) the picture's text shows what was typed
+            from tapwright import ocr as _ocr
+            self.runner_text = [*self.runner_text, _ocr.Seen(text, (20.0, 400.0, 200.0, 20.0), 1.0)]
         return f"typed {len(text)} characters"
 
     async def retype(self, text):
