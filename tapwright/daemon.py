@@ -647,6 +647,9 @@ NOTE_TAKEN_SYSTEM = ("{other} came to the front after the touch: a notification 
 SYSTEM_IN_FRONT = "the home screen, Notification Center or Control Center"
 RECHECK_WITHIN = 5.0  # seconds: a banner's theft shows within about one; later, the agent or a person moved on
 NOTE_KEYBOARD = "closed the keyboard first."
+REFLEX_FRAME_WAIT = 0.3  # (2.0.4) seconds a frame is waited for after the keyboard reflex's read, to judge the picture by
+REFLEX_ABOVE = 0.55  # (2.0.4) the share of the screen, from the top, that counts as above the keyboard when its top is unknown
+REFLEX_PICTURE_SHARE = 0.5  # (2.0.4) more than this share of the picture above the keyboard unlike what it was: another screen
 REFLEX_SCREEN_MIN = 4  # with fewer listed elements, the keyboard reflex can't tell another screen from this one
 # (1.7.8, X item 1) every way to close it was tried, or none could be tried without touching a control
 NOTE_KEYBOARD_STAYED = "couldn't close the keyboard first: it is still up."
@@ -8956,6 +8959,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         NOTE_KEYBOARD_STAYED: the answer says so."""
         s = self.session
         top, bottom = s.last_insets
+        # (2.0.4) where the keyboard's keys begin, and the picture as it was before the reflex's touch: what "another screen"
+        # is judged by when a list was cut (_reflex_took_screen)
+        keys_top = None if bottom is None else s.screen[1] - bottom
+        frame_before, was_whole = self.hub.latest, self._tier_now() == "full"
         top = SCROLL_TOP_INSET if top is None else top
         bottom = s.screen[1] - (SCROLL_BOTTOM_INSET if bottom is None else bottom)
         app = self._bundle()
@@ -9013,7 +9020,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 if (earned := _REFLEXED.get()) is not None:
                     earned.append(reflex.keyboard(how))
             tried += 1
-            if self._reflex_opened(before, view.items):
+            if await self._reflex_took_screen(before, view.items, was_whole, frame_before, keys_top):
                 # (1.7.8, X item 1) the reflex's own touch opened something (X's photo picker took the place of the
                 # keyboard): the touch the agent asked for would land on that, so nothing more goes out
                 view.moved = True
@@ -9021,6 +9028,39 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 raise Refused("stale", "closing the keyboard opened another screen; nothing else was touched: look "
                                        "again.")
         return NOTE_KEYBOARD_STAYED if view.read_keyboard else NOTE_KEYBOARD
+
+    async def _reflex_took_screen(self, before: list[tuple[str, str, str]], after: list[ui.Element], was_whole: bool,
+                                  frame: "Frame | None", keys_top: float | None) -> bool:
+        """(2.0.4, phone 2026-11-28) Did the keyboard reflex's touch bring another screen? By the lists when both reads were
+        whole (_reflex_opened); else by the picture outside the keyboard's region (_picture_above_changed): the list of a cut
+        read has only some of the screen's elements, so most of what was listed "was gone" and a tap by text was refused
+        "closing the keyboard opened another screen" on the same screen. With no picture to compare nothing is claimed."""
+        if was_whole and self._tier_now() == "full":
+            return self._reflex_opened(before, after)
+        if frame is None:
+            return False
+        if self.hub.latest is frame:  # the stream sends no frame while the runner reads: one more moment for the picture
+            await self.hub.next_after(frame.seq, timeout=REFLEX_FRAME_WAIT)
+        return self._picture_above_changed(frame, keys_top) is True
+
+    def _picture_above_changed(self, before: "Frame", keys_top: float | None) -> bool | None:
+        """(2.0.4) Does the newest frame differ from `before` over more than half of the picture above the keyboard (above
+        `keys_top`, else the upper 55 % of the screen)? None when the two can't be compared (no newer frame, a frame that
+        is no picture, another size or turn): then nothing is known."""
+        now = self.hub.latest
+        if now is None or now is before:
+            return None
+        a, b = before.thumb, now.thumb
+        w, h = self.session.screen
+        if a is None or b is None or a.size != b.size or (a.width > a.height) != (w > h):
+            return None
+        edge = h * REFLEX_ABOVE if keys_top is None else min(keys_top, h)
+        rows = int(a.height * edge / h)
+        if rows <= 0:
+            return None
+        diff = ImageChops.difference(a.crop((0, 0, a.width, rows)), b.crop((0, 0, a.width, rows)))
+        unlike = diff.point(lambda p: 255 if p > ALIKE_TOLERANCE else 0).histogram()[255]
+        return unlike > REFLEX_PICTURE_SHARE * a.width * rows
 
     @staticmethod
     def _reflex_opened(before: list[tuple[str, str, str]], after: list[ui.Element]) -> bool:
