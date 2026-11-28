@@ -4,19 +4,34 @@
 
 Picture first, round 1. Runner 15 as before.
 
-- A `look` of an app not known to read fast answers from the screen's picture: the phone's own text reading (about 0.3 s
-  whatever the app does), listed as `o` refs, with no tree read in the call. An app is fast while its last three tree
-  reads each came back whole within 1 s, and its look is as before. The answer says plainly what it is (`Read from the
-  picture: …`), never `Elements: none`. `TAPWRIGHT_PICTURE_FIRST=0` turns it off.
-- `look {"elements": "all"}` reads the elements and waits for them (the 8 s read for a slow app). A plain look and an
-  action's answer no longer make the 8 s read; `audit`, `explore` and `wait_for` still do.
-- After a picture answer, with nothing else going on (no call, no settle owed, not inside a `run`, the runner not held),
-  one tree read of at most 0.5 s may follow. Whole: the next call uses it while the screen looks the same (a look lists
-  the elements, an id or label is found in it) and it counts toward the app being fast. Cut or slow: none for that app
-  for 60 s, doubling to 10 minutes. A call that comes meanwhile waits for it 0.5 s at most.
-- An action on such an app answers with what changed in the picture's text (`+` and `-` lines with `o` refs), and a
-  `{text}` target is looked for in the picture without reading the tree. An `{id}` or `{label}` with no whole later
-  read is `not_found`, pointing to the `o` refs.
+- A `look` of a slow app answers from the screen's picture: the phone's own text reading (about 0.3 s whatever the app
+  does), listed as `o` refs, with no tree read in the call. The answer says plainly what it is (`Read from the picture:
+  …`), never `Elements: none`. It has no `Alert:` or `Keyboard:` line and no counts of what lies off screen: those come
+  from the elements (`look {"elements": "all"}`). If the text isn't read within 1.5 s, the answer is the picture alone,
+  with a line that says so. `TAPWRIGHT_PICTURE_FIRST=0` turns all of this off (2.0.4's looks and reads, the 8 s read
+  included).
+- Which apps are slow: Tapwright keeps, per app, how its last three tree reads came back. An app is fast while two of
+  them were whole within 1 s; it turns slow after a read that was cut, or two slow ones in a row. A fast app's look and
+  actions are as before. An app with no record yet is read first with a 0.7 s limit: whole, the answer is as before;
+  cut, the picture answers (about 1 s at worst, once per app). The record is kept in `~/.tapwright/app-speed.json`
+  (bundle ids and read kinds only, nothing of the screens), so a restart doesn't make every app new.
+- `look {"elements": "all"}` reads the elements and waits for them (the 8 s read for a slow app). Where the picture can
+  answer, a plain look and an action's answer no longer make the 8 s read; `audit`, `wait_for`, `explore`, journeys,
+  `drive`, `replay` and the look after `unlock` or after a permission prompt read as in 2.0.4, never from the picture.
+- After a picture answer, with nothing else going on (no call, no settle owed, not inside a `run`, the runner not held,
+  nobody driving the phone or being asked to confirm), and only while that app is still in front, one tree read of at
+  most 0.5 s may follow. Whole, and the screen the same before and after it: the next look uses it while the screen
+  still looks the same and nothing was done since (it lists the elements, with a note saying when they were read), and
+  an id or label is found in it. Cut or slow: none for that app for 60 s, doubling to 10 minutes. A call that comes
+  meanwhile waits for it 0.5 s at most; its first request can still wait a little longer when the app keeps the read
+  past its limit.
+- On a picture answer: touch an `o` ref, a `{text}` (looked for in the picture, after any settle a `look: false` action
+  owed) or a point. An `{id}` or `{label}` is found in that later read while the screen is unchanged, else in one read
+  of the tree as before; it is `not_found` without a read, pointing to the `o` refs, only when the app's short reads are
+  stopped (it is proven slow). After an action with `look: false`, the next id or label reads the tree as before.
+- An action on such an app answers with what changed in the picture's text (`+` and `-` lines with `o` refs; a line
+  read with a letter or two otherwise keeps its ref), or the whole text when most of it is new, and with the picture
+  after it unless `screenshot: false` (as on a screen whose elements weren't read). `brief` cuts it to 12 lines.
 
 ## 2.0.4
 
