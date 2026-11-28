@@ -34,6 +34,7 @@ from . import (accounts as accountlib, actionlog, aio, audit, batch, brief as br
                places, reflex, report, roads, routes, scriptrepair, scriptrepairrun, store, trace, trip, ui, uxcheck)
 from . import autoroute, loopdog, tokentext
 from . import unlock as unlocklib, watchdog as watchlib
+from . import veil as veillib
 from . import policy as safety
 from . import auditlog, center_tool, grants as grantlib, otp as otplib, schedules as schedulelib
 from .actionlog import ActionLog
@@ -46,7 +47,7 @@ from .device import (AppNotAnswering, ConnectionLost, CrashTooBig, DeviceError, 
                      NotUnlockedSinceRestart, PasscodeNeeded, PhoneLocked, Proc, Unanswered, PhoneNotFound, PASSCODE_WORDS)
 from .session import Snapshot
 from .tapline import AgentTouches
-from .stream import (ALIKE_TOLERANCE, NO_IDLE_WAIT, PRESETS, Frame, FrameHub, PictureFeeder, PictureGone, StreamPump,
+from .stream import (ALIKE_SCALE, ALIKE_TOLERANCE, NO_IDLE_WAIT, PRESETS, Frame, FrameHub, PictureFeeder, PictureGone, StreamPump,
                      alike, jpeg_of, turn_jpeg)
 
 PROTOCOL = 1
@@ -144,6 +145,15 @@ PICTURE_LOOKS = frozenset({"look"})
 HINT_PICTURE_POINT = "This screen was answered from its picture, so what is at that point wasn't read as an element."
 # (2.1.0) a picture line that moved less than this many points between two answers is the same line, its o ref kept
 PICTURE_SAME = 12.0
+# (2.1.0 round PF2) a system layer over the app in its picture (veil.py): its text is never listed, touched by text or kept
+VEIL_TOP = ("a notification or a system panel covers the top of the screen, so the text there is not shown (no sender, "
+            "no content), nor matched by text; wait a few seconds, then look again. look {\"elements\": \"all\"} reads "
+            "the app's own elements.")
+# seconds a layer found by its plate or by text that appeared stays found while a line it was found by is still there
+# (a banner shows about five seconds; a layer found by mistake lets the app's own top text show again after this)
+VEIL_CARRY = 12.0
+VEIL_WHOLE = ("Notification Center, Control Center or the lock screen covers the app, so none of its text is shown; "
+              "wait for it to close (or ask the user), then look again.")
 NOT_FOUND_PICTURE = ("this screen was answered from its picture, so its elements (ids and labels) weren't read; touch "
                      "the text it shows by its o ref or as {text}, or look {\"elements\": \"all\"} to read its elements.")
 # (2.0) the calls that need no read of the app: while one blocks even the runner's bounded routes (not-answering),
@@ -577,6 +587,15 @@ class PictureSeen:
     bundle: str
     lines: "dict[str, ocr.Seen]"
     gen: int
+    # (round PF2) what the next answer compares its top band with, never a cut line's text: the marks (veil.Mark: a keyed
+    # digest and the place) of every line of the top band as read, the system layer found then, the marks of the lines
+    # it was found by (while one of them is still there, the layer is), and the refs a layer covers now (a touch on one
+    # is refused `covered`)
+    band: "tuple[veillib.Mark, ...]" = ()
+    veil: "veillib.Veil | None" = None
+    veiled: "tuple[veillib.Mark, ...]" = ()
+    veil_at: float = 0.0
+    covered: frozenset = frozenset()
 
 
 @dataclasses.dataclass
@@ -5044,6 +5063,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     s.front_apps = tuple(scoped)
             handler = self._handlers.get(name)
             people = self.control.person_generation
+            self._acted_name = name  # (2.1.0 round PF2: what the answer's top band may be explained by)
             if name == "open_url":
                 # (review K, question 1) a link may start an app the runner is still being told was closed: its
                 # terminate must not come after the app's new start
@@ -7150,6 +7170,12 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return args, None
         view = self.control.client(client_id)
         point = view.ocr.get(ref)
+        picture = view.picture if isinstance(view.picture, PictureSeen) else None
+        if picture is not None and (ref in picture.covered or (
+                point is not None and picture.veil is not None and picture.veil.covers_point(point))):
+            # (2.1.0 round PF2) a system layer is over this text now: nothing is touched there (the flick that sends a
+            # banner away is a swipe by points, never by a ref)
+            raise Refused("not_actionable", session_module.COVERED_BANNER)
         if point is None:
             raise Refused("not_found", f"{ref} isn't in your last OCR reading; look with ocr: true again (a screen "
                                        "whose elements weren't read gets o refs with any look).")
@@ -7536,7 +7562,15 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if await self._banner_shown():
             top = max(top, session_module.BANNER_ZONE)  # (the banner's own words are no part of the app's screen)
         sheet = getattr(self.session, "sheet_over", None)  # (round N, N-F5: the hit test found another app's sheet)
-        lines = [(s, ui.norm_text(s.text)) for s in seen if s.rect[1] >= top]
+        listed = [s for s in seen if s.rect[1] >= top]
+        # (2.1.0 round PF2) a system layer over the app: its lines are no match, and a text found only there is refused
+        # `covered` (nothing touched). Compared with the agent's last picture answer while no action came since it
+        before = view.picture if isinstance(view.picture, PictureSeen) else None
+        if before is not None and isinstance(view.app, tuple) and before.bundle != view.app[1]:
+            before = None
+        found = self._veil(listed, None, before, acted=False if before is not None and before.gen == aimed_at else None)
+        listed, hidden = veillib.cut(listed, found)
+        lines = [(s, ui.norm_text(s.text)) for s in listed]
         if whole:
             # (2.0.4) what an element says, but not its placeholder: a placeholder shown in the picture may be the text a tap
             # names (an element's own placeholder is searched first, ui._hits; this is the picture's turn for it)
@@ -7544,6 +7578,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             lines = [(s, text) for s, text in lines if not _said(s.text, known)
                      and (keys_top is None or s.rect[1] + s.rect[3] <= keys_top)]
         hits = [s for s, text in lines if text == want] or [s for s, text in lines if want in text]
+        if not hits and any(want in ui.norm_text(s.text) for s in hidden):
+            raise Refused("not_actionable", session_module.COVERED_BANNER)
         if not hits:
             return None
         said = ui.shown(str(target.text))
@@ -7679,6 +7715,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         known = [k.casefold() for e in view.items for k in (e.text, e.label, e.value, e.placeholder) if k]
         width, height = self.session.screen
         top = STATUS_BAR if height > width else 0.0  # the clock and the battery are the phone's, not the app's
+        # (2.1.0 round PF2) a system layer over the app: its lines are never listed (veil.py)
+        found = self._veil([s for s in seen if s.rect[1] >= top]) if seen else None
+        seen = veillib.cut(seen, found)[0]
+        covered = (VEIL_WHOLE if found.whole else VEIL_TOP) if found is not None else ""
         new = [s for s in seen if s.rect[1] >= top and not _said(s.text, known)]
         view.ocr, view.ocr_gen = {f"o{n}": s.center for n, s in enumerate(new, 1)}, gen
         view.ocr_text = {f"o{n}": s.text for n, s in enumerate(new, 1)}
@@ -7694,7 +7734,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             lines[cut:cut] = refs
         else:
             lines[cut:cut] = [OCR_HEAD if new else OCR_NONE, *refs]
-        text = "\n".join(lines) + (f"\nNote: {note}" if note else "")
+        text = "\n".join(lines) + (f"\nNote: {note}" if note else "") + (f"\nNote: {covered}" if covered else "")
         return {**answer, "text": text}
 
     def _refuse_cut_report(self, tool: str, whole: bool | None = None) -> None:
@@ -10418,6 +10458,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                       else line.rect[0] + line.rect[2] <= across)]
         if len(found) != 1:
             return None, "", rtl
+        if self._veil([line for line in seen if line.rect[1] >= top]) is not None:
+            return None, "", rtl  # (PF2: a system layer over the app's top: its words are no control of the app)
         if await self._banner_shown():
             return None, "", rtl  # (a banner's own words are no part of the app's screen)
         line = found[0]
@@ -10735,6 +10777,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return None  # (the time ran out while the picture was read)
         if note:
             return None  # neither the phone nor this computer read it: nothing was seen, and nothing proven absent
+        found = veillib.cut(found, self._veil(self._picture_lines(found)))[0]  # (PF2: a layer's text proves nothing)
         return _seen_text(str(want), found)
 
     @staticmethod
@@ -11290,10 +11333,108 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         top = STATUS_BAR if height > width else 0.0
         return [line for line in seen if line.rect[1] >= top]
 
-    def _picture_taken(self, view, front: "session_module.Front", lines: "dict[str, ocr.Seen]") -> tuple[str, str]:
+    # ---- (2.1.0 round PF2) a system layer over the app: its text never reaches an answer ----
+    def _veil_picture(self, image: bytes | None = None) -> "Image.Image | None":
+        """The picture a banner's plate is looked for in (veil.plate): the answer's own, decoded small and grey, else the
+        stream's newest frame while it is fresh (its grey thumb). None upright not known, or no picture: no plate is
+        looked for (the other signals stand)."""
+        if getattr(self.session, "turn", 0):
+            return None  # (the stream's frames come as captured: in landscape the top band lies elsewhere)
+        if image:
+            try:
+                img = Image.open(io.BytesIO(image))
+                img.draft("L", (max(1, img.width // ALIKE_SCALE), max(1, img.height // ALIKE_SCALE)))
+                return img.convert("L")
+            except Exception:  # noqa: BLE001 - a picture that can't be read shows no plate
+                return None
+        frame = self.hub.latest
+        if frame is None or self.hub.now_ms() - frame.at > FRESH_FRAME * 1000:
+            return None
+        try:
+            return frame.thumb
+        except Exception:  # noqa: BLE001 - as above
+            return None
+
+    def _witness_over(self) -> bool:
+        """Did the hit test's witness (a touch's gate, Session.banner_at) last say a banner is over the app, less than
+        veil.WITNESS_FOR ago? (Never asked here: a question to a slow app holds the runner.)"""
+        said = getattr(self.session, "banner_said", None)
+        return (isinstance(said, tuple) and len(said) == 2 and said[0] == session_module.BANNER_OVER
+                and time.monotonic() - said[1] < veillib.WITNESS_FOR)
+
+    def _acted_explains(self) -> bool:
+        """(round PF2, rule 3) Can the agent's own action explain new text in the top band: its touch (or its swipe's
+        start) was there, or it went back? Typing with no target is no explanation (where the field is isn't known)."""
+        if getattr(self, "_acted_name", None) == "back":
+            return True
+        point = getattr(self.session, "last_point", None)
+        return (isinstance(point, tuple) and len(point) == 2 and isinstance(point[1], (int, float))
+                and point[1] < veillib.TOP_BAND + PICTURE_SAME)
+
+    @staticmethod
+    def _same_line(old: "ocr.Seen", line: "ocr.Seen") -> bool:
+        """One line read twice: about the same place (PICTURE_SAME) and the same words, or them misread a letter."""
+        return (abs(old.center[0] - line.center[0]) < PICTURE_SAME and abs(old.center[1] - line.center[1]) < PICTURE_SAME
+                and _misread(ui.norm_text(old.text), ui.norm_text(line.text)))
+
+    def _veil(self, listed: "list[ocr.Seen]", image: bytes | None = None, before: "PictureSeen | None" = None,
+              acted: bool | None = None) -> "veillib.Veil | None":
+        """Is a system layer over the app in this picture (`listed`: its lines below the status bar)? In order: the lock
+        screen's clock (a whole overlay), the hit test's recent "over" (the top band), a banner's plate (its box), the
+        layer of the agent's last picture answer (`before`) while a line it was found by is still there (VEIL_CARRY s
+        at most), and (`acted` not None: this answer is compared with `before`) text that appeared in the top band
+        while the rest of the screen stayed, which nothing the agent did explains (`acted`: an action's answer, whose
+        touch in the band explains it; False: a look, with no action since). None: no layer seen."""
+        screen = self.session.screen
+        if veillib.overlay(listed, screen):
+            return veillib.Veil(None, "overlay", whole=True)
+        if self._witness_over():
+            return veillib.Veil(None, "witness")
+        box = veillib.plate(self._veil_picture(image), screen)
+        if box is not None:
+            return veillib.Veil(box, "plate")
+        if (before is not None and before.veil is not None and before.veiled
+                and time.monotonic() - before.veil_at < VEIL_CARRY
+                and any(veillib.matches(line, before.veiled) for line in listed)):
+            return before.veil
+        if before is not None and acted is not None and not (acted and self._acted_explains()):
+            below = [line for line in before.lines.values() if not veillib.in_band(line)]
+            new = veillib.appeared(before.band, below, listed, self._same_line, before.lines.values())
+            if new:
+                return veillib.Veil(None, "appeared", by=veillib.marks(new))
+        return None
+
+    def _veil_cut(self, view, listed: "list[ocr.Seen]", image: bytes | None = None,
+                  acted: bool | None = None) -> "tuple[list[ocr.Seen], dict]":
+        """(the lines an answer may list, what _picture_taken keeps of the layer). The agent's last picture answer of
+        the same app (view.picture: the callers drop another app's) is what this one is compared with."""
+        before = view.picture if isinstance(view.picture, PictureSeen) else None
+        found = self._veil(listed, image, before, acted)
+        shown, hidden = veillib.cut(listed, found)
+        carried = found is not None and before is not None and found is before.veil
+        kept = {"band": veillib.marks(line for line in listed if veillib.in_band(line)), "veil": found,
+                # (the lines it was found by: those that appeared; a plate's, those inside it; carried, as before)
+                "veiled": (before.veiled if carried and before is not None else found.by or veillib.marks(hidden))
+                if found is not None and found.why in ("plate", "appeared") else (),
+                "veil_at": before.veil_at if carried and before is not None else time.monotonic()}
+        if found is not None:
+            trace.note("veil", {"why": found.why, "cut": len(hidden), "carried": carried,
+                                "box": [round(v) for v in found.box] if found.box is not None else None})
+        return shown, kept
+
+    @staticmethod
+    def _veil_note(kept: dict) -> list[str]:
+        found = kept.get("veil")
+        if found is None:
+            return []
+        return [VEIL_WHOLE if found.whole else VEIL_TOP]
+
+    def _picture_taken(self, view, front: "session_module.Front", lines: "dict[str, ocr.Seen]",
+                       veiled: "dict | None" = None, covered: frozenset = frozenset()) -> tuple[str, str]:
         """What the agent now knows after a picture answer: the app (front route), no elements, the o refs of `lines`.
         Returns the app as (name, bundle id). (PF1b, L14) What wasn't read is unknown, not "none": the keyboard and the
-        alert (None), the screen's place."""
+        alert (None), the screen's place. (PF2) `veiled`: what _veil_cut kept of a system layer; `covered`: the refs it
+        covers now."""
         bundle = str(front.app)
         app = (self._app_named(bundle), bundle)
         gen = self.control.generation
@@ -11312,7 +11453,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         view.opened = False
         view.ocr, view.ocr_gen = {ref: line.center for ref, line in lines.items()}, gen
         view.ocr_text = {ref: line.text for ref, line in lines.items()}
-        view.picture = PictureSeen(bundle, dict(lines), gen)
+        view.picture = PictureSeen(bundle, dict(lines), gen, **(veiled or {}), covered=covered)
         return app
 
     def _picture_head(self, app: tuple[str, str], count: int, slow: bool = False) -> list[str]:
@@ -11340,26 +11481,34 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if got is None or isinstance(got, str):
             return got
         front, seen, picture, slow = got
-        listed = self._picture_lines(seen)
+        if not (isinstance(view.picture, PictureSeen) and view.picture.bundle == front.app):
+            view.picture = None  # (PF2: another app's last answer is nothing to compare with)
+        # (PF2) a look with no action since the last picture answer: new text in the top band is a layer's (rule 3)
+        still = isinstance(view.picture, PictureSeen) and view.picture.gen == self.control.generation
+        listed, kept = self._veil_cut(view, self._picture_lines(seen), picture, acted=False if still else None)
         lines = {f"o{n}": line for n, line in enumerate(listed, 1)}
-        app = self._picture_taken(view, front, lines)
+        app = self._picture_taken(view, front, lines, kept)
         view.aimed_app = app
         refs = [dataclasses.replace(line, text=ui.shown(line.text)).line(ref) for ref, line in lines.items()]
         self._want_bonus(app[1])
-        answer = _answer([*self._picture_head(app, len(lines), slow), *refs], [*notes, NOTE_PICTURE])
+        answer = _answer([*self._picture_head(app, len(lines), slow), *refs],
+                         [*self._veil_note(kept), *notes, NOTE_PICTURE])
         return await self._add_shot(answer, view, shot, picture=picture)
 
-    def _picture_change(self, view, seen: "list[ocr.Seen]") -> tuple[list[str], dict, int]:
+    def _picture_change(self, view, seen: "list[ocr.Seen]", listed: "list[ocr.Seen] | None" = None,
+                        found: "veillib.Veil | None" = None) -> tuple[list[str], dict, int, frozenset]:
         """(2.1.0) What changed between the agent's last picture answer and the text read now: `+` a new line (a new o ref),
         `-` a line gone; a line that moved less than PICTURE_SAME points keeps its ref and isn't said, and (PF1b, L16) so
         does one read with a letter or two otherwise (OCR misreads one now and then). (the change lines, the lines now by
-        ref, how many lines were kept)."""
+        ref, how many lines were kept, PF2: the refs of the last answer a system layer covers now: no `-` line, a
+        touch on one is refused `covered`). `listed`: the lines left by the layer `found` (else every line read)."""
         was = view.picture.lines if isinstance(view.picture, PictureSeen) else {}
         top = max((int(ref[1:]) for ref in was), default=0)
         now: dict = {}
         kept: set[str] = set()
         added: list[str] = []
-        listed = self._picture_lines(seen)
+        if listed is None:
+            listed = self._picture_lines(seen)
 
         def near(old: "ocr.Seen", line: "ocr.Seen") -> bool:
             return (abs(old.center[0] - line.center[0]) < PICTURE_SAME
@@ -11381,10 +11530,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 now[i] = (f"o{top}", line)
                 added.append(f"o{top}")
         by_ref = {ref: line for ref, line in now.values()}
-        gone = [ref for ref in was if ref not in kept]
+        under = frozenset(ref for ref in was if ref not in kept and found is not None and found.covers(was[ref].rect))
+        gone = [ref for ref in was if ref not in kept and ref not in under]
         change = [*(f"- {ref} \"{ui.shown(was[ref].text)}\"" for ref in gone),
                   *("+ " + dataclasses.replace(by_ref[ref], text=ui.shown(by_ref[ref].text)).line(ref) for ref in added)]
-        return change, dict(sorted(by_ref.items(), key=lambda kv: (kv[1].rect[1], kv[1].rect[0]))), len(kept)
+        return change, dict(sorted(by_ref.items(), key=lambda kv: (kv[1].rect[1], kv[1].rect[0]))), len(kept), under
 
     async def _picture_after(self, view, result: str, notes: list, tail: list, probed: bool = False) -> "dict | str | None":
         """(2.1.0) An action's answer on an app not known to read fast: its result line, then what changed in the
@@ -11400,13 +11550,21 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return got
         front, seen, _, slow = got
         before = view.picture if isinstance(view.picture, PictureSeen) and view.picture.bundle == front.app else None
-        change, now, kept = self._picture_change(view, seen) if before is not None else ([], {}, 0)
+        if before is None:
+            view.picture = None  # (PF2: another app's last answer is nothing to compare with)
+        # (PF2, rule 3) the action's answer: new text in the top band that its touch doesn't explain is a layer's
+        listed, veiled = self._veil_cut(view, self._picture_lines(seen), None, acted=True if before is not None else None)
+        found = veiled["veil"]
+        change, now, kept, under = (self._picture_change(view, seen, listed, found) if before is not None
+                                    else ([], {}, 0, frozenset()))
         # (PF1b, L16) the whole list when most of the lines now are new, or none was kept (another screen, whatever the
         # counts: PF1's "more changes than lines before" let a new screen with fewer lines pass as a change)
         whole = slow or before is None or kept * 2 < len(now) or (kept == 0 and bool(before.lines))
         if whole:
-            now = {f"o{n}": line for n, line in enumerate(self._picture_lines(seen), 1)}
-        app = self._picture_taken(view, front, now)
+            now = {f"o{n}": line for n, line in enumerate(listed, 1)}
+            under = frozenset()
+        app = self._picture_taken(view, front, now, veiled, under)
+        notes = [*self._veil_note(veiled), *notes]
         self._want_bonus(app[1])
         shorter = _BRIEF.get()
         if whole:

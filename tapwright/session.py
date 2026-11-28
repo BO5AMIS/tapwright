@@ -1374,6 +1374,7 @@ class Session:
         self.items, self.offscreen, self.behind = [], [], []
         self.typed_into = None
         self.last_point = None
+        self.banner_said: "tuple[str, float] | None" = None  # (2.1.0 PF2) banner_at's latest verdict, when
         self.last_compact = None
         self.last_source = None
 
@@ -2444,6 +2445,16 @@ class Session:
 
     async def banner_at(self, at: tuple[float, float], app: str | None = None,
                         aimed: "tuple[float, float, float, float] | None" = None, hands: bool = False) -> str:
+        """_banner_at, and (2.1.0 round PF2) its verdict kept with the time it was said (banner_said): a picture answer
+        made in the next seconds cuts the top band's text while the latest verdict is "over" (Daemon._veil)."""
+        inner = getattr(self, "_banner_at", None)  # (a test double may borrow banner_at alone: Session's own then)
+        said = await (inner(at, app, aimed, hands) if inner is not None else Session._banner_at(self, at, app, aimed, hands))
+        if said in (BANNER_OVER, BANNER_CLEAR):
+            self.banner_said = (said, time.monotonic())
+        return said
+
+    async def _banner_at(self, at: tuple[float, float], app: str | None = None,
+                         aimed: "tuple[float, float, float, float] | None" = None, hands: bool = False) -> str:
         """(rounds G to K) Is something over the app (`app`, the one the agent saw; None: the home screen) at this point?
         BANNER_OVER: a banner; BANNER_CLEAR: nothing over it; BANNER_UNSURE: it can't be told (another process over the
         app, an error, a malformed or unverified answer, a turn not known); BANNER_SLOW: no answer, the quiet (HIT_QUIET

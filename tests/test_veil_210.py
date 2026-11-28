@@ -1,0 +1,393 @@
+"""Tapwright 2.1.0, round PF2: another app's notification text never reaches an answer. A system layer over the app in
+its picture (a banner's plate, the hit test's recent "over", the lock screen's clock of Notification Center, or text
+that appeared in the top band that nothing the agent did explains) has its lines cut before they become o refs, change
+lines, {text} targets or anything a view keeps; the answer says plainly that the top is covered."""
+import asyncio
+import io
+import time
+
+import pytest
+from PIL import Image, ImageDraw
+
+from fakes import FrameFeeder
+from test_daemon import finish, make, started
+from test_picture_first_210 import LINES, SHOP, PictureSession
+
+from tapwright import daemon as daemon_module
+from tapwright import ocr, ui, veil
+from tapwright import session as session_module
+from tapwright.control import Refused
+from tapwright.session import Front, FRONT_APP
+
+W, H = 400.0, 800.0  # the fakes' screen, in points
+# a banner as round G measured it (scaled to the fakes' 400 pt): a plate 8 pt in from each side, below the status bar,
+# with its app's name, the sender and the message's first line. Its words are made up here; no real one is used
+SENDER = ocr.Seen("Someone Private", (64.0, 62.0, 180.0, 18.0), 1.0)
+PREVIEW = ocr.Seen("Meet at the station at six", (64.0, 84.0, 260.0, 18.0), 1.0)
+BANNER = [SENDER, PREVIEW]
+TITLE = ocr.Seen("Groceries", (150.0, 60.0, 100.0, 22.0), 1.0)  # the app's own title in the top band
+BELOW = [LINES[2], ocr.Seen("Fruit", (24.0, 300.0, 60.0, 20.0), 1.0), ocr.Seen("Bread", (24.0, 360.0, 60.0, 20.0), 1.0)]
+
+
+def run(go):
+    asyncio.run(go())
+
+
+@pytest.fixture
+def quick_bonus(monkeypatch):
+    monkeypatch.setattr(daemon_module, "BONUS_DELAY", 0.01)
+
+
+def picture(plate: bool = False, inset: float | None = None, dark: bool = False, scale: float = 3.0,
+            plate_box=(8.0, 56.0, 384.0, 73.0)) -> Image.Image:
+    """An upright screen at `scale` px per point: the app's background, a plate of a banner's material (`plate`), or an
+    app's own inset card `inset` points from each side reaching far below the band."""
+    back, card = (0, 60) if dark else (255, 228)
+    img = Image.new("L", (int(W * scale), int(H * scale)), back)
+    draw = ImageDraw.Draw(img)
+    if plate:
+        x, y, w, h = plate_box
+        draw.rounded_rectangle([x * scale, y * scale, (x + w) * scale, (y + h) * scale], radius=20 * scale, fill=card)
+    if inset is not None:
+        draw.rounded_rectangle([inset * scale, 70 * scale, (W - inset) * scale, 600 * scale], radius=10 * scale, fill=card)
+    return img
+
+
+def jpeg(img: Image.Image) -> bytes:
+    out = io.BytesIO()
+    img.convert("RGB").save(out, "JPEG", quality=85)
+    return out.getvalue()
+
+
+def thumb(img: Image.Image) -> Image.Image:
+    """As the stream's grey thumb is: 1/8 of the capture."""
+    return img.resize((img.width // 8, img.height // 8))
+
+
+def over(s) -> None:
+    s.banner_said = (session_module.BANNER_OVER, time.monotonic())
+
+
+def texts(d) -> str:
+    """Everything a view keeps of the picture's text, as one string to search."""
+    view = d.control.client("a")
+    picture_lines = view.picture.lines.values() if view.picture is not None else []
+    return " | ".join([*(line.text for line in picture_lines), *view.ocr_text.values()])
+
+
+# ---- the detector ----
+
+@pytest.mark.parametrize("dark", [False, True])
+@pytest.mark.parametrize("scale", [3.0, 3.0 / 8])  # the answer's own picture, and the stream's thumb
+def test_a_banners_plate_is_found_in_the_top_band(dark, scale):
+    box = veil.plate(picture(plate=True, dark=dark, scale=scale), (W, H))
+    assert box is not None
+    x, y, w, h = box
+    assert y <= 56 + 4 and y + h >= 56 + 73 - 4 and y + h <= veil.TOP_BAND
+    assert veil.Veil(box, "plate").covers(SENDER.rect) and veil.Veil(box, "plate").covers(PREVIEW.rect)
+    assert not veil.Veil(box, "plate").covers(LINES[2].rect)  # (the app's text below the banner stays)
+
+
+@pytest.mark.parametrize("scale", [3.0, 3.0 / 8])
+def test_no_plate_on_a_plain_screen_an_inset_card_or_a_panel_that_reaches_below_the_band(scale):
+    assert veil.plate(picture(scale=scale), (W, H)) is None
+    assert veil.plate(picture(inset=16.0, scale=scale), (W, H)) is None  # (an app's card: its sides sit 16 pt in)
+    assert veil.plate(picture(inset=8.0, scale=scale), (W, H)) is None  # (8 pt in, but reaching far below the band)
+    tall = picture(plate=True, scale=scale, plate_box=(8.0, 56.0, 384.0, 400.0))
+    assert veil.plate(tall, (W, H)) is None
+    assert veil.plate(picture(plate=True, scale=scale), (H, W)) is None  # (landscape: not looked for)
+    assert veil.plate(None, (W, H)) is None
+    # two unlike things at the two sides (a dark bar at the left, a light card at the right): no one plate
+    two = picture(scale=scale)
+    draw = ImageDraw.Draw(two)
+    draw.rectangle([8 * scale, 60 * scale, 200 * scale, 130 * scale], fill=40)
+    draw.rectangle([200 * scale, 60 * scale, 392 * scale, 130 * scale], fill=228)
+    assert veil.plate(two, (W, H)) is None
+
+
+def test_the_lock_screens_clock_is_a_whole_overlay_and_an_apps_own_time_is_not():
+    clock = ocr.Seen("9:41", (110.0, 120.0, 180.0, 90.0), 1.0)
+    assert veil.overlay([clock, *BELOW], (W, H))
+    small = ocr.Seen("9:41", (20.0, 120.0, 40.0, 18.0), 1.0)
+    low = ocr.Seen("9:41", (110.0, 600.0, 180.0, 90.0), 1.0)
+    assert not veil.overlay([small, low, *BELOW], (W, H))
+
+
+def test_marks_keep_no_text_and_match_the_same_words_at_the_same_place():
+    m = veil.mark(SENDER)
+    assert SENDER.text.encode() not in m.digest and "Someone" not in repr(m)
+    assert veil.matches(SENDER, [m])
+    assert not veil.matches(ocr.Seen(SENDER.text, (64.0, 300.0, 180.0, 18.0), 1.0), [m])  # (elsewhere)
+    assert not veil.matches(PREVIEW, [m])
+
+
+def test_text_that_appeared_in_the_top_band_while_the_rest_stayed_is_unexplained():
+    same = daemon_module.Daemon._same_line
+    before = veil.marks([TITLE])
+    assert veil.appeared(before, BELOW, [TITLE, *BANNER, *BELOW], same) == BANNER
+    assert veil.appeared(before, BELOW, [TITLE, *BELOW], same) == []  # (nothing new)
+    misread = ocr.Seen("Grocerles", TITLE.rect, 0.8)  # (the title read a letter otherwise: the same line, when listed)
+    assert veil.appeared(before, BELOW, [misread, *BELOW], same) == [misread]
+    assert veil.appeared(before, BELOW, [misread, *BELOW], same, [TITLE]) == []
+    moved = [ocr.Seen(line.text, (line.rect[0], line.rect[1] + 200, *line.rect[2:]), 1.0) for line in BELOW]
+    assert veil.appeared(before, BELOW, [*BANNER, *moved], same) == []  # (the screen moved: the agent's move explains it)
+
+
+def test_the_hit_tests_verdict_is_kept_with_its_time():
+    async def go():
+        s = session_module.Session(object())
+
+        async def said(*_a, **_k):
+            return session_module.BANNER_OVER
+        s._banner_at = said
+        assert await s.banner_at((200.0, 80.0), SHOP) == session_module.BANNER_OVER
+        assert s.banner_said[0] == session_module.BANNER_OVER and time.monotonic() - s.banner_said[1] < 1.0
+
+        async def unsure(*_a, **_k):
+            return session_module.BANNER_UNSURE
+        s._banner_at = unsure
+        await s.banner_at((200.0, 80.0), SHOP)
+        assert s.banner_said[0] == session_module.BANNER_OVER  # (an unsure answer doesn't replace a verdict)
+    run(go)
+
+
+# ---- a look ----
+
+def test_a_banner_with_the_hit_tests_witness_and_the_front_naming_the_app_is_never_listed(quick_bonus):
+    async def go():
+        s = PictureSession()
+        s.runner_text = [LINES[0], *BANNER, *BELOW]
+        s.front_now = Front(FRONT_APP, SHOP)  # (iOS 26.5, round G: the route names the app while a banner shows)
+        over(s)
+        d = make(s)
+        stop, task = await started(d)
+        r = await d.run_tool("a", "look", {"screenshot": False})
+        assert "Someone" not in r["text"] and "station" not in r["text"], r["text"]
+        assert f"Note: {daemon_module.VEIL_TOP}" in r["text"]
+        assert 'o1 "Groceries" @24,240' in r["text"]  # (the app's text below the band stays)
+        assert "Someone" not in texts(d) and "station" not in texts(d)
+        await finish(stop, task)
+    run(go)
+
+
+def test_without_any_signal_the_apps_own_top_text_stays(quick_bonus):
+    async def go():
+        s = PictureSession()
+        s.runner_text = [LINES[0], TITLE, LINES[1], *BELOW]
+        d = make(s)
+        stop, task = await started(d)
+        feeder = FrameFeeder(d.hub).start(then=jpeg(picture()))
+        await asyncio.sleep(0.05)
+        r = await d.run_tool("a", "look", {"screenshot": False})
+        assert '"Groceries" @150,60' in r["text"] and '"Search products"' in r["text"]
+        assert daemon_module.VEIL_TOP not in r["text"]
+        r = await d.run_tool("a", "look", {"screenshot": False})  # (a second look of the same screen)
+        assert '"Groceries" @150,60' in r["text"] and daemon_module.VEIL_TOP not in r["text"]
+        await feeder.stop()
+        await finish(stop, task)
+    run(go)
+
+
+def test_a_banners_plate_in_the_stream_cuts_its_lines_with_no_witness(quick_bonus):
+    async def go():
+        s = PictureSession()
+        s.runner_text = [LINES[0], *BANNER, *BELOW]
+        d = make(s)
+        stop, task = await started(d)
+        feeder = FrameFeeder(d.hub).start(then=jpeg(picture(plate=True)))
+        await asyncio.sleep(0.05)
+        r = await d.run_tool("a", "look", {"screenshot": False})
+        assert "Someone" not in r["text"] and "station" not in r["text"], r["text"]
+        assert daemon_module.VEIL_TOP in r["text"] and '"Groceries" @24,240' in r["text"]
+        assert "Someone" not in texts(d)
+        await feeder.stop()
+        await finish(stop, task)
+    run(go)
+
+
+def test_notification_center_over_the_app_shows_none_of_its_text(quick_bonus):
+    async def go():
+        s = PictureSession()
+        clock = ocr.Seen("9:41", (110.0, 120.0, 180.0, 90.0), 1.0)
+        message = ocr.Seen("Someone Private: see you", (40.0, 420.0, 300.0, 18.0), 1.0)
+        s.runner_text = [clock, message]
+        d = make(s)
+        stop, task = await started(d)
+        r = await d.run_tool("a", "look", {"screenshot": False})
+        assert "Someone" not in r["text"] and "9:41" not in r["text"]
+        assert daemon_module.VEIL_WHOLE in r["text"] and texts(d) == ""
+        await finish(stop, task)
+    run(go)
+
+
+def test_text_that_appears_in_the_top_band_between_two_looks_with_no_action_is_cut(quick_bonus):
+    async def go():
+        s = PictureSession()
+        s.runner_text = [LINES[0], TITLE, *BELOW]
+        d = make(s)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        s.runner_text = [LINES[0], TITLE, *BANNER, *BELOW]  # a banner came; the route still names the app
+        r = await d.run_tool("a", "look", {"screenshot": False})
+        assert "Someone" not in r["text"] and "station" not in r["text"], r["text"]
+        assert daemon_module.VEIL_TOP in r["text"] and '"Fruit"' in r["text"]
+        r = await d.run_tool("a", "look", {"screenshot": False})  # (still there: still cut, carried)
+        assert "Someone" not in r["text"] and daemon_module.VEIL_TOP in r["text"]
+        s.runner_text = [LINES[0], TITLE, *BELOW]  # it went
+        r = await d.run_tool("a", "look", {"screenshot": False})
+        assert '"Groceries" @150,60' in r["text"] and daemon_module.VEIL_TOP not in r["text"]
+        await finish(stop, task)
+    run(go)
+
+
+def test_a_layer_found_by_mistake_lets_the_apps_text_show_again_after_a_while(quick_bonus, monkeypatch):
+    async def go():
+        s = PictureSession()
+        s.runner_text = [LINES[0], *BELOW]
+        d = make(s)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        s.runner_text = [LINES[0], TITLE, *BELOW]  # the app's own title drawn late
+        r = await d.run_tool("a", "look", {"screenshot": False})
+        assert '"Groceries" @150,60' not in r["text"]  # (fail closed: unexplained)
+        monkeypatch.setattr(daemon_module, "VEIL_CARRY", 0.0)
+        r = await d.run_tool("a", "look", {"screenshot": False})
+        assert '"Groceries" @150,60' in r["text"] and daemon_module.VEIL_TOP not in r["text"]
+        await finish(stop, task)
+    run(go)
+
+
+# ---- an action's answer ----
+
+def test_a_banner_that_appears_during_an_action_is_cut_from_its_answer(quick_bonus):
+    async def go():
+        s = PictureSession()
+        s.runner_text = [LINES[0], TITLE, *BELOW]
+        d = make(s)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        s.runner_text = [LINES[0], TITLE, *BANNER, *BELOW]
+        r = await d.run_tool("a", "tap", {"target": {"x": 200, "y": 600}, "screenshot": False})
+        assert "Someone" not in r["text"] and "station" not in r["text"], r["text"]
+        assert not any(line.startswith("+ ") for line in r["text"].splitlines())
+        assert daemon_module.VEIL_TOP in r["text"]
+        assert "- o1" not in r["text"]  # (the title is under the banner, not gone)
+        assert "Someone" not in texts(d)
+        await finish(stop, task)
+    run(go)
+
+
+def test_new_top_text_after_a_touch_in_the_top_band_is_the_apps(quick_bonus):
+    async def go():
+        s = PictureSession()
+        s.runner_text = [LINES[0], TITLE, *BELOW]
+        d = make(s)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        field = ocr.Seen("Search groceries", (20.0, 110.0, 300.0, 30.0), 1.0)  # the touch opened the app's search
+        s.runner_text = [LINES[0], TITLE, field, *BELOW]
+        r = await d.run_tool("a", "tap", {"target": {"x": 200, "y": 120}, "screenshot": False})
+        assert '+ o5 "Search groceries"' in r["text"] and daemon_module.VEIL_TOP not in r["text"], r["text"]
+        await finish(stop, task)
+    run(go)
+
+
+def test_a_new_screen_after_an_action_lists_its_own_top(quick_bonus):
+    async def go():
+        s = PictureSession()
+        s.runner_text = [LINES[0], TITLE, *BELOW]
+        d = make(s)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        s.runner_text = [LINES[0], ocr.Seen("Checkout", (150.0, 60.0, 100.0, 22.0), 1.0),
+                         ocr.Seen("Pay", (24.0, 500.0, 60.0, 20.0), 1.0)]
+        r = await d.run_tool("a", "tap", {"target": {"x": 200, "y": 600}, "screenshot": False})
+        assert '"Checkout"' in r["text"] and daemon_module.VEIL_TOP not in r["text"], r["text"]
+        await finish(stop, task)
+    run(go)
+
+
+# ---- touches ----
+
+def test_a_touch_by_an_o_ref_a_layer_now_covers_is_refused_covered(quick_bonus):
+    async def go():
+        s = PictureSession()
+        s.runner_text = [LINES[0], TITLE, *BELOW]
+        d = make(s)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})  # o1: the title
+        over(s)
+        s.runner_text = [LINES[0], *BANNER, *BELOW]
+        r = await d.run_tool("a", "tap", {"target": {"x": 200, "y": 600}, "screenshot": False})
+        assert "Someone" not in r["text"]
+        taps = list(s.tap_points)
+        with pytest.raises(Refused) as e:
+            await d.run_tool("a", "tap", {"target": {"ref": "o1"}, "screenshot": False})
+        assert e.value.code == "not_actionable" and str(e.value).startswith("covered: a notification")
+        assert s.tap_points == taps  # (nothing touched)
+        await finish(stop, task)
+    run(go)
+
+
+def test_a_text_touch_that_only_a_layer_shows_is_refused_covered(quick_bonus):
+    async def go():
+        s = PictureSession()
+        s.runner_text = [LINES[0], *BANNER, *BELOW]
+        over(s)
+        d = make(s)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        taps = list(s.tap_points)
+        with pytest.raises(Refused) as e:
+            await d.run_tool("a", "tap", {"target": {"text": "Someone Private"}, "screenshot": False})
+        assert e.value.code == "not_actionable" and str(e.value).startswith("covered: a notification")
+        assert s.tap_points == taps
+        await finish(stop, task)
+    run(go)
+
+
+# ---- a fast app's cut-short look and wait_for: the picture fallback ----
+
+def test_a_cut_short_trees_picture_lines_leave_a_layer_out():
+    d = make(PictureSession())
+    over(d.session)
+
+    class View:
+        items: list = []
+        ocr: dict = {}
+        ocr_text: dict = {}
+    answer = d._ocr_lines(View(), {"text": "Screen 400x800 pt\nElements: none."}, "root", [LINES[0], *BANNER, *BELOW],
+                          "", 0)
+    assert "Someone" not in answer["text"] and "station" not in answer["text"]
+    assert daemon_module.VEIL_TOP in answer["text"] and '"Fruit"' in answer["text"]
+
+
+def test_wait_for_never_finds_a_text_only_a_layer_shows():
+    async def go():
+        s = PictureSession()
+        s.runner_text = [LINES[0], *BANNER, *BELOW]
+        d = make(s)
+        stop, task = await started(d)
+        target = ui.Target(text="Someone Private")
+        assert await d._presence([], target, "text", "Someone Private", True, 2.0) is True  # (no layer seen yet)
+        over(s)
+        assert await d._presence([], target, "text", "Someone Private", True, 2.0) is False
+        assert await d._presence([], ui.Target(text="Fruit"), "text", "Fruit", True, 2.0) is True
+        await finish(stop, task)
+    run(go)
+
+
+def test_back_by_picture_never_takes_a_layers_word_for_the_apps_back_button():
+    async def go():
+        s = PictureSession()
+        back = ocr.Seen("Back", (12.0, 62.0, 40.0, 20.0), 1.0)
+        s.runner_text = [LINES[0], back, *BELOW]
+        d = make(s)
+        stop, task = await started(d)
+        found, _, _ = await d._own_back_in_picture()
+        assert found is not None  # (no layer: the app's own back control)
+        over(s)
+        found, _, _ = await d._own_back_in_picture()
+        assert found is None
+        await finish(stop, task)
+    run(go)
