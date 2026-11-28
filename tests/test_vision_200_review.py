@@ -201,7 +201,7 @@ def test_a_text_gone_needs_a_picture_read_that_worked(no_pc_ocr):
             await d.run_tool("a", "wait_for", {"text": "For You", "gone": True, "timeout": 0.6})
         assert daemon_module.unread(e.value) and "picture's text wasn't read either" in str(e.value)
 
-        async def slow(level="accurate", implicit=False):
+        async def slow(level="accurate", implicit=False, **_kw):
             await asyncio.sleep(5)
             return [], ""
         d._screen_text = slow

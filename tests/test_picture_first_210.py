@@ -398,19 +398,46 @@ def test_no_short_read_during_a_run_or_while_a_settle_is_owed(quick_bonus):
 # ---- targets on a picture answer ----
 
 def test_an_id_on_a_picture_answer_of_an_app_proven_slow_is_not_found_with_words_for_o_refs(quick_bonus):
-    """(PF1b, H4 option 3) not_found from the picture only when the app's short reads are stopped (it is proven slow)."""
+    """(PF1b, H4 option 3; PF2b, review PF2 P1) not_found from the picture only when the app is proven slow: its last tree
+    read at the normal budget was cut. A cut 0.5 s short read proves nothing: one read is made, as in 2.0.4."""
     async def go():
         s = PictureSession()
         d = make(s)
         stop, task = await started(d)
         await d.run_tool("a", "look", {"screenshot": False})
         await idle(d, s, lambda: SHOP in d._bonus_off)  # (the fake's short read comes back cut: stopped)
+        assert not s.speed.proven_slow(SHOP)  # (a short read, cut: no proof)
         before = s.tree_reads()
         with pytest.raises(Refused) as e:
             await d.run_tool("a", "tap", {"target": {"id": "cart"}})
-        assert e.value.code == "not_found" and "o ref" in str(e.value) and s.tree_reads() == before
+        assert e.value.code == "not_found" and daemon_module.NOT_FOUND_PICTURE not in str(e.value)
+        assert s.tree_reads() > before  # (the tree was read for it, as in 2.0.4)
+        await d.run_tool("a", "look", {"screenshot": False})
+        s.speed.note(SHOP, False, 1000.0, normal=True)  # (a read at the normal budget, cut: proven slow)
+        assert s.speed.proven_slow(SHOP)
+        before = s.tree_reads()
+        with pytest.raises(Refused) as e:
+            await d.run_tool("a", "tap", {"target": {"id": "cart"}})
+        assert e.value.code == "not_found" and daemon_module.NOT_FOUND_PICTURE in str(e.value)
+        assert s.tree_reads() == before
+        s.speed.note(SHOP, True, 1500.0)  # (a whole read since, of any budget: the proof ends)
+        assert not s.speed.proven_slow(SHOP)
         await finish(stop, task)
     run(go)
+
+
+def test_proven_slow_lasts_a_while_then_one_id_is_read_again():
+    """(PF2b, review PF2 P1) the proof of a cut normal-budget read stands SLOW_PROVEN_FOR seconds."""
+    now = [100.0]
+    speed = AppSpeed(clock=lambda: now[0])
+    speed.note(SHOP, False, 900.0)  # (the probe's or a short read: not the normal budget)
+    assert not speed.proven_slow(SHOP)
+    speed.note(SHOP, False, 900.0, normal=True)
+    assert speed.proven_slow(SHOP)
+    now[0] += session_module.SLOW_PROVEN_FOR - 1
+    assert speed.proven_slow(SHOP)
+    now[0] += 2
+    assert not speed.proven_slow(SHOP)
 
 
 def test_an_id_on_a_picture_answer_of_an_app_not_proven_slow_reads_the_tree_once_as_before(quick_bonus):

@@ -87,7 +87,7 @@ def test_a_late_tree_is_checked_right_before_the_read_after_the_resolve_settle(q
         d = make(s)
         stop, task = await started(d)
         feeder = await with_late(d, s)
-        d._bonus_off[SHOP] = (10 ** 9, daemon_module.BONUS_OFF)  # (proven slow)
+        s.speed.note(SHOP, False, 1000.0, normal=True)  # (proven slow: a read at the normal budget was cut, PF2b)
         plain = d._settle
 
         async def settle(*a, **k):

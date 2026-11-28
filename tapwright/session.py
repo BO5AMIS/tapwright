@@ -637,9 +637,9 @@ class ReadBudget:
 
 
 # (2.1.0, picture first) per app, its last FAST_READS tree reads, each one fast (whole within FAST_READ_MS), slow (whole,
-# later) or cut. An app is "fast" while two of its last three reads were fast (one of one or two, while it has fewer),
-# and it turns slow only after a cut read or two slow ones in a row (PF1b, review PF1 H4: one read over 1 s, about one
-# in ten on a quick app, no longer puts it on picture answers). A look of a fast app reads the tree first, as before; a
+# later) or cut. An app is "fast" while two of its last three reads were fast (one of one or two, while it has fewer)
+# and its last read was not cut (PF1b, review PF1 H4: one read over 1 s, about one in ten on a quick app, no longer puts
+# it on picture answers; PF2b, review PF2 P2: that is the whole rule). A look of a fast app reads the tree first, as before; a
 # slow app is answered from the screen's picture first (the phone's Vision: about 0.3 s whatever the app does), with no
 # tree read in the call; an app with no record is read with the short PROBE budget first (the daemon's probe)
 FAST_READS = 3
@@ -647,6 +647,7 @@ FAST_READ_MS = 1000.0
 FAST, SLOW, CUT = "f", "s", "c"  # (one read's kind, as kept and saved)
 SPEED_FILE = "app-speed.json"  # (PF1b, H4 option 4) under the tool's home: bundle ids and read kinds, no screen content
 SPEED_SAVE_GAP = 5.0  # seconds: the record is written at most this often (and once more when the service stops)
+SLOW_PROVEN_FOR = 120.0  # (PF2b) seconds a cut normal-budget read proves an app slow (then one id is read again)
 
 
 class AppSpeed:
@@ -659,17 +660,23 @@ class AppSpeed:
         self.reads, self.within_ms = reads, within_ms
         self.path, self.clock = path, clock
         self._rows: dict[str, collections.deque[str]] = {}
+        self._cut_at: dict[str, float] = {}  # (PF2b) when a normal-budget read of the app was last cut
         self._saved_at = float("-inf")
         self._dirty = False
         if path is not None:
             self._load()
 
-    def note(self, bundle: str | None, whole: bool, took_ms: float | None) -> None:
-        """A tree read of `bundle` came back (`whole`: its tier was full) after `took_ms` (None: not timed: slow)."""
+    def note(self, bundle: str | None, whole: bool, took_ms: float | None, normal: bool = False) -> None:
+        """A tree read of `bundle` came back (`whole`: its tier was full) after `took_ms` (None: not timed: slow).
+        `normal` (PF2b): it had the normal budget (not the probe's, not the short read's)."""
         if not bundle:
             return
         row = self._rows.setdefault(bundle, collections.deque(maxlen=self.reads))
         row.append(CUT if not whole else FAST if took_ms is not None and took_ms <= self.within_ms else SLOW)
+        if not whole and normal:
+            self._cut_at[bundle] = self.clock()  # (PF2b, review PF2 P1: a read at the normal budget was cut)
+        elif whole:
+            self._cut_at.pop(bundle, None)  # (a whole read, of any budget: the app reads whole now)
         self._dirty = True
         if self.clock() - self._saved_at >= SPEED_SAVE_GAP:
             self.save()
@@ -679,12 +686,19 @@ class AppSpeed:
         return bool(bundle) and bool(self._rows.get(bundle))
 
     def fast(self, bundle: str | None) -> bool:
-        """Is `bundle` read whole and fast: its last read not cut, its last two not both slow, and two of its last
-        three fast (one, while fewer than three are kept)?"""
+        """Is `bundle` read whole and fast: its last read not cut, and two of its last three fast (one, while fewer than
+        three are kept)? (PF2b, review PF2 P2: one rule. "Two slow in a row" was a second clause that never decided
+        anything: two slow of the last three already leave one fast at most.)"""
         row = list(self._rows.get(bundle) or ()) if bundle else []
-        if not row or row[-1] == CUT or row[-2:] == [SLOW, SLOW]:
+        if not row or row[-1] == CUT:
             return False
         return row.count(FAST) >= (2 if len(row) >= self.reads else 1)
+
+    def proven_slow(self, bundle: str | None) -> bool:
+        """(PF2b, review PF2 P1) Was the app's last read at the normal budget cut, less than SLOW_PROVEN_FOR ago, with
+        no whole read since? (A cut 0.5 s short read or a probe proves nothing of it.)"""
+        at = self._cut_at.get(bundle) if bundle else None
+        return at is not None and self.clock() - at < SLOW_PROVEN_FOR
 
     def row(self, bundle: str | None) -> list[bool]:
         """The kept reads of `bundle`, oldest first, True for a fast one (for the trace and the tests)."""
@@ -696,7 +710,8 @@ class AppSpeed:
 
     def _load(self) -> None:
         try:
-            data = json.loads(open(self.path, encoding="utf-8").read())
+            with open(self.path, encoding="utf-8") as f:  # (PF2b, review PF2 P5)
+                data = json.loads(f.read())
         except (OSError, ValueError):
             return  # (none yet, or unreadable: every app starts unknown, as before)
         apps = data.get("apps") if isinstance(data, dict) else None
@@ -929,6 +944,7 @@ _PHONE_TIME = re.compile(r"no element answered at the point \(hit (\d+(?:\.\d+)?
 GATE_FRESH = 1.0
 WEB_CONTENT = "com.apple.WebKit."  # (the phone: a web page's content in the zone names WebKit's content process)
 HIT_BANNER_WAIT = 1.5  # seconds the gate waits for the hit test's answer before it can't say
+CLOCK_LAYER_WAIT = 0.5  # (PF2b) seconds a picture answer waits for the clock's word (SpringBoard's: tens of ms)
 BANNER_OVER, BANNER_CLEAR, BANNER_UNSURE, BANNER_UNASKED = "over", "clear", "unsure", "unasked"
 BANNER_SLOW = "slow"  # (round H) the app in front is slow to answer: what is at the top can't be told now
 FLICK_TOP = 10.0  # points from the top edge within which a flick up ends
@@ -1374,7 +1390,8 @@ class Session:
         self.items, self.offscreen, self.behind = [], [], []
         self.typed_into = None
         self.last_point = None
-        self.banner_said: "tuple[str, float] | None" = None  # (2.1.0 PF2) banner_at's latest verdict, when
+        self.over_frame: "list | None" = None  # (PF2b) the frame of the hit that said "over" last (portrait points)
+        self.banner_said: "tuple[str, float, list | None] | None" = None  # (2.1.0 PF2) banner_at's latest verdict, when
         self.last_compact = None
         self.last_source = None
 
@@ -1591,7 +1608,7 @@ class Session:
         # to compare with the one after a cut read (Daemon._still_across). Asked only when one could follow.
         # (round S, S-F1) a read for an action's own use right before its input: no long budget at all (NO_LONG)
         cap = READ_CAP.get()  # (PF1b: the probe of an app with no speed record)
-        long_here = not NO_LONG.get() and LONG_READS.get() and cap is None  # (2.1.0: not for a look's or an action's read)
+        long_here = not NO_LONG.get() and LONG_READS.get()  # (2.1.0: not for a look's or an action's read)
         slow = self.budgets.slow(bundle) and long_here
         bundle_long = self.budgets.long_on and timeout >= long_wait and long_here and (
             bundle is None or slow or self.budgets.long_try(bundle))
@@ -1953,7 +1970,9 @@ class Session:
                                                 budget_asked=budget_asked or budget_ms)
             busy = tier != "full" and BUSY_WHY in self.last_why
             if remember:
-                self._note_speed(_root_bundle(source) or budget_for, tier == "full", took_ms)
+                asked_ms = budget_asked or budget_ms
+                self._note_speed(_root_bundle(source) or budget_for, tier == "full", took_ms,
+                                 normal=asked_ms is None or asked_ms >= self.budgets.normal_ms)
                 if long and busy and TRACE:
                     getattr(self.device, "log", lambda *a: None)(
                         f"trace long read of {budget_for} cut while the app was busy (its application element "
@@ -1969,12 +1988,12 @@ class Session:
         self.last_compact = (token, source) if tier == "full" else None
         return source
 
-    def _note_speed(self, bundle: str | None, whole: bool, took_ms: float | None) -> None:
+    def _note_speed(self, bundle: str | None, whole: bool, took_ms: float | None, normal: bool = False) -> None:
         """(2.1.0) A budgeted read of `bundle` answered: AppSpeed learns from it (a session made without __init__ in a
-        test has none)."""
+        test has none). `normal` (PF2b): the read had the normal budget."""
         speed = getattr(self, "speed", None)
         if speed is not None:
-            speed.note(bundle, whole, took_ms)
+            speed.note(bundle, whole, took_ms, normal)
 
     async def bonus_tree(self, bundle: str, budget_ms: int, grace: float) -> BonusRead:
         """(2.1.0) One short tree read of `bundle` after a picture answer: `budget_ms` on the runner (the direct way, the
@@ -2445,13 +2464,51 @@ class Session:
 
     async def banner_at(self, at: tuple[float, float], app: str | None = None,
                         aimed: "tuple[float, float, float, float] | None" = None, hands: bool = False) -> str:
-        """_banner_at, and (2.1.0 round PF2) its verdict kept with the time it was said (banner_said): a picture answer
-        made in the next seconds cuts the top band's text while the latest verdict is "over" (Daemon._veil)."""
-        inner = getattr(self, "_banner_at", None)  # (a test double may borrow banner_at alone: Session's own then)
-        said = await (inner(at, app, aimed, hands) if inner is not None else Session._banner_at(self, at, app, aimed, hands))
+        """_banner_at, and (2.1.0 round PF2) its verdict kept with the time it was said and (PF2b, review PF2 finding 4)
+        the frame of the hit that said "over" (banner_said): a picture answer made in the next seconds cuts that frame's
+        region (else the top band) while the latest verdict is "over" (Daemon._veil)."""
+        self.over_frame = None
+        said = await self._banner_at(at, app, aimed, hands)
         if said in (BANNER_OVER, BANNER_CLEAR):
-            self.banner_said = (said, time.monotonic())
+            self.banner_said = (said, time.monotonic(), getattr(self, "over_frame", None) if said == BANNER_OVER else None)
         return said
+
+    async def clock_layer(self) -> "tuple[str, list | None] | None":
+        """(2.1.0 round PF2b, review PF2 findings 4 and 7) One question at the status bar's clock (HIT_WITNESS) inside a
+        picture answer's turn: SpringBoard answers there in tens of ms whatever the app does, and a layer that reaches
+        above the status bar covers it. (BANNER_OVER, the hit's frame): a timer's, a call's or an alarm's banner there, or
+        SpringBoard's whole screen (Notification Center, Control Center); (BANNER_OVER, None): the status bar being
+        redrawn (a layer coming or going); (BANNER_CLEAR, frame): SpringBoard's own status bar answers (nothing reaches
+        over it; an ordinary banner below it is not seen here). None: not asked or no word (the check off, an older
+        runner, landscape, the runner held, no answer). A banner's frame (not a whole screen's) is kept as banner_said,
+        as a gate's is."""
+        if HIT_CHECK == "0" or self.tw_version < 6 or self.turn != 0 or self._held():
+            return None
+        lock = getattr(self, "_hit_lock", None)
+        if lock is None:
+            lock = self._hit_lock = asyncio.Lock()
+        where = {"at": [round(HIT_WITNESS[0]), round(HIT_WITNESS[1])], "clock": True}
+        async with lock:
+            if self._held():
+                return None
+            kind, value, took = await self._hit_once(HIT_WITNESS, time.monotonic() + CLOCK_LAYER_WAIT, where,
+                                                     wait=CLOCK_LAYER_WAIT)
+        if kind == "nothing":
+            if slow_nothing(value if isinstance(value, float) else None, took):
+                return None  # (the runner waits on the app: no word)
+            return BANNER_OVER, None
+        if kind != "answer":
+            return None
+        said, frame = self._witness_of(value, where)
+        if said == BANNER_OVER:
+            pw, ph = min(self.screen), max(self.screen)
+            whole = bool(frame) and frame[0] <= 1 and frame[1] <= 1 and frame[2] >= pw - 1 and frame[3] >= ph - 1
+            if not whole:
+                self.banner_said = (BANNER_OVER, time.monotonic(), frame)
+            return BANNER_OVER, frame
+        if said == "holds":
+            return BANNER_CLEAR, frame
+        return None
 
     async def _banner_at(self, at: tuple[float, float], app: str | None = None,
                          aimed: "tuple[float, float, float, float] | None" = None, hands: bool = False) -> str:
@@ -2680,6 +2737,7 @@ class Session:
         noted = {**where, "frame": frame, "b": hit.bundle, "witness": True}
         if hit.bundle == IN_CALL:
             trace.note("banner_hit", noted)
+            self.over_frame = frame
             return BANNER_OVER, frame
         if hit.bundle != SPRINGBOARD or hit.type == "Icon":
             return None, None
@@ -2687,6 +2745,7 @@ class Session:
         pw, ph = min(self.screen), max(self.screen)
         if (x <= 1 and y <= 1 and w >= pw - 1 and h >= ph - 1) or y + h > HIT_BANNER_BELOW:
             trace.note("banner_hit", noted)
+            self.over_frame = frame
             return BANNER_OVER, frame
         return "holds", frame
 
@@ -2892,6 +2951,7 @@ class Session:
             # (review RH H1): there anything of another process inside the app's element is on top of it
             return BANNER_CLEAR
         where = {"at": [round(at[0]), round(at[1])], "frame": [round(v) for v in hit.rect], "b": hit.bundle}
+        self.over_frame = None if turned else where["frame"]  # (PF2b: kept with an "over" verdict; landscape: not portrait)
         if hit.bundle == SPRINGBOARD:
             whole = x <= 1 and y <= 1 and w >= pw - 1 and h >= ph - 1
             if whole and app is not None:

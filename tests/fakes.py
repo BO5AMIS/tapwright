@@ -12,6 +12,10 @@ from tapwright.device import ConnectionLost, DeviceError, NotSetUp
 from tapwright.session import BANNER_ZONE, FrontUnchecked, Snapshot
 
 
+_NO_PICTURE = object()  # (FakeSession.runner_picture: a runner that sends no picture with its text)
+NO_PICTURE = _NO_PICTURE
+
+
 def image_bytes(size, color, fmt="PNG") -> bytes:
     """A solid picture, for the stream frame or `/screenshot` of a test."""
     buf = io.BytesIO()
@@ -381,6 +385,15 @@ class FakeSession:
         self.runner_text = None
         self.show_typed = False  # (2.0.4) type_text adds the typed text to what the runner's OCR reads
         self.text_levels: list = []  # the level of each runner OCR read
+        # (2.1.0 PF2b) the picture the OCR read sends with its text (None: a white screen; _NO_PICTURE: the runner can't),
+        # the clock's word in a picture turn, the hit test at a point
+        self.runner_picture = None
+        self.picture_widths: list = []
+        self.clock_said = None
+        self.clock_asks = 0
+        self.banner_answer = "unasked"
+        self.banner_asks: list = []
+        self.banner_said = None
 
     def reads_text(self) -> bool:
         return self.runner_text is not None
@@ -391,6 +404,43 @@ class FakeSession:
         if isinstance(self.runner_text, Exception):
             raise self.runner_text
         return list(self.runner_text or [])
+
+    async def read_text_and_picture(self, level="accurate", width=None):
+        """(route version 11) read_text and the picture it was read from (2.1.0 PF2b: a system layer is judged on it):
+        `runner_picture` (a PIL image of the screen, any size; None: a plain white screen), as a JPEG `width` wide."""
+        seen = await self.read_text(level)
+        self.picture_widths.append(width)
+        if self.runner_picture is _NO_PICTURE:
+            raise DeviceError("this runner can't send the OCR read's picture (route version 11)")
+        img = self.runner_picture
+        if img is None:
+            w, h = (int(v) for v in getattr(self, "screen", (400, 800)))
+            img = Image.new("L", (w, h), 255)
+        if width:
+            img = img.resize((int(width), max(1, int(img.height * int(width) / img.width))))
+        out = io.BytesIO()
+        img.convert("RGB").save(out, "JPEG", quality=90)
+        return seen, out.getvalue()
+
+    async def clock_layer(self):
+        """(2.1.0 PF2b) The hit test's word at the status bar's clock: `clock_said` ((verdict, frame) or None)."""
+        self.clock_asks += 1
+        said = self.clock_said
+        if isinstance(said, tuple) and said[0] == "over" and said[1] is not None:
+            x, y, w, h = said[1]
+            pw, ph = min(self.screen), max(self.screen)
+            if not (x <= 1 and y <= 1 and w >= pw - 1 and h >= ph - 1):
+                self.banner_said = ("over", time.monotonic(), said[1])
+        return said
+
+    async def banner_at(self, at, app=None, aimed=None, hands=False):
+        """(2.1.0 PF2b) The hit test at a point (Session.banner_at): `banner_answer`, kept as banner_said as the real
+        one keeps it."""
+        self.banner_asks.append((at, app))
+        said = self.banner_answer
+        if said in ("over", "clear"):
+            self.banner_said = (said, time.monotonic(), None)
+        return said
 
     async def read_center(self, timeout=10.0):
         self._record("read_center")

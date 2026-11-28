@@ -637,8 +637,10 @@ def test_a_whole_look_or_a_stream_frame_keeps_the_picture_and_the_text_apart(mon
         stop, task = await started(d)
         feeder = FrameFeeder(d.hub).start(then=_jpeg())
         await asyncio.sleep(0.05)
-        await d.run_tool("a", "look", {})  # the stream's fresh frame is the picture: only the text is asked
-        assert s.pictures == [] and "read_text" in s.calls
+        await d.run_tool("a", "look", {})  # the stream's fresh frame is the picture sent
+        # (2.1.0 round PF2b, review PF2 finding 1) the text comes with the capture it was read from, in the same one
+        # request, at one pixel per point: a notification is judged on it. No other picture is asked
+        assert s.pictures == [("ocr+image", 400)]  # (its text with it: no read_text of its own)
         await feeder.stop()
         await finish(stop, task)
     run(go)

@@ -1,50 +1,74 @@
-"""(2.1.0 round PF2) A system layer over the app in the screen's picture: a notification banner, a timer's or a call's
-banner, Notification Center, Control Center or the lock screen's style of overlay. Their text is another app's (a
+"""(2.1.0 rounds PF2, PF2b) A system layer over the app in the screen's picture: a notification banner, a timer's or a
+call's banner, Notification Center, Control Center or the lock screen's style of overlay. Their text is another app's (a
 message's sender and preview) and never reaches an answer: lines inside a detected layer are cut before they become o
-refs, change lines, {text} targets or anything an answer keeps (the guide's rule: no private content of other apps; and
-no words of another app's in the agent's context to follow).
+refs, change lines, {text} targets or anything an answer keeps, and (PF2b) the picture an answer sends has the layer's
+region blacked out (the guide's rule: no private content of other apps; and no words of another app's in the agent's
+context to follow).
 
-Several cheap signals, each enough on its own (the caller combines them, Daemon._veil):
+The signals (the caller combines them, Daemon._veil), each judged on the very capture the text was read from:
 
-- the hit test's witness: the session's latest banner verdict was "over" a moment ago (Session.banner_said; asked by a
-  touch's gate, never asked here: a question to a slow app holds the runner);
-- a plate in the picture: a panel in the top band whose two sides sit at the banner's margins (plate());
-- a full overlay: the lock screen's large clock in the top of the picture (overlay());
-- lines that appeared in the top band that nothing the agent did explains (appeared()): fail closed.
+- the hit test at the status bar's clock, asked in the same turn as the text (Session.clock_layer): SpringBoard's whole
+  screen there is Notification Center or Control Center; a banner's or a call's frame there is the layer's box;
+- the hit test's witness: a touch's gate said "over" a moment ago (Session.banner_said, with the hit's frame);
+- a plate in the picture: a panel in the top band whose two sides sit at a banner's margins (plate()); one that starts
+  where a banner starts, with clear contrast, counts alone; any other needs a second signal (new text inside it);
+- the lock screen's large clock (clock()) with a second signal: the date line beside it (date_near()) or the hit test;
+- lines that appeared in the top band that nothing the agent did explains (appeared()): their box is cut (fail closed).
 
-A layer with a box cuts the lines inside it; one with none cuts every line of the top band (status bar to TOP_BAND);
-a whole one cuts every line. Nothing here keeps a line's text: what is remembered between answers is a keyed digest of
-it and its place (Mark), so a banner's words never sit in a view either."""
+No capture of the text's own moment at all: the top band is cut (the caller's "unjudged" layer). Nothing here keeps a
+line's text: what is remembered between answers is a keyed digest of it and its place (Mark)."""
 from __future__ import annotations
 
 import dataclasses
 import hashlib
+import io
 import os
 import re
 from typing import Callable, Iterable
 
-from PIL import Image, ImageStat
+from PIL import Image, ImageDraw
 
 from . import ocr, ui
 
-# points from the top: where a banner, a timer's or a call's banner, or a pulled-down panel's top shows over an app.
-# A layer that can't be bounded cuts every line above it
+# points from the top: where a banner, a timer's or a call's banner, or a pulled-down panel's top shows over an app in
+# portrait. A layer that can't be bounded cuts every line whose centre lies above it
 TOP_BAND = 220.0
-# (round G, phone 2026-11-27, iOS 26.5) an ordinary banner's plate: [8, 56, 414, 73] on a 430 pt wide screen, so 8 pt in
-# from each side. The sides are looked for there: OUTER is the screen's edge strip beside the plate, INNER a strip just
-# inside it (an app's inset card sits 16 pt or more in: its edge falls between the two, so it shows no side here)
-PLATE_OUTER, PLATE_INNER = (1.0, 5.0), (10.0, 14.0)
+# (PF2b, review PF2 finding 6) in landscape a banner is a narrow plate from the screen's top edge: the band is a fixed
+# height in points there too, not a share of the screen (220 pt was more than half of a landscape screen)
+TOP_BAND_LANDSCAPE = 120.0
+# (round G, phone 2026-11-27, iOS 26.5) an ordinary banner's plate: [8, 56, 414, 73] on a 430 pt wide screen, 8 pt in from
+# each side; a timer's [11, 11, 408, 490], 11 pt in. Looked for at one scale (one pixel per point, PF2b): OUTER is the
+# screen's edge strip beside the plate, INNER a strip just inside both margins, read as two halves that must be alike (an
+# app's card 16 pt in has its edge inside the strip: the halves differ, no side shows)
+PLATE_OUTER, PLATE_INNER = (1.0, 5.0), (12.0, 16.0)
 PLATE_MIN_H, PLATE_MAX_H = 40.0, 180.0  # a plate's height in points (one to three lines of text, a timer's controls)
 PLATE_STEP = 2.0  # points between the rows looked at
-PLATE_GAP = 2  # rows in a run that may show no side (a row of text touching the edge strip)
-PLATE_CONTRAST = 10  # grey levels between the strip beside a plate and the strip inside it
+PLATE_GAP = 2  # rows in a run that show neither a side nor the plate's own grey (a row of text touching the strip)
+PLATE_CONTRAST = 5  # grey levels between the strip beside a plate and the strip inside it (a light banner on white: 6-27)
+PLATE_STRONG = 12  # a plate this far from what is beside it, starting where a banner starts, counts on its own
+PLATE_TOP_MAX = 72.0  # points: where a banner's plate starts at the latest (an ordinary one at 56, a timer's at 11)
+PLATE_HALVES = 4  # grey levels the two halves of one inner strip may differ by (the plate is one material across it)
 PLATE_SAME_SIDES = 14  # grey levels the two inner strips may differ by (one plate, one material)
+PLATE_HOLD = 4  # a row with no contrast (the app's top crossing the plate's grey) continues a plate this near its grey
+PLATE_MIN_SIDES = 6  # rows that show both sides at least (12 pt)
 PLATE_PAD = 12.0  # points added above and below a plate found: its rounded corners (no side shows there), a line on its edge
+# lines that appeared: the box cut around them (points above and below; it spans the screen's width, as a banner does)
+APPEARED_PAD = 14.0
+# a line now at the place of a line of the app's before, as a changed count or a rotating promo is: the same row (its
+# centre within SAME_ROW, its height within SAME_HEIGHT) and one edge or the centre within SAME_EDGE (PF2b, finding 6)
+SAME_ROW, SAME_HEIGHT, SAME_EDGE = 4.0, 6.0, 8.0
+SAME_WIDTH = 0.35  # (and its width within this share of the wider one, or 2 * SAME_EDGE)
+APPEARED_NEAR = 40.0  # points: a line in place is new after all when another new line sits this near it (a banner's)
 # the lock screen's clock, also shown at the top of Notification Center: a time in the top 45 % of the screen, drawn at
-# least this tall (an app's own times are far smaller)
+# least this tall. (PF2b, finding 7) iOS 26's glass clock is read without its colon now and then ("941")
 CLOCK_MIN_H = 48.0
 CLOCK_TOP_SHARE = 0.45
-_CLOCK = re.compile(r"^\s*\d{1,2}\s*[:.٫]\s*\d{2}\s*$")
+_CLOCK = re.compile(r"^\s*\d{1,2}\s*[:.٫]?\s*\d{2}\s*$")
+DATE_NEAR = 90.0  # points between the clock and the date line above or below it
+_DATE = re.compile(r"\b(mon|tue|wed|thu|fri|sat|sun)[a-z]*\b|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\b",
+                   re.IGNORECASE)
+# a hit frame this much of the screen (both ways) is a layer over the whole app (Notification Center, Control Center)
+WHOLE_SHARE = 0.9
 # how near (points, both axes) a line now must be to one before to be the same line (as daemon.PICTURE_SAME)
 SAME_PLACE = 12.0
 # the hit test's "over" stands this long for a picture answer (a banner shows about five seconds; BANNER_WAIT is 8)
@@ -53,28 +77,44 @@ WITNESS_FOR = 8.0
 # a key for this process only: a Mark's digest can't be looked up against a list of likely words elsewhere
 _KEY = os.urandom(16)
 
+Rect = "tuple[float, float, float, float]"
+
+
+def band(screen: "tuple[float, float] | None") -> float:
+    """The top band's height in points: TOP_BAND upright, TOP_BAND_LANDSCAPE in landscape."""
+    return TOP_BAND_LANDSCAPE if screen and screen[0] > screen[1] else TOP_BAND
+
 
 @dataclasses.dataclass(frozen=True)
 class Veil:
     """A system layer over the app. `box` (x, y, w, h in points) is the layer's region; None: it can't be bounded, every
-    line of the top band is cut. `whole`: it covers the app (Notification Center, Control Center, the lock screen):
-    every line is cut. `why` names the signal (traces and tests; never any text). `by`: the marks of the lines it was
-    found by, when it was found by their appearing (it stays found while one of them is still there)."""
+    line of the top band (`reach` points) is cut. `whole`: it covers the app (Notification Center, Control Center, the
+    lock screen): every line is cut. `why` names the signal (traces and tests; never any text). `by`: the marks of the
+    lines it was found by, when it was found by their appearing."""
     box: "tuple[float, float, float, float] | None"
     why: str
     whole: bool = False
     by: "tuple[Mark, ...]" = ()
+    reach: float = TOP_BAND
+
+    def region(self, screen: "tuple[float, float]") -> "tuple[float, float, float, float]":
+        """The region the layer covers, in points: its box, the band, or the whole screen."""
+        if self.whole:
+            return 0.0, 0.0, float(screen[0]), float(screen[1])
+        if self.box is not None:
+            return self.box
+        return 0.0, 0.0, float(screen[0]), self.reach
 
     def covers(self, rect: "tuple[float, float, float, float]") -> bool:
-        """Is a line with this rect (x, y, w, h) inside the layer: its centre in the box, or (no box) its top above
-        TOP_BAND?"""
+        """Is a line with this rect (x, y, w, h) inside the layer? One rule for lines and points (PF2b, review PF2 L12):
+        its centre in the box, or (no box) above the band's reach."""
         if self.whole:
             return True
         x, y, w, h = rect
-        if self.box is None:
-            return y < TOP_BAND
-        bx, by, bw, bh = self.box
         cx, cy = x + w / 2, y + h / 2
+        if self.box is None:
+            return cy < self.reach
+        bx, by, bw, bh = self.box
         return bx <= cx <= bx + bw and by <= cy <= by + bh
 
     def covers_point(self, at: "tuple[float, float]") -> bool:
@@ -101,6 +141,14 @@ def marks(lines: "Iterable[ocr.Seen]") -> "tuple[Mark, ...]":
     return tuple(mark(line) for line in lines)
 
 
+def joined(*groups: "Iterable[Mark]") -> "tuple[Mark, ...]":
+    """The marks of every group once each, in order."""
+    out: list[Mark] = []
+    for group in groups:
+        out.extend(m for m in group if m not in out)
+    return tuple(out)
+
+
 def _near(a: "tuple[float, float]", b: "tuple[float, float]") -> bool:
     return abs(a[0] - b[0]) < SAME_PLACE and abs(a[1] - b[1]) < SAME_PLACE
 
@@ -112,98 +160,211 @@ def matches(line: "ocr.Seen", known: "Iterable[Mark]") -> bool:
     return any(k.digest == m.digest and _near(k.center(), line.center) for k in known)
 
 
-def in_band(line: "ocr.Seen") -> bool:
-    return line.rect[1] < TOP_BAND
+def matches_in(line: "ocr.Seen", known: "Iterable[Mark]", layer: Veil) -> bool:
+    """(PF2b, review PF2 finding 2) Is this line one of `known` by its words, anywhere inside the layer's region? A
+    banner read while it slid in sits lower on the next answer: the same words in the same layer are the same line."""
+    m = mark(line)
+    return layer.covers(line.rect) and any(k.digest == m.digest for k in known)
 
 
-def overlay(lines: "Iterable[ocr.Seen]", screen: "tuple[float, float]") -> bool:
-    """Does the picture show the lock screen's large clock near its top (the lock screen, Notification Center pulled
-    over the app)? A time like 9:41, drawn at least CLOCK_MIN_H tall, its centre in the top CLOCK_TOP_SHARE."""
-    height = max(screen) if screen else 0.0
-    for line in lines:
-        _, y, _, h = line.rect
-        if h >= CLOCK_MIN_H and height and y + h / 2 <= height * CLOCK_TOP_SHARE and _CLOCK.match(line.text):
+def in_band(line: "ocr.Seen", screen: "tuple[float, float] | None" = None) -> bool:
+    return line.rect[1] < band(screen)
+
+
+def in_place(line: "ocr.Seen", known: "Iterable[Mark]") -> bool:
+    """(PF2b, finding 6) Does this line sit where a line of `known` sat (the same row, one edge or the centre at the same
+    place): a count that changed, a promo that turned? New words in a box that was there before are no layer's."""
+    x, y, w, h = line.rect
+    for k in known:
+        kx, ky, kw, kh = k.rect
+        if abs((y + h / 2) - (ky + kh / 2)) > SAME_ROW or abs(h - kh) > SAME_HEIGHT:
+            continue
+        if abs(w - kw) > max(2 * SAME_EDGE, SAME_WIDTH * max(w, kw)):
+            continue  # (a much wider or narrower line: another thing there, a banner's line over the title)
+        if (abs(x - kx) <= SAME_EDGE or abs((x + w) - (kx + kw)) <= SAME_EDGE
+                or abs((x + w / 2) - (kx + kw / 2)) <= SAME_EDGE):
             return True
     return False
 
 
-def _column(img: Image.Image, x0: float, x1: float, y0: float, y1: float, sx: float, sy: float) -> float | None:
-    """The mean grey of the image over a strip given in points (at least one pixel each way)."""
-    left, right = int(x0 * sx), max(int(x0 * sx) + 1, int(round(x1 * sx)))
-    top, bottom = int(y0 * sy), max(int(y0 * sy) + 1, int(round(y1 * sy)))
-    right, bottom = min(right, img.width), min(bottom, img.height)
-    if right <= left or bottom <= top:
+def clock(lines: "Iterable[ocr.Seen]", screen: "tuple[float, float]") -> "ocr.Seen | None":
+    """The lock screen's large clock near the picture's top (the lock screen, Notification Center pulled over the app):
+    a time like 9:41 (or 941, its colon not read), drawn at least CLOCK_MIN_H tall, its centre in the top
+    CLOCK_TOP_SHARE. An app's own large time looks the same: alone it never decides (PF2b, finding 7)."""
+    height = max(screen) if screen else 0.0
+    for line in lines:
+        _, y, _, h = line.rect
+        if h >= CLOCK_MIN_H and height and y + h / 2 <= height * CLOCK_TOP_SHARE and _CLOCK.match(line.text):
+            return line
+    return None
+
+
+def date_near(lines: "Iterable[ocr.Seen]", time_line: "ocr.Seen") -> bool:
+    """Is there a date line (a weekday's or a month's name) just above or below the clock, as on the lock screen and
+    Notification Center?"""
+    _, y, _, h = time_line.rect
+    for line in lines:
+        if line is time_line:
+            continue
+        ly, lh = line.rect[1], line.rect[3]
+        if (y - DATE_NEAR <= ly + lh <= y + 4 or y + h - 4 <= ly <= y + h + DATE_NEAR) and _DATE.search(line.text):
+            return True
+    return False
+
+
+def overlay(lines: "Iterable[ocr.Seen]", screen: "tuple[float, float]") -> bool:
+    """The lock screen's clock with its date line: a whole overlay by the picture alone."""
+    lines = list(lines)
+    found = clock(lines, screen)
+    return found is not None and date_near(lines, found)
+
+
+def whole_frame(frame: "Iterable[float] | None", screen: "tuple[float, float]") -> bool:
+    """Does a hit's frame (x, y, w, h in portrait points) cover the whole screen (Notification Center, Control Center)?"""
+    if frame is None or not screen:
+        return False
+    try:
+        x, y, w, h = (float(v) for v in frame)
+    except (TypeError, ValueError):
+        return False
+    pw, ph = min(screen), max(screen)
+    return x <= 1 and y <= 1 and w >= pw * WHOLE_SHARE and h >= ph * WHOLE_SHARE
+
+
+def padded(frame: "Iterable[float]", screen: "tuple[float, float]") -> "tuple[float, float, float, float] | None":
+    """A hit's frame as a layer's box: the screen's width, PLATE_PAD above and below. None for a frame that can't be read."""
+    try:
+        _, y, _, h = (float(v) for v in frame)
+    except (TypeError, ValueError):
         return None
-    return float(ImageStat.Stat(img.crop((left, top, right, bottom))).mean[0])
+    top = max(0.0, y - PLATE_PAD)
+    return 0.0, top, float(screen[0]), y + h + PLATE_PAD - top
 
 
-def plate(picture: "Image.Image | None", screen: "tuple[float, float]") -> "tuple[float, float, float, float] | None":
+@dataclasses.dataclass(frozen=True)
+class Plate:
+    """A banner's plate found in a picture: its box (padded), the median contrast of its sides, where it starts."""
+    box: "tuple[float, float, float, float]"
+    contrast: float
+    top: float
+
+    @property
+    def strong(self) -> bool:
+        """Does it count on its own: clear contrast, starting where a banner starts? (PF2b, finding 5: an app's own card
+        8 pt in, lower down, needs a second signal.)"""
+        return self.contrast >= PLATE_STRONG and self.top <= PLATE_TOP_MAX
+
+
+def _profile(img: Image.Image, x0: float, x1: float, rows: int) -> "list[float]":
+    """The mean grey of a strip (points, at one pixel per point) for each of `rows` rows: one crop and one resize."""
+    left, right = int(x0), max(int(x0) + 1, int(round(x1)))
+    strip = img.crop((left, 0, min(right, img.width), img.height)).resize((1, rows), Image.BOX)
+    return [float(strip.getpixel((0, i))) for i in range(rows)]  # type: ignore[arg-type]
+
+
+def plate(picture: "Image.Image | None", screen: "tuple[float, float]") -> "Plate | None":
     """A banner's plate in the top band of an upright picture: a run of rows PLATE_MIN_H to PLATE_MAX_H tall where both
-    sides show an edge at the banner's margin (the strip beside it unlike the strip inside it, the two inner strips
-    alike), ending inside the band. Its box in points, padded (PLATE_PAD), or None. Any picture size: it is scaled to
-    the screen's points. Landscape, or no picture: None (the other signals stand)."""
+    sides show an edge at a banner's margin (the strip beside it unlike the strip inside it, the inner strips alike and
+    each one material), ending inside the band; rows where the app's top crosses the plate's grey continue it. Judged at
+    one scale (the picture is made one pixel per point first). Landscape, or no picture: None (the other signals stand)."""
     if picture is None or not screen or not screen[0] or not screen[1] or screen[0] > screen[1]:
         return None
     try:
         img = picture if picture.mode == "L" else picture.convert("L")
+        width, height = screen
+        reach = TOP_BAND + PLATE_STEP * 4
+        if img.width < 20 or img.height < 40:
+            return None
+        img = img.crop((0, 0, img.width, min(img.height, int(round(reach * img.height / height))))).resize(
+            (max(20, int(round(width))), max(1, int(round(reach)))), Image.BOX)
     except Exception:  # noqa: BLE001 - a picture that can't be read shows no plate
         return None
-    width, height = screen
-    sx, sy = img.width / width, img.height / height
-    if img.width < 20 or img.height < 40:
-        return None
-    rows: list[tuple[float, bool]] = []
-    y = 0.0
-    while y < TOP_BAND + PLATE_STEP * 3:
-        y1 = y + PLATE_STEP
-        lo, li = _column(img, *PLATE_OUTER, y, y1, sx, sy), _column(img, *PLATE_INNER, y, y1, sx, sy)
-        ro = _column(img, width - PLATE_OUTER[1], width - PLATE_OUTER[0], y, y1, sx, sy)
-        ri = _column(img, width - PLATE_INNER[1], width - PLATE_INNER[0], y, y1, sx, sy)
-        side = (None not in (lo, li, ro, ri)
-                and abs(lo - li) >= PLATE_CONTRAST and abs(ro - ri) >= PLATE_CONTRAST  # type: ignore[operator]
-                and abs(li - ri) <= PLATE_SAME_SIDES)  # type: ignore[operator]
-        rows.append((y, side))
-        y = y1
-    run_start: float | None = None
-    gap = 0
-    last = 0.0
-    for y, side in [*rows, (rows[-1][0] + PLATE_STEP, False)] if rows else []:
+    rows = max(1, int(reach / PLATE_STEP))
+    lo = _profile(img, *PLATE_OUTER, rows)
+    mid = (PLATE_INNER[0] + PLATE_INNER[1]) / 2
+    l1, l2 = _profile(img, PLATE_INNER[0], mid, rows), _profile(img, mid, PLATE_INNER[1], rows)
+    ro = _profile(img, width - PLATE_OUTER[1], width - PLATE_OUTER[0], rows)
+    r1, r2 = _profile(img, width - PLATE_INNER[1], width - mid, rows), _profile(img, width - mid, width - PLATE_INNER[0], rows)
+
+    start: float | None = None
+    last, gap, sides, grey = 0.0, 0, 0, 0.0
+    contrasts: list[float] = []
+
+    def found() -> "Plate | None":
+        tall = last - (start or 0.0)
+        if start is None or sides < PLATE_MIN_SIDES or not PLATE_MIN_H <= tall <= PLATE_MAX_H or last > TOP_BAND + 2 * PLATE_STEP:
+            return None
+        top = max(0.0, start - PLATE_PAD)
+        ordered = sorted(contrasts)
+        # (its box is not cut at the band: a fifth line of a banner reaching below it is the banner's too)
+        return Plate((0.0, top, float(width), last + PLATE_PAD - top), ordered[len(ordered) // 2], start)
+
+    for i in range(rows + 1):
+        y = i * PLATE_STEP
+        if i < rows:
+            li, ri = (l1[i] + l2[i]) / 2, (r1[i] + r2[i]) / 2
+            one = abs(l1[i] - l2[i]) <= PLATE_HALVES and abs(r1[i] - r2[i]) <= PLATE_HALVES and \
+                abs(li - ri) <= PLATE_SAME_SIDES
+            contrast = min(abs(lo[i] - li), abs(ro[i] - ri))
+            side = one and contrast >= PLATE_CONTRAST
+            holds = one and start is not None and abs((li + ri) / 2 - grey) <= PLATE_HOLD
+        else:
+            side = holds = False
         if side:
-            if run_start is None:
-                run_start = y
+            if start is None:
+                start, sides, contrasts, grey = y, 0, [], (li + ri) / 2
+            grey = (grey * sides + (li + ri) / 2) / (sides + 1)
+            sides += 1
+            contrasts.append(contrast)
             last, gap = y + PLATE_STEP, 0
             continue
-        if run_start is None:
+        if start is None:
+            continue
+        if holds:
             continue
         gap += 1
-        if gap <= PLATE_GAP and y < TOP_BAND + PLATE_STEP * 2:
+        if gap <= PLATE_GAP and i < rows:
             continue
-        tall = last - run_start
-        if PLATE_MIN_H <= tall <= PLATE_MAX_H and last <= TOP_BAND:
-            top = max(0.0, run_start - PLATE_PAD)
-            return (0.0, top, width, min(TOP_BAND, last + PLATE_PAD) - top)
-        run_start, gap = None, 0
+        got = found()
+        if got is not None:
+            return got
+        start, gap = None, 0
     return None
 
 
 def appeared(before: "Iterable[Mark]", before_below: "list[ocr.Seen]", now: "list[ocr.Seen]",
-             same: "Callable[[ocr.Seen, ocr.Seen], bool]", before_shown: "Iterable[ocr.Seen]" = ()) -> "list[ocr.Seen]":
+             same: "Callable[[ocr.Seen, ocr.Seen], bool]", before_shown: "Iterable[ocr.Seen]" = (),
+             screen: "tuple[float, float] | None" = None) -> "list[ocr.Seen]":
     """The lines of the top band now that weren't there before (`before`: the band's marks of the last answer, or
     `before_shown`: the lines it listed, matched by `same`, so a letter read otherwise is the same line), when the rest
     of the screen stayed (most of the lines below the band before, `before_below`, are still there: `same` says whether
     two lines are one). A new screen explains a new top; so does a screen that had no lines below the band and has
-    some now. Empty: nothing unexplained."""
+    some now. (PF2b) A line at the place of one before (a changed count, a turned promo) is no new line. Empty:
+    nothing unexplained."""
     known = tuple(before)
-    shown = [line for line in before_shown if in_band(line)]
-    below_now = [line for line in now if not in_band(line)]
+    shown = [line for line in before_shown if in_band(line, screen)]
+    below_now = [line for line in now if not in_band(line, screen)]
     if before_below:
         kept = sum(1 for old in before_below if any(same(old, line) for line in below_now))
         if kept * 2 < len(before_below):
             return []  # (another screen, or most of it moved: the agent's move explains its top)
     elif below_now:
         return []
-    return [line for line in now if in_band(line) and not matches(line, known)
-            and not any(same(old, line) for old in shown)]
+    new = [line for line in now if in_band(line, screen) and not matches(line, known)
+           and not any(same(old, line) for old in shown)]
+    # (a line in the place of one before is excused only when no other new line sits beside it: a banner brings two
+    # lines or more, its sender's line may fall where the app's title was; a count or a promo changes alone)
+    plain = [line for line in new if not in_place(line, known)]
+    return [line for line in new if line in plain
+            or any(abs(other.center[1] - line.center[1]) <= APPEARED_NEAR for other in plain)]
+
+
+def box_of(lines: "list[ocr.Seen]", screen: "tuple[float, float]") -> "tuple[float, float, float, float]":
+    """(PF2b, finding 6) The box a layer found by its lines covers: the screen's width, from APPEARED_PAD above the
+    highest to APPEARED_PAD below the lowest."""
+    top = max(0.0, min(line.rect[1] for line in lines) - APPEARED_PAD)
+    bottom = max(line.rect[1] + line.rect[3] for line in lines) + APPEARED_PAD
+    return 0.0, top, float(screen[0]), bottom - top
 
 
 def cut(lines: "list[ocr.Seen]", veil: "Veil | None") -> "tuple[list[ocr.Seen], list[ocr.Seen]]":
@@ -212,3 +373,17 @@ def cut(lines: "list[ocr.Seen]", veil: "Veil | None") -> "tuple[list[ocr.Seen], 
         return list(lines), []
     kept = [line for line in lines if not veil.covers(line.rect)]
     return kept, [line for line in lines if veil.covers(line.rect)]
+
+
+def mask(picture: bytes, screen: "tuple[float, float]", veil: Veil) -> bytes:
+    """(PF2b, review PF2 finding 3) The picture with the layer's region painted black, nothing of it left readable: a
+    JPEG of the same size. (Upright pictures in the screen's points, as an answer's are.)"""
+    img = Image.open(io.BytesIO(picture))
+    img = img.convert("RGB")
+    sx, sy = img.width / screen[0], img.height / screen[1]
+    x, y, w, h = veil.region(screen)
+    ImageDraw.Draw(img).rectangle([int(x * sx) - 1, int(y * sy) - 1, int((x + w) * sx) + 1, int((y + h) * sy) + 1],
+                                  fill=(0, 0, 0))
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=90)
+    return out.getvalue()

@@ -109,6 +109,12 @@ class ClientView:
     # (2.1.0, picture first) the agent's newest answer was made from the screen's picture, not its elements: the app's
     # bundle id and the text lines it listed as o refs (daemon.PictureSeen); None after an answer that listed elements
     picture: object | None = None
+    # (2.1.0 round PF2b, review PF2 finding 1) the last picture answer kept across an action that made none (`look:
+    # false`, a run's steps): only what the next answer compares its top band with is used of it (its band's marks, its
+    # lines, a system layer); and the points this agent's own actions touched since its last picture answer (what may
+    # explain new text at the top: per agent, never another's touch, review PF2 L9)
+    picture_before: object | None = None
+    acted: list = field(default_factory=list)
     # (2.1.0 round PF3) typing aimed by a slow app's picture, until its answer reads the picture (daemon.PictureTyped)
     typed_check: object | None = None
 

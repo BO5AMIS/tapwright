@@ -78,10 +78,11 @@ def texts(d) -> str:
 # ---- the detector ----
 
 @pytest.mark.parametrize("dark", [False, True])
-@pytest.mark.parametrize("scale", [3.0, 3.0 / 8])  # the answer's own picture, and the stream's thumb
+@pytest.mark.parametrize("scale", [3.0, 1.0])  # (PF2b: judged at one pixel per point, whatever the capture's size)
 def test_a_banners_plate_is_found_in_the_top_band(dark, scale):
-    box = veil.plate(picture(plate=True, dark=dark, scale=scale), (W, H))
-    assert box is not None
+    found = veil.plate(picture(plate=True, dark=dark, scale=scale), (W, H))
+    assert found is not None and found.strong  # (where a banner starts, clear contrast: it counts on its own)
+    box = found.box
     x, y, w, h = box
     assert y <= 56 + 4 and y + h >= 56 + 73 - 4 and y + h <= veil.TOP_BAND
     assert veil.Veil(box, "plate").covers(SENDER.rect) and veil.Veil(box, "plate").covers(PREVIEW.rect)
@@ -105,12 +106,23 @@ def test_no_plate_on_a_plain_screen_an_inset_card_or_a_panel_that_reaches_below_
     assert veil.plate(two, (W, H)) is None
 
 
-def test_the_lock_screens_clock_is_a_whole_overlay_and_an_apps_own_time_is_not():
+DATE = ocr.Seen("Saturday, November 28", (110.0, 96.0, 180.0, 20.0), 1.0)
+
+
+def test_the_lock_screens_clock_with_its_date_is_a_whole_overlay_and_an_apps_own_time_is_not():
+    """(PF2b, review PF2 finding 7) the clock alone never decides (an app's own large time looks the same): its date line
+    beside it does; the glass clock read without its colon is still the clock."""
     clock = ocr.Seen("9:41", (110.0, 120.0, 180.0, 90.0), 1.0)
-    assert veil.overlay([clock, *BELOW], (W, H))
+    assert veil.overlay([DATE, clock, *BELOW], (W, H))
+    assert not veil.overlay([clock, *BELOW], (W, H))  # (an app's timer screen: 4:59 alone)
+    assert veil.clock([clock], (W, H)) is clock
+    assert veil.clock([ocr.Seen("941", clock.rect, 0.9)], (W, H)) is not None  # (its colon not read)
+    assert veil.overlay([DATE, ocr.Seen("941", clock.rect, 0.9)], (W, H))
+    far = ocr.Seen("Saturday, November 28", (110.0, 400.0, 180.0, 20.0), 1.0)
+    assert not veil.overlay([far, clock], (W, H))  # (a date far from the clock is the app's)
     small = ocr.Seen("9:41", (20.0, 120.0, 40.0, 18.0), 1.0)
     low = ocr.Seen("9:41", (110.0, 600.0, 180.0, 90.0), 1.0)
-    assert not veil.overlay([small, low, *BELOW], (W, H))
+    assert not veil.overlay([DATE, small, low, *BELOW], (W, H))
 
 
 def test_marks_keep_no_text_and_match_the_same_words_at_the_same_place():
@@ -126,9 +138,16 @@ def test_text_that_appeared_in_the_top_band_while_the_rest_stayed_is_unexplained
     before = veil.marks([TITLE])
     assert veil.appeared(before, BELOW, [TITLE, *BANNER, *BELOW], same) == BANNER
     assert veil.appeared(before, BELOW, [TITLE, *BELOW], same) == []  # (nothing new)
-    misread = ocr.Seen("Grocerles", TITLE.rect, 0.8)  # (the title read a letter otherwise: the same line, when listed)
-    assert veil.appeared(before, BELOW, [misread, *BELOW], same) == [misread]
+    misread = ocr.Seen("Grocerles", TITLE.rect, 0.8)  # (the title read a letter otherwise: the same line)
     assert veil.appeared(before, BELOW, [misread, *BELOW], same, [TITLE]) == []
+    # (PF2b, finding 6) new words alone in the place of a line before (a count, a turned promo) are the app's own...
+    assert veil.appeared(before, BELOW, [misread, *BELOW], same) == []
+    count = ocr.Seen("12", (240.0, 62.0, 22.0, 18.0), 1.0)
+    assert veil.appeared(veil.marks([ocr.Seen("1", (240.0, 62.0, 14.0, 18.0), 1.0)]), BELOW, [count, *BELOW], same) == []
+    # ...but not beside another new line: a banner's sender may fall where the title was, its message below it
+    sender = ocr.Seen("Someone Private", (130.0, 61.0, 120.0, 18.0), 1.0)  # (where the title was, about its size)
+    assert veil.in_place(sender, before)
+    assert veil.appeared(before, BELOW, [sender, PREVIEW, *BELOW], same) == [sender, PREVIEW]
     moved = [ocr.Seen(line.text, (line.rect[0], line.rect[1] + 200, *line.rect[2:]), 1.0) for line in BELOW]
     assert veil.appeared(before, BELOW, [*BANNER, *moved], same) == []  # (the screen moved: the agent's move explains it)
 
@@ -188,18 +207,22 @@ def test_without_any_signal_the_apps_own_top_text_stays(quick_bonus):
     run(go)
 
 
-def test_a_banners_plate_in_the_stream_cuts_its_lines_with_no_witness(quick_bonus):
+def test_a_banners_plate_in_the_texts_own_capture_cuts_its_lines_with_no_witness(quick_bonus):
+    """(PF2b, review PF2 finding 1) the plate is judged on the capture the text was read from (one request), never on
+    the stream's frame: here the stream's frame is older and shows no banner."""
     async def go():
         s = PictureSession()
         s.runner_text = [LINES[0], *BANNER, *BELOW]
+        s.runner_picture = picture(plate=True)
         d = make(s)
         stop, task = await started(d)
-        feeder = FrameFeeder(d.hub).start(then=jpeg(picture(plate=True)))
+        feeder = FrameFeeder(d.hub).start(then=jpeg(picture()))  # (no banner in the stream's frame)
         await asyncio.sleep(0.05)
         r = await d.run_tool("a", "look", {"screenshot": False})
         assert "Someone" not in r["text"] and "station" not in r["text"], r["text"]
         assert daemon_module.VEIL_TOP in r["text"] and '"Groceries" @24,240' in r["text"]
         assert "Someone" not in texts(d)
+        assert d.control.client("a").picture.veil.why == "plate"
         await feeder.stop()
         await finish(stop, task)
     run(go)
@@ -210,11 +233,11 @@ def test_notification_center_over_the_app_shows_none_of_its_text(quick_bonus):
         s = PictureSession()
         clock = ocr.Seen("9:41", (110.0, 120.0, 180.0, 90.0), 1.0)
         message = ocr.Seen("Someone Private: see you", (40.0, 420.0, 300.0, 18.0), 1.0)
-        s.runner_text = [clock, message]
+        s.runner_text = [DATE, clock, message]
         d = make(s)
         stop, task = await started(d)
         r = await d.run_tool("a", "look", {"screenshot": False})
-        assert "Someone" not in r["text"] and "9:41" not in r["text"]
+        assert "Someone" not in r["text"] and "9:41" not in r["text"] and "November" not in r["text"]
         assert daemon_module.VEIL_WHOLE in r["text"] and texts(d) == ""
         await finish(stop, task)
     run(go)
@@ -227,7 +250,7 @@ def test_text_that_appears_in_the_top_band_between_two_looks_with_no_action_is_c
         d = make(s)
         stop, task = await started(d)
         await d.run_tool("a", "look", {"screenshot": False})
-        s.runner_text = [LINES[0], TITLE, *BANNER, *BELOW]  # a banner came; the route still names the app
+        s.runner_text = [LINES[0], *BANNER, *BELOW]  # a banner came over the title; the route still names the app
         r = await d.run_tool("a", "look", {"screenshot": False})
         assert "Someone" not in r["text"] and "station" not in r["text"], r["text"]
         assert daemon_module.VEIL_TOP in r["text"] and '"Fruit"' in r["text"]
@@ -240,7 +263,9 @@ def test_text_that_appears_in_the_top_band_between_two_looks_with_no_action_is_c
     run(go)
 
 
-def test_a_layer_found_by_mistake_lets_the_apps_text_show_again_after_a_while(quick_bonus, monkeypatch):
+def test_a_layer_found_by_mistake_shows_the_apps_text_again_once_the_hit_test_says_clear(quick_bonus, monkeypatch):
+    """(PF2b, review PF2 finding 2) never released on time alone: at VEIL_CARRY the hit test is asked once at the
+    layer's place; only a clear answer lets it go, any other keeps it cut (and asks again VEIL_CARRY later)."""
     async def go():
         s = PictureSession()
         s.runner_text = [LINES[0], *BELOW]
@@ -251,8 +276,34 @@ def test_a_layer_found_by_mistake_lets_the_apps_text_show_again_after_a_while(qu
         r = await d.run_tool("a", "look", {"screenshot": False})
         assert '"Groceries" @150,60' not in r["text"]  # (fail closed: unexplained)
         monkeypatch.setattr(daemon_module, "VEIL_CARRY", 0.0)
+        for answer in ("unasked", "slow", "unsure"):  # ("over" makes it a witness layer: test_veil_210b)
+            s.banner_answer = answer
+            s.banner_said = None
+            r = await d.run_tool("a", "look", {"screenshot": False})
+            assert '"Groceries" @150,60' not in r["text"] and daemon_module.VEIL_TOP in r["text"], answer
+        asks = len(s.banner_asks)
+        s.banner_answer, s.banner_said = "clear", None
         r = await d.run_tool("a", "look", {"screenshot": False})
+        assert len(s.banner_asks) == asks + 1 and s.banner_asks[-1][1] == SHOP
+        x, y = s.banner_asks[-1][0]
+        assert 48 <= y <= 120  # (asked at the layer's place: the box around the line that appeared)
         assert '"Groceries" @150,60' in r["text"] and daemon_module.VEIL_TOP not in r["text"]
+        await finish(stop, task)
+    run(go)
+
+
+def test_a_carried_layer_is_not_asked_about_before_its_time(quick_bonus):
+    async def go():
+        s = PictureSession()
+        s.runner_text = [LINES[0], TITLE, *BELOW]
+        d = make(s)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        s.runner_text = [LINES[0], *BANNER, *BELOW]  # (over the title, as a real banner)
+        await d.run_tool("a", "look", {"screenshot": False})
+        s.banner_answer = "clear"
+        r = await d.run_tool("a", "look", {"screenshot": False})
+        assert s.banner_asks == [] and "Someone" not in r["text"] and daemon_module.VEIL_TOP in r["text"]
         await finish(stop, task)
     run(go)
 
@@ -266,7 +317,7 @@ def test_a_banner_that_appears_during_an_action_is_cut_from_its_answer(quick_bon
         d = make(s)
         stop, task = await started(d)
         await d.run_tool("a", "look", {"screenshot": False})
-        s.runner_text = [LINES[0], TITLE, *BANNER, *BELOW]
+        s.runner_text = [LINES[0], *BANNER, *BELOW]  # (over the title, as a real banner)
         r = await d.run_tool("a", "tap", {"target": {"x": 200, "y": 600}, "screenshot": False})
         assert "Someone" not in r["text"] and "station" not in r["text"], r["text"]
         assert not any(line.startswith("+ ") for line in r["text"].splitlines())
@@ -329,7 +380,8 @@ def test_a_touch_by_an_o_ref_a_layer_now_covers_is_refused_covered(quick_bonus):
     run(go)
 
 
-def test_a_text_touch_that_only_a_layer_shows_is_refused_covered(quick_bonus):
+def test_a_text_touch_under_a_layer_is_refused_with_the_same_words_as_a_text_nowhere(quick_bonus):
+    """(PF2b, review PF2 L8) the refusal says the top is covered, and never whether the hidden text holds the words."""
     async def go():
         s = PictureSession()
         s.runner_text = [LINES[0], *BANNER, *BELOW]
@@ -338,9 +390,14 @@ def test_a_text_touch_that_only_a_layer_shows_is_refused_covered(quick_bonus):
         stop, task = await started(d)
         await d.run_tool("a", "look", {"screenshot": False})
         taps = list(s.tap_points)
-        with pytest.raises(Refused) as e:
-            await d.run_tool("a", "tap", {"target": {"text": "Someone Private"}, "screenshot": False})
-        assert e.value.code == "not_actionable" and str(e.value).startswith("covered: a notification")
+        said = []
+        for words in ("Someone Private", "Nowhere at all"):
+            over(s)
+            with pytest.raises(Refused) as e:
+                await d.run_tool("a", "tap", {"target": {"text": words}, "screenshot": False})
+            assert e.value.code == "not_found" and daemon_module.VEIL_TOP in str(e.value)
+            said.append(str(e.value).replace(words, "<words>"))
+        assert said[0] == said[1]
         assert s.tap_points == taps
         await finish(stop, task)
     run(go)
