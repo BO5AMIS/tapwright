@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.1.0 (unreleased)
+
+Picture first, round 1. Runner 15 as before.
+
+- A `look` of an app not known to read fast answers from the screen's picture: the phone's own text reading (about 0.3 s
+  whatever the app does), listed as `o` refs, with no tree read in the call. An app is fast while its last three tree
+  reads each came back whole within 1 s, and its look is as before. The answer says plainly what it is (`Read from the
+  picture: …`), never `Elements: none`. `TAPWRIGHT_PICTURE_FIRST=0` turns it off.
+- `look {"elements": "all"}` reads the elements and waits for them (the 8 s read for a slow app). A plain look and an
+  action's answer no longer make the 8 s read; `audit`, `explore` and `wait_for` still do.
+- After a picture answer, with nothing else going on (no call, no settle owed, not inside a `run`, the runner not held),
+  one tree read of at most 0.5 s may follow. Whole: the next call uses it while the screen looks the same (a look lists
+  the elements, an id or label is found in it) and it counts toward the app being fast. Cut or slow: none for that app
+  for 60 s, doubling to 10 minutes. A call that comes meanwhile waits for it 0.5 s at most.
+- An action on such an app answers with what changed in the picture's text (`+` and `-` lines with `o` refs), and a
+  `{text}` target is looked for in the picture without reading the tree. An `{id}` or `{label}` with no whole later
+  read is `not_found`, pointing to the `o` refs.
+
 ## 2.0.4
 
 A hotfix for four findings of a phone run on a shopping app (2026-11-28). Runner 15 as before.

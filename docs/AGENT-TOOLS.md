@@ -68,6 +68,14 @@ What to do there:
 - `apps` keeps its list of the installed apps (it is given at once, and read again behind the call when it is old); `close_app` answers without waiting for the runner to stop the app. `TAPWRIGHT_TRACE=1` (for `tapwright serve`) times the calls to the phone's services.
 
 
+### 2.1.0: picture first
+
+- A `look` of an app not known to read fast answers from the screen's picture: the phone reads its text (about 0.3 s, whatever the app does) and the answer lists it as `o` refs, with no tree read in the call. Its header says `Screen … · N texts in the picture`, `App:`, and `Read from the picture: the text the screen shows and where (o refs; …)`, never `Elements: none`. An app is fast while its last three tree reads each came back whole within 1 s; such an app's look reads its elements as before. A new app, a slow one or one whose read was cut gets the picture answer (`TAPWRIGHT_PICTURE_FIRST=0` turns this off).
+- `look {"elements": "all"}` reads the screen's elements and waits for them, with the long read a slow app may need (up to 8 s). The 8 s read is no longer part of a plain `look` or an action's answer; `audit`, `explore`, `wait_for` and `look {"elements": "all"}` keep it.
+- After a picture answer, when nothing else is going on, Tapwright may read the app's elements once with a 0.5 s limit. A whole read is used by your next call while the screen still looks the same (a `look` then lists elements with a note saying when they were read), and three such reads make the app fast. A read that is cut stops those reads for that app for a minute (longer when it happens again). A call that comes while one is out waits for it 0.5 s at most.
+- On a picture answer: touch an `o` ref, a `{text}` (looked for in the picture) or a point. An `{id}` or `{label}` is found in that whole later read while the screen still looks the same, else `not_found` pointing to the `o` refs.
+- An action on such an app answers with what changed in the picture's text since your last picture answer (`+ o7 "Added"` for a new line, `- o2 "Groceries"` for a gone one; a line that moved less than 12 pt keeps its ref), or the whole picture's text when most of it changed, then `Settled in`. `No visible change` is judged from the picture as before, and the `o` refs then stay.
+
 ## Tools
 
 ### look
@@ -75,7 +83,9 @@ What to do there:
 Read the current screen: one line per element (ref, role, text, id, position and size in points, actions), plus a screenshot. `screenshot` (default true), `width` (160-1320 px, default 600) and `labels` (draw each actionable element's box and ref) shape the picture. Answers the full list, starting with a header. Long text is cut; `wait_for` with the text checks all of it.
 Tapwright: reads the whole phone; the header may add `Keyboard:`. `ocr: true` also lists the text in the picture that no element carries, as `o1`, `o2`… (a target ref); without OCR installed, the look comes with a note. A screen that doesn't answer accessibility reads in time (a video feed, a game) says `Elements: none` or `Elements: partly read` in the header and lists the text in its picture that way by itself (`ocr: false` leaves it out); touch an `o` ref, a point or a `{text}` there, and actions on it answer with the picture after them. An `o` ref ends with your next action, or with anyone else's (`stale`). An id, label or `e` ref is `not_found` there, and `audit` and `ux_check` are `unsupported`: see "A screen whose elements weren't read" above.
 
-Arguments: `screenshot`, `width`, `labels`, `ocr`.
+(2.1.0) An app not known to read fast is answered from its picture (see "2.1.0: picture first"); `elements: "all"` reads its elements and waits for them.
+
+Arguments: `screenshot`, `width`, `labels`, `ocr`, `elements`.
 
 ### tap
 
