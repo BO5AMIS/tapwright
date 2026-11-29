@@ -43,6 +43,22 @@ def test_m1_a_ticking_label_by_ref_is_tapped_where_it_is_without_the_moving_note
     run(go)
 
 
+def test_m1_a_label_target_whose_label_changed_in_place_never_goes_to_the_control_that_took_the_old_label():
+    """(CodeRabbit, PR #31 follow-up) Aimed by label "Stop 0:12"; during the wait it ticked to "Stop 0:13" in place and
+    another control took the old label. The touch goes to the element found at the target's frame, by its ref."""
+    async def go():
+        d, s = _steady_daemon()
+        _stop_screen(s, identifier="rec-stop")  # (an identifier keeps its ref across reads: the case that kept the label)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        _waits_then(d, s, [button("e1", "Stop 0:13", rect=STOP_RECT, identifier="rec-stop"),
+                           button("e2", "Stop 0:12", rect=OTHER_RECT)])
+        await d.run_tool("a", "tap", {"target": {"label": "Stop 0:12"}, "look": False})
+        assert s.tap_points == [(200.0, 622.0)]  # (the ticking button, never the other at 200,122)
+        await finish(stop, task)
+    run(go)
+
+
 def test_m1_a_ticking_label_with_an_identifier_is_found_by_it():
     async def go():
         d, s = _steady_daemon()

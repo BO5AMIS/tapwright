@@ -10539,7 +10539,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         here = next((e for e in items if kin(e) and ui._same_rect(e.rect, was.rect)), None)
         if here is not None:
             ticked = (here.label, here.value) != (was.label, was.value)
-            return ({**args, "target": ui.Target(ref=here.ref)} if here.ref != was.ref else args), ticked
+            # (CodeRabbit, PR #31 follow-up) always by the found element's own ref: the agent's label or text may now
+            # name another control (this one's label changed in place, another took the old one)
+            return {**args, "target": ui.Target(ref=here.ref)}, ticked
         if was.identifier:
             moved = [e for e in items if kin(e)]
         else:
