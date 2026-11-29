@@ -144,7 +144,10 @@ _TIER_RANK = {"root": 0, "shallow": 1, "full": 2}  # (2.0.3) how much of the tre
 # Italian, German, Spanish and Portuguese), by their primary subtag. A fast read asked in any other language fails with
 # `unknown error` (RUNNER-V9-PROTOCOL §4), so wait_for's polls read at the accurate level then.
 FAST_LANGUAGES = frozenset({"en", "fr", "it", "de", "es", "pt"})
-OCR_LANGUAGE_ERROR = "unknown error"  # (2.0.4 part 3, review L4) the runner's words for a language Vision can't read
+# (2.0.4 part 3, review L4) the runner's words for a language Vision can't read. (CodeRabbit, PR #31) The OCR route's own
+# Vision error only (RUNNER-V9-PROTOCOL §4: `unknown error` with the message `tapwright ocr: <Vision's reason>`), never
+# any `unknown error` (XCTest's own carry that word too); the contract gives a language no code of its own
+OCR_LANGUAGE_ERROR = "unknown error: tapwright ocr:"
 
 
 def fast_reads(languages: str) -> bool:

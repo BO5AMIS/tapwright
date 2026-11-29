@@ -94,3 +94,24 @@ def test_a_language_the_user_chose_is_never_dropped(state, monkeypatch):
     with pytest.raises(DeviceError):
         asyncio.run(s.read_text("accurate"))
     assert runner.paths("/wda/tw/ocr") == ["/wda/tw/ocr?level=accurate&languages=ar-SA,fr-FR"]
+
+
+class XCTestErrorRunner(V9Runner):
+    """(CodeRabbit, PR #31) A runner whose OCR read fails with an `unknown error` that isn't Vision's (XCTest's own)."""
+
+    async def http(self, method, path, payload=None, timeout=30.0):
+        if "/wda/tw/ocr" in path:
+            self.requests.append((method, path, payload))
+            raise DeviceError("WebDriverAgent: unknown error: kAXErrorCannotComplete")
+        return await super().http(method, path, payload, timeout)
+
+
+def test_an_unknown_error_that_isnt_vision_s_is_no_word_on_the_languages(state, monkeypatch):
+    monkeypatch.setattr(session_module, "OCR_LANGUAGES", session_module.DEFAULT_OCR_LANGUAGES)
+    runner = XCTestErrorRunner()
+    s = Session(runner)
+    asyncio.run(s.ensure())
+    with pytest.raises(DeviceError):
+        asyncio.run(s.read_text("accurate"))
+    assert runner.paths("/wda/tw/ocr") == ["/wda/tw/ocr?level=accurate&languages=en-US,ar-SA"]  # (not read twice)
+    assert not getattr(s, "default_languages_noted", False)
