@@ -182,3 +182,25 @@ def test_a_point_tap_through_the_tool_is_judged_when_the_screen_stood_still_befo
         await feeder
         await finish(stop, task)
     asyncio.run(go())
+
+
+def test_l6_a_cut_silent_read_after_a_whole_answer_is_no_longer_whole():
+    """(CodeRabbit, PR #31) a target lookup's own read replaces the agent's list: when it was cut, the list can't prove
+    "exactly one" back control any more."""
+    from test_204_back import SEARCH, UPRIGHT
+    from test_daemon import finish, make, run, started
+
+    async def go():
+        d = make()
+        stop, task = await started(d)
+        d.hub.publish(b"A")
+        d.session.screen = UPRIGHT
+        d.session.tree = SEARCH
+        await d.run_tool("a", "look", {"screenshot": False})
+        view = d.control.client("a")
+        assert view.read_whole is True
+        d.session.tier = "shallow"
+        await d._silent_read(view)
+        assert view.read_whole is False
+        await finish(stop, task)
+    run(go)

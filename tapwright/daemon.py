@@ -10824,6 +10824,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         view.items = changes.carry_refs(held, s.items, view.top_ref, moves_content=None)
         view.top_ref = max(view.top_ref, changes.highest(view.items))
         view.read_at, view.read_mark = self.control.clock(), mark  # the next target in the same window needn't read again
+        # (CodeRabbit, PR #31) the list is this read's now: a cut one can't prove "exactly one" (back's fallback, L6)
+        view.read_whole = view.read_whole and not _cut_short(tree)
         s.items = view.items
         return done.capped or mark[1] is None or not self._alike(self._mark()[1], mark[1])
 
