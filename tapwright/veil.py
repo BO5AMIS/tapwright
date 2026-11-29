@@ -79,8 +79,16 @@ DATE_WIDE = 0.8
 WHOLE_SHARE = 0.9
 # how near (points, both axes) a line now must be to one before to be the same line (as daemon.PICTURE_SAME)
 SAME_PLACE = 12.0
-# the hit test's "over" stands this long for a picture answer (a banner shows about five seconds; BANNER_WAIT is 8)
-WITNESS_FOR = 8.0
+# (PF2e, the lead's decision 5) seconds a banner may rest at its place, the one constant for it: an ordinary banner shows
+# about five seconds; nobody measured the longest yet (the phone's measurement may set it: the longest plus 2 s). It is
+# the age rule's (daemon.OWN_AGE), the carry's (daemon.VEIL_CARRY), the hit test's witness (WITNESS_FOR) and the touch's
+# banner wait (session.BANNER_WAIT)
+BANNER_REST = 8.0
+# the hit test's "over" stands this long for a picture answer
+WITNESS_FOR = BANNER_REST
+# (PF2e, the lead's decision 7) a line of this many characters or more read one letter otherwise (one edit) is the same
+# line for the age rule: one misread doesn't restart it
+MISREAD_MIN = 6
 
 # a key for this process only: a Mark's digest can't be looked up against a list of likely words elsewhere
 _KEY = os.urandom(16)
@@ -151,20 +159,58 @@ class Veil:
 @dataclasses.dataclass(frozen=True)
 class Mark:
     """A line remembered without its text: a keyed digest of its words (as ui.norm_text has them), its place, and (PF2c,
-    review PF2b L9) how many characters it has."""
+    review PF2b L9) how many characters it has. (PF2e, decision 7) For a sighting of the age rule (own_mark): the keyed
+    digests of its words with one character left out (`dels`) and with one character's place marked (`subs`), so one
+    line read a letter otherwise is told by them (alike()), never by its text."""
     digest: bytes
     rect: "tuple[float, float, float, float]"
     chars: int = 0
+    dels: frozenset = frozenset()
+    subs: frozenset = frozenset()
 
     def center(self) -> "tuple[float, float]":
         x, y, w, h = self.rect
         return x + w / 2, y + h / 2
 
 
+def digest(words: str) -> bytes:
+    """The keyed digest of words as ui.norm_text has them (this process's key only)."""
+    return hashlib.blake2b(words.encode("utf-8"), digest_size=12, key=_KEY).digest()
+
+
 def mark(line: "ocr.Seen") -> Mark:
     norm = ui.norm_text(line.text)
-    return Mark(hashlib.blake2b(norm.encode("utf-8"), digest_size=12, key=_KEY).digest(),
-                tuple(line.rect), len(norm))  # type: ignore[arg-type]
+    return Mark(digest(norm), tuple(line.rect), len(norm))  # type: ignore[arg-type]
+
+
+def own_mark(line: "ocr.Seen") -> Mark:
+    """(PF2e, the lead's decision 7) A sighting's mark: mark() and, for a line of MISREAD_MIN characters or more, the
+    digests that tell it read one letter otherwise (one character changed, added or left out)."""
+    norm = ui.norm_text(line.text)
+    found = mark(line)
+    if len(norm) < MISREAD_MIN:
+        return found
+    dels = frozenset(digest(norm[:i] + norm[i + 1:]) for i in range(len(norm)))
+    subs = frozenset(digest(f"{i}\x00{norm[:i]}\x00{norm[i + 1:]}") for i in range(len(norm)))
+    return dataclasses.replace(found, dels=dels, subs=subs)
+
+
+def alike(a: Mark, b: Mark) -> bool:
+    """(PF2e, decision 7) The same words, or (both own_mark()s of MISREAD_MIN characters or more) one edit apart: one
+    character changed (the same place marked in both), added or left out (one is the other with a character left out).
+    Not the place: the caller compares it."""
+    if a.digest == b.digest:
+        return True
+    if not (a.subs and b.subs):
+        return False
+    if a.chars == b.chars:
+        return bool(a.subs & b.subs)
+    return a.digest in b.dels or b.digest in a.dels
+
+
+def near(a: Mark, b: Mark) -> bool:
+    """Are two marks at about the same place (SAME_PLACE both ways)?"""
+    return _near(a.center(), b.center())
 
 
 def marks(lines: "Iterable[ocr.Seen]") -> "tuple[Mark, ...]":

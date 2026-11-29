@@ -110,7 +110,9 @@ def test_the_age_rule_a_second_sighting_proves_a_line_only_6_s_after_the_first()
 
 
 def test_the_age_is_a_named_constant_of_six_seconds():
-    assert daemon_module.OWN_AGE == 6.0
+    # (PF2e, the lead's decision 5: 8 s, one constant with the carry, the witness and the banner wait)
+    assert daemon_module.OWN_AGE == 8.0 == veil.BANNER_REST
+    assert daemon_module.VEIL_CARRY == veil.WITNESS_FOR == session_module.BANNER_WAIT == veil.BANNER_REST
 
 
 def test_H1b_a_tap_that_opens_another_screen_and_a_look_after_it():
@@ -166,16 +168,17 @@ def test_H3_the_same_senders_next_banner_a_minute_later_is_cut():
 
 
 def test_a_sighting_absent_from_a_read_is_dropped_only_while_not_proven():
+    # (PF2e, the lead's decision 2: a proven line is forgotten when it leaves; proof doesn't outlive its presence)
     async def go():
         s = PictureSession()
         d, stop, task = await proven(s)  # (the title proven)
         s.runner_text = list(OTHER)  # (another screen: the title not there)
         await d.run_tool("a", "tap", {"target": {"x": 200, "y": 600}, **NOSHOT})
-        assert len(own(d)) == 1 and own(d)[0].proven
-        s.runner_text = list(APP)  # (back: the title shows at once)
+        assert own(d) == ()
+        s.runner_text = list(APP)  # (back: the title is seen anew)
         later(d, 1.0)
         r = await d.run_tool("a", "tap", {"target": {"x": 200, "y": 700}, **NOSHOT})
-        assert '"Fresh Market"' in r["text"]
+        assert '"Fresh Market"' not in r["text"]
         await finish(stop, task)
     run(go)
 
@@ -261,7 +264,7 @@ def test_a_line_gone_on_another_screen_stays_proven():
         d, stop, task = await proven(s)
         s.runner_text = list(OTHER)  # (another screen: the rest didn't stay)
         await d.run_tool("a", "look", NOSHOT)
-        assert own(d) and own(d)[0].proven
+        assert own(d) == ()  # (PF2e, decision 2: gone in a read, forgotten)
         await finish(stop, task)
     run(go)
 
@@ -394,8 +397,9 @@ def test_a_whole_tree_answer_teaches_its_words_and_a_springboard_read_does_not()
         stop, task = await started(d)
         await d.run_tool("a", "look", NOSHOT)
         view = d.control.client("a")
-        assert ("fresh market", (150.0, 60.0, 100.0, 22.0)) in d._tree_said(view, SHOP)
+        assert (veil.digest("fresh market"), (150.0, 60.0, 100.0, 22.0)) in d._tree_said(view, SHOP)
         assert "fresh market" not in repr(view.own_top)
+        assert "fresh market" not in repr(view.tree_words)  # (PF2e, review PF2d L10: digests only)
         d._tree_learn(view, session_module.SPRINGBOARD, s.tree)
         assert session_module.SPRINGBOARD not in view.tree_words
         await finish(stop, task)
@@ -425,7 +429,7 @@ def test_the_late_tree_proves_what_it_says(monkeypatch):
 def test_a_tree_proves_by_a_secure_fields_value_never():
     words = daemon_module.Daemon._words_of([ui.Element("e1", "input", "", "", "hunter2", (0.0, 60.0, 300.0, 40.0),
                                                        secure=True, placeholder="Password")])
-    assert words == (("password", (0.0, 60.0, 300.0, 40.0)),)
+    assert words == ((veil.digest("password"), (0.0, 60.0, 300.0, 40.0)),)
 
 
 # ---- reads that are no answers count (decision 4, review PF2c finding 4) ----
@@ -584,7 +588,7 @@ def test_a_clock_point_that_is_the_apps_own_is_not_asked_again():
         plain = s.clock_layer
 
         async def apps_point():
-            s.clock_app_point = True  # (the app's own element answered at the clock: its status bar hidden)
+            s.clock_app_bundle = SHOP  # (the app's own element answered at the clock: its status bar hidden)
             return await plain()
         s.clock_layer = apps_point
         await d.run_tool("a", "look", NOSHOT)
@@ -600,6 +604,7 @@ def test_a_clock_point_that_is_the_apps_own_is_not_asked_again():
 
 
 def test_the_session_marks_an_apps_own_element_or_a_slow_nothing_at_the_clock():
+    # (PF2e, the lead's decision 3: the hit's bundle is said, and a slow "nothing" marks nothing: it only holds)
     async def go():
         s = session_module.Session(object())
         s.tw_version, s.screen, s.turn = 16, (W, H), 0
@@ -612,19 +617,19 @@ def test_the_session_marks_an_apps_own_element_or_a_slow_nothing_at_the_clock():
         def answer(bundle, rect):
             return ("answer", {"value": {"identity": "verified", "b": bundle, "t": "XCUIElementTypeOther", "r": list(rect)}}, 0.03)
         answers.append(answer(SHOP, (0, 0, W, H)))
-        s.clock_app_point = False
-        assert await s.clock_layer() is None and s.clock_app_point is True
+        s.clock_app_bundle = None
+        assert await s.clock_layer() is None and s.clock_app_bundle == SHOP
         answers.append(answer(session_module.SPRINGBOARD, (0, 0, W, 54)))
-        s.clock_app_point = False
+        s.clock_app_bundle = None
         said = await s.clock_layer()
-        assert said is not None and said[0] == session_module.BANNER_CLEAR and s.clock_app_point is False
+        assert said is not None and said[0] == session_module.BANNER_CLEAR and s.clock_app_bundle is None
         answers.append(answer(session_module.IN_CALL, (8, 8, 384, 80)))
-        s.clock_app_point = False
+        s.clock_app_bundle = None
         said = await s.clock_layer()
-        assert said is not None and said[0] == session_module.BANNER_OVER and s.clock_app_point is False
+        assert said is not None and said[0] == session_module.BANNER_OVER and s.clock_app_bundle is None
         answers.append(("nothing", 0.31, 0.31))
-        s.clock_app_point = False
-        assert await s.clock_layer() is None and s.clock_app_point is True and s._held()
+        s.clock_app_bundle = None
+        assert await s.clock_layer() is None and s.clock_app_bundle is None and s._held()
     run(go)
 
 
@@ -807,7 +812,7 @@ def test_F2_a_fast_apps_top_text_no_element_says_is_proven_by_the_age_rule(monke
         await d.run_tool("a", "look", {"screenshot": False})
         with pytest.raises(Refused) as e:
             await d.run_tool("a", "tap", {"target": {"text": "Deals of the week"}, "screenshot": False})
-        assert e.value.code == "not_found" and "6 seconds" in str(e.value)
+        assert e.value.code == "not_found" and "8 seconds" in str(e.value)
         later(d)
         r = await d.run_tool("a", "tap", {"target": {"text": "Deals of the week"}, "screenshot": False})
         assert r["text"].startswith("Tapped"), r["text"]
@@ -835,7 +840,7 @@ def test_a_caption_as_tall_as_half_the_clock_is_no_date_line():
 
 def test_the_notes_say_the_rule_and_name_six_seconds():
     for note in (daemon_module.VEIL_UNPROVEN, daemon_module.VEIL_APPEARED):
-        assert "6 seconds" in note and "elements" in note and "look again" in note
+        assert "8 seconds" in note and "elements" in note and "look again" in note
     assert daemon_module.VEIL_APPEARED.startswith("text appeared at the top")
 
 
@@ -866,7 +871,7 @@ def test_an_actions_whole_tree_teaches_its_words_and_a_cut_one_does_not(monkeypa
             stop, task = await started(d)
             view = d.control.client("a")
             await d.run_tool("a", "tap", {"target": {"x": 200, "y": 600}, "screenshot": False})
-            assert (("fresh market", (150.0, 60.0, 100.0, 22.0)) in d._tree_said(view, s.app[1])) is taught, tier
+            assert ((veil.digest("fresh market"), (150.0, 60.0, 100.0, 22.0)) in d._tree_said(view, s.app[1])) is taught, tier
             await finish(stop, task)
     run(go)
 
@@ -909,10 +914,10 @@ def test_an_answer_whose_text_wasnt_read_keeps_the_sightings(monkeypatch):
         async def slow(level="accurate", width=None):
             raise Unanswered("the runner didn't answer in time")
         s.read_text_and_picture = slow
-        later(d, 3.0)
+        later(d, AGE / 2)
         await d.run_tool("a", "look", NOSHOT)  # (the text not read in time: nothing judged, nothing forgotten)
         s.read_text_and_picture = plain
-        later(d, 3.0)
+        later(d, AGE / 2)
         r = await d.run_tool("a", "look", NOSHOT)
         assert '"Fresh Market"' in r["text"]
         await finish(stop, task)

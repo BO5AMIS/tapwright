@@ -21,6 +21,7 @@ from typing import Awaitable, Callable
 from . import device as device_module
 from . import hands as hands_module
 from . import media, motion, ocr, store, trace, ui
+from . import veil as veil_module
 from .control import TAP_MS, Refused
 from .device import AppNotAnswering, ConnectionLost, Device, DeviceError, NotSetUp, PasscodeNeeded, PhoneLocked, Unanswered
 from .stream import NO_IDLE_WAIT
@@ -35,7 +36,9 @@ KEY_MS = 60  # ms a typed key counts for in the notice to Tapline (see tapline.p
 SCROLL_MS = 1200  # ms a scroll drag counts for there (an eased drag that ends slowly)
 ACTION_WAIT = 10.0  # seconds a touch may take to be answered beyond its own length (a tap answers in about 0.5 s)
 BANNER_ID = "NotificationShortLookView"  # the identifier of a notification banner in SpringBoard's tree
-BANNER_WAIT, BANNER_POLL = 8.0, 0.5  # seconds: how long a read waits for a banner to leave, and how often it looks
+# seconds: how long a read waits for a banner to leave (PF2e, the lead's decision 5: veil.BANNER_REST, the one constant for
+# how long a banner may rest), and how often it looks
+BANNER_WAIT, BANNER_POLL = veil_module.BANNER_REST, 0.5
 # TAPWRIGHT_TRACE=1: every request to WebDriverAgent is logged with how long it took (for profiling, e.g. over Wi-Fi)
 TRACE = os.environ.get("TAPWRIGHT_TRACE") == "1"
 APPS_STALE = 30.0  # seconds after which the kept list of installed apps is read again, behind the call that used it
@@ -1411,8 +1414,9 @@ class Session:
         self.last_point = None
         self.over_frame: "list | None" = None  # (PF2b) the frame of the hit that said "over" last (portrait points)
         self.banner_said: "tuple[str, float, list | None] | None" = None  # (2.1.0 PF2) banner_at's latest verdict, when
-        # (PF2d) the last clock question found the app's own point there (its status bar hidden), or a slow "nothing"
-        self.clock_app_point = False
+        # (PF2d; PF2e, the lead's decision 3) the bundle id of the app whose own element (verified) answered the last
+        # clock question (its status bar hidden); None: SpringBoard's, the call service's, no answer, or a slow "nothing"
+        self.clock_app_bundle: "str | None" = None
         self.last_compact = None
         self.last_source = None
 
@@ -2521,8 +2525,9 @@ class Session:
                                                      wait=CLOCK_LAYER_WAIT, sets_quiet=False)
         if kind == "nothing":
             if slow_nothing(value if isinstance(value, float) else None, took):
-                self._hold("clock", HIT_WITNESS)  # (round M: any slow "nothing" holds the runner, whatever the verdict)
-                self.clock_app_point = True  # (PF2d, review PF2c finding 7: the app answered there, not SpringBoard)
+                # (round M: any slow "nothing" holds the runner, whatever the verdict. PF2e, the lead's decision 3: it marks
+                # no app's status bar hidden: a layer coming in over a slow app gives the same)
+                self._hold("clock", HIT_WITNESS)
                 return None  # (the runner waits on the app: no word)
             return BANNER_OVER, None
         if kind != "answer":
@@ -2532,8 +2537,9 @@ class Session:
         if (hit is not None and isinstance(raw, dict) and raw.get("identity") == "verified"
                 and hit.bundle not in (SPRINGBOARD, IN_CALL)):
             # (PF2d, review PF2c finding 7) an app's own element at the clock's point: its status bar is hidden (a video,
-            # a camera, a game); the daemon asks there no more for a while
-            self.clock_app_point = True
+            # a camera, a game); (PF2e, decision 3) said by its bundle id: the daemon marks it only when that is the front
+            # app of a whole picture read (another process there, Spotlight or Siri, marks nothing)
+            self.clock_app_bundle = hit.bundle
         said, frame = self._witness_of(value, where)
         if said == BANNER_OVER:
             pw, ph = min(self.screen), max(self.screen)

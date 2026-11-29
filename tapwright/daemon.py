@@ -157,30 +157,42 @@ VEIL_UNSEEN = ("the picture the text was read from couldn't be had, so the top o
 # (2.1.0 round PF2c, the lead's rule) text in the top band not yet proven the app's own (seen at the same place in an
 # earlier answer of this app with no layer signal, or inside the box of the field typed into or the target touched)
 VEIL_UNPROVEN = ("text at the top isn't shown until it's proven the app's own (the app's own elements say it there, or it "
-                 "stays at the same place for 6 seconds or more), and the picture has it blacked out; look again after a "
+                 "stays at the same place for 8 seconds or more), and the picture has it blacked out; look again after a "
                  "few seconds, or look {\"elements\": \"all\"} to read the app's own elements.")
 # (PF2d, review PF2c L13) text that appeared in the top band while the rest of the screen stayed (a banner, or the app's
 # own late title): the same rule, said as what was seen
 VEIL_APPEARED = ("text appeared at the top; it isn't shown until it's proven the app's own (the app's own elements say it "
-                 "there, or it stays at the same place for 6 seconds or more), and the picture has it blacked out; look "
+                 "there, or it stays at the same place for 8 seconds or more), and the picture has it blacked out; look "
                  "again after a few seconds, or look {\"elements\": \"all\"} to read the app's own elements.")
+# (PF2e, review PF2d L9) `back` on a picture view whose corner control is there but not proven the app's own yet
+BACK_UNPROVEN = ("unproven: text at the top shows once it's proven the app's own (the app's own elements say it "
+                 "there, or it stays at the same place for 8 seconds or more)")
 # (PF2c) how many sightings of lines that may prove the app's own top are kept per agent and app (the newest first)
 OWN_KEEP = 160
 # (PF2d, the lead's decision 4: the age rule) seconds a top line with no tree proof must have been seen at the same place
-# before a later sighting proves it the app's own: longer than an ordinary banner shows (about five seconds). The phone's
-# measured plate miss rate may relax it later
-OWN_AGE = 6.0
+# before a later sighting proves it the app's own; (PF2e, the lead's decisions 1 and 5) seen there in every read
+# between, and with every line within APPEARED_NEAR of it proven too. veil.BANNER_REST: the one constant for how long
+# a banner may rest at its place (the phone's measurement may set it)
+OWN_AGE = veillib.BANNER_REST
+# (PF2e, decision 7) how many readings of one sighting (one letter otherwise each) are kept
+OWN_SPELLINGS = 4
+# (PF2e, the lead's decision 7, review PF2d finding 7) a step's expect on a text with no timeout of its own, on a slow
+# app's picture view, waits this long at least: the age rule's seconds and one more (a poll proves the title then)
+EXPECT_TOP_WAIT = OWN_AGE + 1.0
+EXPECT_TOP_NOTE = ("the expect waited up to {seconds:g} s, not {default:g}: text at the top of a screen answered from its "
+                   "picture shows only once proven the app's own (it stays at its place {age:g} seconds); give the "
+                   "expect a timeout to wait otherwise.")
 # (PF2d, decision 3) how many (words, place) pairs of an app's own elements are kept per agent and app
 TREE_KEEP = 400
 # (PF2d, review PF2c finding 7) seconds an app whose clock point answered as its own (its status bar hidden: a video, a
-# camera, a game), or with a slow "nothing", gets no clock question
+# camera, a game) gets no clock question (PF2e, the lead's decision 3: a slow "nothing" marks no app)
 CLOCK_HIDDEN_FOR = 300.0
 # (PF2c) seconds the lines of a layer found once keep an answer from proving them while they are still there, with no
 # detector seeing the layer again (a detector renews it): longer than an ordinary banner shows (about five seconds;
-# BANNER_WAIT is 8). (PF2d, the lead's decision 5) After it the lines stay cut until an answer's clock question says
-# SpringBoard's own status bar answers; then a line still there is seen anew (an app's own late title taken for a banner,
-# review PF2b S7, becomes the app's by the age rule)
-VEIL_CARRY = 8.0
+# BANNER_WAIT is 8; PF2e: veil.BANNER_REST, the one constant). (PF2d, the lead's decision 5) After it the lines stay
+# cut until an answer's clock question says SpringBoard's own status bar answers; then a line still there is seen anew
+# (an app's own late title taken for a banner, review PF2b S7, becomes the app's by the age rule)
+VEIL_CARRY = veillib.BANNER_REST
 # (PF2c, review PF2b finding 1) a touch's target explains the text inside its box only: a box this tall at most (a
 # control, a line of text; not a container or a whole bar)
 TARGET_TALL = 80.0
@@ -653,11 +665,13 @@ class PictureSeen:
 class OwnLine:
     """(PF2d, the lead's decisions 1 and 4) A sighting of a top-band line in an agent's read of an app with no layer
     signal: its mark (never its text), when it was first seen, and whether a later sighting, OWN_AGE s or more after the
-    first, proved it the app's own. One not yet proven is dropped when a read of the app doesn't show it (it didn't stay);
-    any is dropped when a layer signal covers its place, or when it leaves while the rest of the screen stayed."""
+    first, proved it the app's own. (PF2e, the lead's decisions 1 and 2) Any is dropped when a read of the app doesn't
+    show it at its place (it didn't stay), when a layer signal covers its place, and every one by a whole layer."""
     mark: "veillib.Mark"
     first: float
     proven: bool = False
+    # (PF2e, the lead's decision 7) the digests of the other readings of it at its place (one letter otherwise)
+    spellings: "tuple[bytes, ...]" = ()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -4632,6 +4646,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         kind = next(k for k in batch.EXPECT_KINDS if expect.get(k) is not None)
         target, gone = ui.parse_target({kind: expect[kind]}), bool(expect.get("gone"))
         began = self.control.clock()
+        longer = self._expect_longer(view, expect)  # (PF2e, the lead's decision 7)
+        expect = longer or expect
         deadline = began + float(expect.get("timeout", batch.EXPECT_DEFAULT))
         given = await self._given(scope) if scope is not None else None
         loading = 0.0
@@ -4651,6 +4667,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 if loading > 0:
                     notes.append(f"the app showed its loading screen after the link; the expect waited it out "
                                  f"({self.control.clock() - began:.1f} s).")
+                self._expect_longer_note(longer, began, notes)
                 return None
             bundle, tree = self._bundle(), getattr(self.session, "last_tree", None)
             if tree is not None and bundle is not None and reflex.starting(tree, bundle) == "loading":
@@ -4658,6 +4675,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if self.control.clock() >= deadline:
                 if loading > 0:
                     notes.append("the app was on its loading screen after the link for part of the expect's timeout.")
+                self._expect_longer_note(longer, began, notes)
                 return batch.expect_failed(expect)
             await self.control.sleep(0.25)
 
@@ -4668,7 +4686,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         collects what a picture check has to say (an ignored element that isn't there). While this client records,
         a check that held is saved with the step (`fold`: the step itself was saved, so it goes in its `expect`)."""
         if any(expect.get(k) is not None for k in batch.EXPECT_KINDS):
-            missed = await self._expect_element(client_id, view, scope, expect)
+            longer = self._expect_longer(view, expect)  # (PF2e, the lead's decision 7)
+            began = self.control.clock()
+            try:
+                missed = await self._expect_element(client_id, view, scope, longer or expect)
+            finally:
+                if notes is not None:
+                    self._expect_longer_note(longer, began, notes)
             if missed is not None:
                 return missed
         if expect.get("matches") is None:
@@ -4725,6 +4749,22 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     raise Refused("timeout", self._expect_unread(expect))
                 return batch.expect_failed(expect)
             await self.control.sleep(0.25)
+
+    def _expect_longer(self, view, expect: dict) -> "dict | None":
+        """(PF2e, the lead's decision 7, review PF2d finding 7) A step's expect on a text with no timeout of its own, while
+        the agent's view is a slow app's picture: text at the top shows only once proven the app's own (OWN_AGE s at its
+        place), so it waits at least OWN_AGE + 1 s (EXPECT_TOP_WAIT), not batch.EXPECT_DEFAULT. The expect with that
+        timeout, else None (the expect as given)."""
+        if "timeout" in expect or expect.get("text") is None or batch.shows_text(expect) or "value" in expect:
+            return None
+        if EXPECT_TOP_WAIT <= batch.EXPECT_DEFAULT or self._pictured(view) is None:
+            return None
+        return {**expect, "timeout": EXPECT_TOP_WAIT}
+
+    def _expect_longer_note(self, longer: "dict | None", began: float, notes: "list[str] | None") -> None:
+        """(PF2e, decision 7) The step's note when its expect waited past batch.EXPECT_DEFAULT for that reason."""
+        if longer is not None and notes is not None and self.control.clock() - began > batch.EXPECT_DEFAULT:
+            notes.append(EXPECT_TOP_NOTE.format(seconds=EXPECT_TOP_WAIT, default=batch.EXPECT_DEFAULT, age=OWN_AGE))
 
     @staticmethod
     def _expect_unread(expect: dict, said: str = "") -> str:
@@ -5138,6 +5178,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 if isinstance(pictured, dict):
                     return pictured
                 late, probe = (self._late if pictured == "late" else None), pictured == "probe"
+            self._keep_layer(view)  # (PF2e, decision 4)
             view.picture = None
             # (2.1.0: the 8 s read only when asked for; PF1b, M11: and wherever no picture can answer, as in 2.0.4)
             long_reads = session_module.LONG_READS.set(all_elements or not pictures)
@@ -5154,6 +5195,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 pictured = await self._picture_look(view, shot, notes, probed=True)
                 if isinstance(pictured, dict):
                     return pictured
+                self._keep_layer(view)  # (PF2e, decision 4)
                 view.picture = None
                 long_reads = session_module.LONG_READS.set(False)
                 try:
@@ -8088,8 +8130,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         found = self._veil(listed, capture, None, clock=seen.clock if isinstance(seen, TextRead) else None,
                            own=self._own_marks(view, bundle), tree=tree)
         self._shown_veil(found, capture)
-        if capture is not None:
-            self._own_after(view, bundle, listed, found, None)  # (PF2d: learns only with no sign; unlearns under one)
+        # (PF2d: learns only with no sign; unlearns under one; PF2e: a read with no capture only ends sightings)
+        self._own_after(view, bundle, listed, found, None, judged=capture is not None)
         hidden = [s for s in veillib.cut(listed, found)[1] if not _said(s.text, known)]  # (what an element says shows)
         seen = veillib.cut(seen, found)[0]
         covered = "" if note else next(iter(self._veil_note(VeilKept(veil=found, cut=len(hidden)))), "")
@@ -11268,7 +11310,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         touched, and the words say how to go on (its control by o ref or text, a sheet's own way out, or the edge swipe
         the agent makes itself): an edge swipe with nothing to pop is the app's own gesture."""
         s = self.session
-        own, _, rtl = await self._own_back_in_picture()
+        own, why, rtl = await self._own_back_in_picture()
         if own is not None and (word := self._needs_person(own)) is not None:
             raise Refused("not_actionable", f"no_action: the control in the corner, \"{own.label}\" in the picture, says "
                                             f"\"{word}\": back doesn't tap it. Nothing was touched; tap it yourself if that "
@@ -11283,6 +11325,14 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         # app's own gesture (a drawer, a pager, a row's swipe action: Delete on a right-to-left screen's mirror). The agent
         # aims at the screen's own way back
         edge = "right" if rtl else "left"
+        if why in ("unproven", "covered"):
+            # (PF2e, review PF2d L9) the corner's control is there but not shown yet: say so, not that there is none
+            hidden = (BACK_UNPROVEN if why == "unproven" else
+                      "a notification or another layer covers the top of the screen")
+            raise Refused("not_actionable", f"no_action: this screen was answered from its picture, and the back control "
+                                            f"in its top corner isn't shown yet: {hidden}. Nothing was touched. Look again "
+                                            "in a few seconds, then back again or tap the control by its o ref, or look "
+                                            "{\"elements\": \"all\"} to read the app's own elements.")
         raise Refused("not_actionable", f"no_action: this screen was answered from its picture, and the picture shows no back "
                                         "control in its top corner (a chevron or \"Back\"), so back doesn't guess. Nothing "
                                         "was touched. Look, then tap the screen's back control by its o ref or its text "
@@ -11386,7 +11436,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return None, "", rtl
         layer = self._veil_now([line for line in seen if line.rect[1] >= top], seen)
         if layer is not None and layer.covers(found[0].rect):
-            return None, "", rtl  # (PF2: a system layer over that place: its words are no control of the app)
+            # (PF2: a system layer over that place: its words are no control of the app. PF2e, review PF2d L9: or the
+            # line is only not proven the app's own yet: "unproven", said so)
+            return None, ("unproven" if not layer.signal else "covered"), rtl
         if await self._banner_shown():
             return None, "", rtl  # (a banner's own words are no part of the app's screen)
         line = found[0]
@@ -12193,6 +12245,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 if self.unlocked_since(asked):
                     raise Refused("busy", UNLOCK_BUSY)
             boxes = [(e.ref, *e.rect) for e in view.items if e.actions] if labels else None
+            if veil is None:
+                # (PF2e, review PF2d L12) a picture no text was judged for, with no sign standing: a banner's plate in
+                # it (veil.plate, cheap on this frame) is painted all the same
+                veil = await asyncio.to_thread(self._plate_veil, source)
             if veil is not None:
                 source = await asyncio.to_thread(veillib.mask, source, self.session.screen, veil)
             jpeg, size, skipped = await asyncio.to_thread(shotlib.render, source, self.session.screen, width, boxes)
@@ -12203,6 +12259,14 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             answer["text"] += "\nNote: labels skipped: the screen orientation changed."
         answer["image"], answer["image_size"] = base64.b64encode(jpeg).decode(), [size[0], size[1]]
         return answer
+
+    def _plate_veil(self, picture: bytes) -> "veillib.Veil | None":
+        """(PF2e, review PF2d L12) A banner's plate where a banner starts in a picture no text was judged for: the layer
+        to paint (its box), else None."""
+        found = veillib.plate(self._veil_image(picture), self.session.screen)
+        if found is None or not found.at_banner:
+            return None
+        return veillib.Veil(found.box, "plate", reach=veillib.band(self.session.screen))
 
     def _fast_veil(self, view) -> "veillib.Veil | None":
         """(PF2d, the lead's decision 8) The layer painted on a picture no text was judged for (a fast app's answer, read
@@ -12431,11 +12495,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 session_module.OCR_LIMIT.reset(limit)
             if self.unlocked_since(asked):  # (M1: an unlock's keypad is never read)
                 raise Refused("busy", UNLOCK_BUSY)
-            clock = await self._clock_word()
+            clock = await self._clock_word(before.app)
             after = await self._front_state_now()
             agreed = self._front_agreed(before, after, before.app)
             if agreed is None or agreed.kind != session_module.FRONT_APP or agreed.app != before.app:
                 return None
+            if seen and picture is not None:
+                self._clock_hidden_mark(before.app)  # (PF2e, decision 3: a whole read of the front app, named before and after)
             return PictureRead(agreed, TextRead.of(seen, picture, clock), False)
         return await self._read(turn)
 
@@ -12464,18 +12530,19 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 self.log(f"the OCR read's picture: {self._redact(str(e))[:120]}; the text alone")
         return list(await s.read_text(level)), None
 
-    async def _clock_word(self) -> "tuple[str, list | None] | None":
+    async def _clock_word(self, front: "str | None" = None) -> "tuple[str, list | None] | None":
         """(PF2b, review PF2 findings 4 and 7) The hit test's word at the status bar's clock, inside the caller's turn
         (Session.clock_layer); None when it can't be asked or said nothing. (PF2c, review PF2b finding 7) Asked at most
         once in a call: a second read of the call gets no word (the other signals and the rule stand). (PF2d, review PF2c
-        finding 7) Not asked of an app whose status bar is known hidden: its clock point answered as the app's own, or
-        with a slow "nothing" (Session.clock_app_point), less than CLOCK_HIDDEN_FOR ago (a video, a camera, a game:
-        the point is the app's, and a question there holds the runner)."""
+        finding 7) Not asked of an app whose status bar is known hidden (_clock_hidden: `front`, the front app of the
+        picture read asking, else the app the session read last). (PF2e, the lead's decision 3) Which app's own element
+        answered (Session.clock_app_bundle) is left for the caller: only a whole picture read of the front app marks it
+        (_clock_hidden_mark)."""
         ask = getattr(self.session, "clock_layer", None)
         if not callable(ask):
             return None
         app = getattr(self.session, "app", None)
-        bundle = app[1] if isinstance(app, tuple) else None
+        bundle = front or (app[1] if isinstance(app, tuple) else None)
         if bundle is not None and self._clock_hidden.get(bundle, 0.0) > time.monotonic():
             return None
         holder = _ANSWER_VEIL.get()
@@ -12484,24 +12551,56 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 return None
             holder["clock_asked"] = True
         try:
-            self.session.clock_app_point = False
+            self.session.clock_app_bundle = None
             said = await ask()
         except (ConnectionLost, Refused):
             raise
         except Exception as e:  # noqa: BLE001 - no word: the other signals stand
             self.log(f"clock question: {type(e).__name__}")
             return None
-        if bundle is not None and getattr(self.session, "clock_app_point", False) is True:
-            self._clock_hidden[bundle] = time.monotonic() + CLOCK_HIDDEN_FOR
         return said if isinstance(said, tuple) and len(said) == 2 else None
+
+    def _clock_hidden_mark(self, front: str) -> None:
+        """(PF2d, review PF2c finding 7; PF2e, the lead's decision 3) The status bar of `front` is hidden (no clock
+        question for CLOCK_HIDDEN_FOR) only when the app's own element answered at the clock (Session.clock_app_bundle
+        names `front`) in a whole picture read of it, the front route naming it before and after: never by a slow
+        "nothing" (a layer coming in over a slow app gives one), never by another process's element (Spotlight, Siri),
+        and recorded under the front app, not the app the session read last."""
+        hit = getattr(self.session, "clock_app_bundle", None)
+        if isinstance(hit, str) and hit and hit == front:
+            self._clock_hidden[front] = time.monotonic() + CLOCK_HIDDEN_FOR
 
     def _veil_before(self, view, bundle: str | None) -> "PictureSeen | None":
         """(PF2b, review PF2 finding 1) What a picture answer compares its top band with: the agent's last picture answer
-        of the same app, also when an action with no answer of its own came since (`look: false`, a run's steps)."""
-        for kept in (getattr(view, "picture", None), getattr(view, "picture_before", None)):
+        of the same app, also when an action with no answer of its own came since (`look: false`, a run's steps); (PF2e,
+        the lead's decision 4) else the layer kept across a tree answer since (view.layer_kept: no lines of its own)."""
+        for kept in (getattr(view, "picture", None), getattr(view, "picture_before", None),
+                     getattr(view, "layer_kept", None)):
             if isinstance(kept, PictureSeen) and (bundle is None or kept.bundle == bundle):
                 return kept
         return None
+
+    def _keep_layer(self, view, bundle: "str | None" = None, banner: bool = False) -> None:
+        """(PF2e, the lead's decision 4, review PF2d finding 4) An answer read from the tree ends the agent's picture
+        view, not the layer its last picture answer found: the layer (its lines carried, a hit frame's bottom kept) is
+        kept for the next picture answer to judge by (view.layer_kept, no lines of its own, so nothing is compared with
+        it). `banner`: this tree answer held SpringBoard's banner (a tree cut): the band is kept cut, and no line of it is
+        proven, until the clock's word, as a hit frame's layer is. `look {"elements": "all"}` keeps the carry so."""
+        if view is None:
+            return
+        pic = next((p for p in (getattr(view, "picture", None), getattr(view, "picture_before", None),
+                                getattr(view, "layer_kept", None)) if isinstance(p, PictureSeen)), None)
+        if banner and bundle:
+            reach = veillib.band(self.session.screen)
+            held = max(reach, pic.veil.held if pic is not None and pic.veil is not None else 0.0)
+            view.layer_kept = PictureSeen(bundle, {}, self.control.generation, (),
+                                          veillib.Veil(None, "tree", reach=reach, held=held),
+                                          pic.veiled if pic is not None else (), frozenset(),
+                                          pic.veil_at if pic is not None else time.monotonic(), None)
+            return
+        if pic is not None and pic.veil is not None and (pic.veiled or pic.veil.held):
+            view.layer_kept = PictureSeen(pic.bundle, {}, pic.gen, (), pic.veil, pic.veiled, frozenset(), pic.veil_at,
+                                          None)
 
     @staticmethod
     def _drop_picture(view) -> None:
@@ -12538,10 +12637,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         found = self._veil(lines, picture, before, list(getattr(view, "acted", ()) or ()), clock,
                            typed=self._typed_now(view, bundle), own=self._own_marks(view, bundle),
                            tree=self._tree_said(view, bundle))
-        if picture is not None:
-            # (PF2d, the lead's decision 4) a read that is no answer (a poll of wait_for or of a step's expect, back's or a
-            # {text} touch's read) is a sighting too: a title seen by two polls OWN_AGE s apart is proven
-            self._own_after(view, bundle, lines, found, before)
+        # (PF2d, the lead's decision 4; PF2e, decision 5) a read that is no answer (a poll of wait_for or of a step's
+        # expect, back's or a {text} touch's read) is a read of the chain too (decision 1): a sighting where it shows the
+        # line, and the end of one where it doesn't
+        self._own_after(view, bundle, lines, found, before, judged=picture is not None)
         return found
 
     def _own_now(self) -> float:
@@ -12558,61 +12657,86 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         return got if isinstance(got, tuple) else ()
 
     def _own_marks(self, view, bundle: "str | None") -> "tuple[veillib.Mark, ...]":
-        """(PF2c; PF2d, the lead's decision 4) The marks of the lines proven the app's own top now: seen in this agent's
-        reads of `bundle` with no layer signal, proven by a later sighting OWN_AGE s or more after the first, or seen first
-        that long ago (the sighting now proves it)."""
+        """(PF2c; PF2d, the lead's decision 4; PF2e, decisions 1 and 2) The marks of the lines aged the app's own now: seen
+        at the same place in every read of `bundle` by this agent since their first sighting OWN_AGE s or more ago, with
+        no layer signal, their neighbours too (_own_after keeps only such sightings). _veil proves one only with every
+        line within APPEARED_NEAR of it proven as well (the group)."""
         now = self._own_now()
-        return tuple(own.mark for own in self._own_lines(view, bundle) if own.proven or now - own.first >= OWN_AGE)
+        return tuple(m for own in self._own_lines(view, bundle) if own.proven or now - own.first >= OWN_AGE
+                     for m in (own.mark, *(dataclasses.replace(own.mark, digest=d) for d in own.spellings)))
 
-    def _own_after(self, view, bundle: "str | None", listed: "list[ocr.Seen]", found: "veillib.Veil",
-                   before: "PictureSeen | None") -> None:
-        """(PF2d, the lead's decisions 1 and 4) What a read with a capture teaches of the app's own top (per agent, per
-        app). Unlearned: a sighting whose place a layer signal covers (every line under a whole layer), one that left while
-        the rest of the screen stayed (a banner leaving: compared with the last answer), and one not yet proven that this
-        read doesn't show (it didn't stay; a banner seen once, then the same sender a minute later, review PF2c H3).
-        Learned, only with no layer signal: each line of the band, first seen now, or proven when first seen OWN_AGE s or
-        more ago. The newest OWN_KEEP are kept."""
+    def _own_after(self, view, bundle: "str | None", listed: "list[ocr.Seen]", found: "veillib.Veil | None",
+                   before: "PictureSeen | None" = None, judged: bool = True) -> None:
+        """(PF2d; PF2e, the lead's decisions 1, 2 and 7) What a read of `bundle` teaches of the app's own top (per agent,
+        per app). A sighting stands only while its line stays: a read of the app that doesn't show it at its place ends
+        it, proven or not (decision 2: proof doesn't outlive the line's presence; one letter read otherwise, on a line of
+        MISREAD_MIN characters or more, still shows it: decision 7); so does a layer signal over its place or within
+        APPEARED_NEAR of it; and a whole layer read between (Notification Center, Control Center, the lock screen) ends
+        every sighting of every app (decision 1). Learned, only on a read judged on its capture (`judged`) with no layer
+        signal: each line of the band, first seen now; and (decision 1, the group) a line is as young as its youngest
+        neighbour within APPEARED_NEAR (a second banner brings a new preview under its sender's old line: the sender is
+        seen anew with it). A read with no line below the status bar witnesses nothing. The newest OWN_KEEP are kept.
+        (`before` is no longer used: every read is compared with the sightings themselves.)"""
         if view is None or bundle is None:
             return
+        if found is not None and found.whole:
+            view.own_top = {}  # (decision 1: Notification Center or any whole layer between: every sighting starts again)
+            return
+        if not listed:
+            return  # (PF3d: an empty read witnesses nothing)
         screen = self.session.screen
         now = self._own_now()
-        band = [line for line in listed if veillib.in_band(line, screen)]
-        marks_now = [veillib.mark(line) for line in band]
+        marks_now = [veillib.own_mark(line) for line in listed if veillib.in_band(line, screen)]
 
-        def seen_now(own: OwnLine) -> bool:
-            return any(m.digest == own.mark.digest and veillib._near(m.center(), own.mark.center()) for m in marks_now)
+        def at_place(own: OwnLine, m: "veillib.Mark") -> bool:
+            return veillib.alike(own.mark, m) and veillib.near(own.mark, m)
 
-        kept = list(self._own_lines(view, bundle))
-        if found.whole:
-            digests = {m.digest for m in marks_now}
-            kept = [own for own in kept if own.mark.digest not in digests]
-        else:
-            kept = [own for own in kept
-                    if not any(top <= own.mark.center()[1] <= bottom for top, bottom in found.signs)]
-            if before is not None:
-                base = before.base if before.base is not None else before.lines
-                below = [line for line in base.values() if not veillib.in_band(line, screen)]
-                if veillib.stayed(below, listed, self._same_line, screen):
-                    gone = [m for m in before.band
-                            if not any(n.digest == m.digest and veillib._near(n.center(), m.center()) for n in marks_now)]
-                    kept = [own for own in kept if not any(
-                        g.digest == own.mark.digest and veillib._near(g.center(), own.mark.center()) for g in gone)]
-            kept = [own for own in kept if own.proven or seen_now(own)]
-        if not found.signal and not found.whole:
+        signs = tuple(found.signs) if found is not None else ()
+
+        def under_sign(y: float) -> bool:
+            return any(top - veillib.APPEARED_NEAR <= y <= bottom + veillib.APPEARED_NEAR for top, bottom in signs)
+        kept = [own for own in self._own_lines(view, bundle)
+                if any(at_place(own, m) for m in marks_now) and not under_sign(own.mark.center()[1])]
+        if judged and found is not None and not found.signal:
+            fresh: "list[OwnLine]" = []
             for m in marks_now:
-                at = next((i for i, own in enumerate(kept) if own.mark.digest == m.digest
-                           and veillib._near(own.mark.center(), m.center())), None)
-                if at is None:
-                    kept.insert(0, OwnLine(m, now))
-                elif not kept[at].proven and now - kept[at].first >= OWN_AGE:
-                    kept[at] = OwnLine(kept[at].mark, kept[at].first, True)
+                old = next((own for own in kept if at_place(own, m) and own not in fresh), None)
+                if old is not None and old.mark.digest != m.digest:
+                    # (decision 7: read a letter otherwise, the same sighting; the words as read now are its mark, and
+                    # the earlier readings stay its own: each proves it, a reading never seen before doesn't)
+                    old = OwnLine(m, old.first, old.proven,
+                                  tuple(dict.fromkeys((old.mark.digest, *old.spellings)))[:OWN_SPELLINGS])
+                fresh.append(old if old is not None else OwnLine(m, now))
+            changed = True
+            while changed:  # (the group: one young line makes its neighbours as young)
+                changed = False
+                for i, one in enumerate(fresh):
+                    young = max(other.first for other in fresh
+                                if abs(other.mark.center()[1] - one.mark.center()[1]) <= veillib.APPEARED_NEAR)
+                    if young > one.first:
+                        fresh[i], changed = OwnLine(one.mark, young, False, one.spellings), True
+            kept = [OwnLine(own.mark, own.first, now - own.first >= OWN_AGE, own.spellings) for own in fresh]
         store = view.own_top if isinstance(getattr(view, "own_top", None), dict) else {}
         store[bundle] = tuple(kept[:OWN_KEEP])
         view.own_top = store
 
-    def _tree_said(self, view, bundle: "str | None") -> "tuple[tuple[str, tuple[float, float, float, float]], ...]":
-        """(PF2d, the lead's decision 3) What the app's own elements said where: from this agent's whole tree answers of
-        `bundle` (view.tree_words) and the late tree of it the PF1b checks accept now (_late_for)."""
+    def _own_tree_read(self, view, bundle: "str | None") -> None:
+        """(PF2e, the lead's decision 1) An answer read from the app's tree is a read of the chain too, with no picture: a
+        sighting stands across it only where the tree's own words say its line at its place (a whole tree's, kept by
+        _tree_learn before this); every other one starts again."""
+        if view is None or not bundle:
+            return
+        store = getattr(view, "own_top", None)
+        if not isinstance(store, dict) or not store.get(bundle):
+            return
+        said = self._tree_said(view, bundle)
+        store[bundle] = tuple(own for own in store[bundle] if any(
+            d == own.mark.digest and self._box_holds(rect, own.mark.rect) for d, rect in said))
+
+    def _tree_said(self, view, bundle: "str | None") -> "tuple[tuple[bytes, tuple[float, float, float, float]], ...]":
+        """(PF2d, the lead's decision 3) What the app's own elements said where (keyed digests of their words, never the
+        words: PF2e, review PF2d L10): from this agent's whole tree answers of `bundle` (view.tree_words) and the late
+        tree of it the PF1b checks accept now (_late_for), unless SpringBoard's banner is in it (PF2e, L11)."""
         if bundle is None:
             return ()
         kept = getattr(view, "tree_words", None)
@@ -12620,32 +12744,38 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         late = self._late_for(bundle)
         if late is not None:
             if self._late_words is None or self._late_words[0] is not late:
-                try:
-                    items = ui.elements(late.source, self.session.screen)
-                except Exception:  # noqa: BLE001 - a tree that can't be read says nothing
-                    items = []
+                items: list = []
+                if session_module.BANNER_ID not in (late.source or ""):
+                    try:
+                        items = ui.elements(late.source, self.session.screen)
+                    except Exception:  # noqa: BLE001 - a tree that can't be read says nothing
+                        items = []
                 self._late_words = (late, self._words_of(items))
             words = (*self._late_words[1], *words)
         return words
 
     @staticmethod
-    def _words_of(items: "Iterable[ui.Element]") -> "tuple[tuple[str, tuple[float, float, float, float]], ...]":
-        """The (normalised words, rect) of what each element shows: its label, value (never a secure field's) and
-        placeholder."""
+    def _words_of(items: "Iterable[ui.Element]") -> "tuple[tuple[bytes, tuple[float, float, float, float]], ...]":
+        """The (keyed digest of the normalised words, rect) of what each element shows: its label, value (never a secure
+        field's) and placeholder, whole, and each of its lines when it holds line breaks (PF2e, decision 6). Digests
+        only: nothing of the app's words is kept as text (PF2e, review PF2d L10)."""
         out: list = []
         for e in items:
             rect = getattr(e, "rect", None)
             if not (isinstance(rect, tuple) and len(rect) == 4 and rect[2] > 0 and rect[3] > 0):
                 continue
             for said in (e.label, "" if e.secure else e.value, e.placeholder):
-                norm = ui.norm_text(said or "")
-                if norm and (norm, rect) not in out:
-                    out.append((norm, tuple(float(v) for v in rect)))
+                text = said or ""
+                for part in (text, *(text.splitlines() if "\n" in text else ())):
+                    norm = ui.norm_text(part)
+                    pair = (veillib.digest(norm), tuple(float(v) for v in rect)) if norm else None
+                    if pair is not None and pair not in out:
+                        out.append(pair)
         return tuple(out)
 
     def _tree_learn(self, view, bundle: "str | None", items: "Iterable[ui.Element]") -> None:
         """(PF2d, decision 3) A whole tree answer of `bundle` (the app's own, not SpringBoard's): what its elements say
-        where is kept for the top's proof, the newest TREE_KEEP."""
+        where is kept for the top's proof (digests), the newest TREE_KEEP."""
         if view is None or not bundle or bundle == SPRINGBOARD:
             return
         store = view.tree_words if isinstance(getattr(view, "tree_words", None), dict) else {}
@@ -12654,14 +12784,22 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         view.tree_words = store
 
     @staticmethod
-    def _tree_proves(line: "ocr.Seen", said: "Iterable[tuple[str, tuple[float, float, float, float]]]") -> bool:
-        """(PF2d, decision 3) Do the app's own elements say this line's words at its place: its centre inside an element's
-        frame (TYPED_PAD around it) whose words are the line's, or hold them (a long label read as two lines)?"""
+    def _box_holds(frame: "tuple[float, float, float, float]", box: "tuple[float, float, float, float]") -> bool:
+        """(PF2e, decision 6) Does an element's frame (TYPED_PAD around it) hold the whole of a line's box?"""
+        fx, fy, fw, fh = _grown(tuple(frame), TYPED_PAD)
+        x, y, w, h = box
+        return fx <= x and fy <= y and x + w <= fx + fw and y + h <= fy + fh
+
+    @classmethod
+    def _tree_proves(cls, line: "ocr.Seen", said: "Iterable[tuple[bytes, tuple[float, float, float, float]]]") -> bool:
+        """(PF2d, decision 3; PF2e, decision 6) Do the app's own elements say this line at its place: an element whose
+        label, value or placeholder (or one of its lines) is the line's words whole (never a part of a longer label),
+        and whose frame (TYPED_PAD around it) holds the line's box?"""
         words = ui.norm_text(line.text)
         if not words:
             return False
-        return any(ui._holds(_grown(rect, TYPED_PAD), line.center) and (norm == words or words in norm)
-                   for norm, rect in said)
+        want = veillib.digest(words)
+        return any(d == want and cls._box_holds(rect, tuple(line.rect)) for d, rect in said)
 
     @staticmethod
     def _typed_now(view, bundle: "str | None") -> "list[tuple[tuple[float, float, float, float], str]]":
@@ -12804,15 +12942,16 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                      and not any(veillib.matches_in(line, before.veiled, layer) for line in inside))
             if not stale:
                 regions.append(("witness", box[1], box[1] + box[3]) if box is not None else ("witness", 0.0, reach))
-                if box is not None and box[1] + box[3] > reach:
-                    held = box[1] + box[3]
+                if box is not None:
+                    held = box[1] + box[3]  # (PF2e, decision 4: any hit frame's layer is kept, not only a tall one)
         if (not held and said is None and before is not None and before.veil is not None
-                and before.veil.held > reach):
-            # (PF2d, the lead's decision 7, review PF2c finding 5) a tall layer known from a hit's frame (a timer's banner)
-            # keeps cutting below the band while the clock gives no word (held, the quiet, a poll, landscape); the
-            # clock's own word ends it (clear) or renews it (over)
+                and before.veil.held > 0):
+            # (PF2d, the lead's decision 7, review PF2c finding 5; PF2e, decision 4) a layer known from a hit's frame (a
+            # call's, a timer's banner) or from SpringBoard's banner in a tree answer keeps cutting, down to its bottom,
+            # while the clock gives no word (held, the quiet, a poll, landscape, an app whose clock isn't asked), with no
+            # time release; the clock's own word ends it (clear) or renews it (over)
             held = before.veil.held
-            regions.append(("kept", 0.0, held))
+            regions.append(("kept", 0.0, max(held, reach)))
         band_lines = [line for line in listed if veillib.in_band(line, screen)]
         appeared: list = []
         still = False
@@ -12875,8 +13014,20 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # (a detector's word is said as such; nothing found: "unseen")
             return veillib.Veil(None, regions[0][0] if regions else "unseen", by=by, reach=cut_to, spare=spare_typed,
                                 signs=signs, held=held)
-        proven = [line for line in listed if line.center[1] < cut_to and not in_region(line)
-                  and (veillib.matches(line, own) or line in touched or self._tree_proves(line, tree))]
+        # (PF2d) a line in a detector's region is never proven (a sign wins over every proof)
+        free = [line for line in listed if line.center[1] < cut_to and not in_region(line)]
+        firm = [line for line in free if line in touched or self._tree_proves(line, tree)]
+        aged = [line for line in free if line not in firm and veillib.matches(line, own)]
+        while True:
+            # (PF2e, the lead's decision 1) lines proven by age are proven as a group: one with a line of the band within
+            # APPEARED_NEAR that isn't proven (a second banner's new preview under its sender's old line) is not
+            proven = [*firm, *aged]
+            loose = [line for line in listed if line.center[1] < cut_to and line not in proven and line not in typing]
+            lost = [line for line in aged
+                    if any(abs(other.center[1] - line.center[1]) <= veillib.APPEARED_NEAR for other in loose)]
+            if not lost:
+                break
+            aged = [line for line in aged if line not in lost]
         why = regions[0][0] if regions else veillib.UNPROVEN
         return veillib.Veil(None, why, by=by, reach=cut_to, spare=(*spare_typed, *(tuple(line.rect) for line in proven)),
                             signs=signs, held=held)
@@ -12900,9 +13051,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         unread = read is not None and read.slow and not listed
         # (the lines a read before this one proved the app's own: not one only aged now, whose proof this read would be)
         mine = tuple(own.mark for own in self._own_lines(view, bundle) if own.proven)
-        if picture is not None:  # (an answer whose text wasn't read in time has none: it teaches and forgets nothing)
-            # (PF2d) what this answer teaches of the app's own top, and what it unlearns (a sign, a line that left)
-            self._own_after(view, bundle, listed, found, before)
+        if not unread:  # (an answer whose text wasn't read in time teaches and forgets nothing)
+            # (PF2d) what this answer teaches of the app's own top, and what it unlearns (a sign, a line that left; PF2e:
+            # one with no capture only unlearns)
+            self._own_after(view, bundle, listed, found, before, judged=picture is not None)
         self._shown_veil(found)
         trace.note("veil", {"why": found.why, "cut": len(hidden), "reach": round(found.reach), "whole": found.whole})
         if found.whole or unread:
@@ -12989,6 +13141,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         kept = veiled or VeilKept()
         view.picture = PictureSeen(bundle, dict(lines), gen, kept.band, kept.veil, kept.veiled, covered, kept.veil_at,
                                    kept.base)
+        view.layer_kept = None  # (PF2e: this answer holds the layer now)
         view.picture_before, view.acted = None, []  # (PF2b: this answer is what the next one compares with)
         view.typed_in, view.picture_app, view.picture_owed = [], bundle, False  # (PF3b)
         return app
@@ -13303,9 +13456,15 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             view.left_by_call = False  # (round S2)
             view.tree = getattr(self.session, "last_tree", None)  # (the place is worked out from it, below)
             view.opened = False  # the agent's own look is later than the launch's
-            if self._tier_now() == "full" and not self._bannerish(getattr(self.session, "last_source", None), False):
-                # (PF2d, the lead's decision 3) a whole tree of the app: what its elements say where proves its top
-                self._tree_learn(view, app[1] if isinstance(app, tuple) else None, view.items)
+            named = view.seen_front
+            if (self._tier_now() == "full" and not self._bannerish(getattr(self.session, "last_source", None), False)
+                    and isinstance(app, tuple) and (named is None and not callable(getattr(self.session, "front_state", None))
+                                                    or isinstance(named, session_module.Front)
+                                                    and named.kind == session_module.FRONT_APP and named.app == app[1])):
+                # (PF2d, the lead's decision 3) a whole tree of the app: what its elements say where proves its top;
+                # (PF2e, review PF2d L11) only when the front route named that app, before and after the read (a runner
+                # with no front route at all: by the read's root, as an action's answer)
+                self._tree_learn(view, app[1], view.items)
             return text, image
         try:
             got = await self._read(read)
@@ -13319,6 +13478,12 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return None
         text, image = got
         text, mapped = self._mapped_look(view, text)
+        # (PF2e, the lead's decisions 1 and 4) a tree answer: the layer of the last picture answer is kept (and the band
+        # kept cut when SpringBoard's banner was in this tree), and the sightings stand only where the tree says them
+        app_now = view.app[1] if isinstance(view.app, tuple) else None
+        self._keep_layer(view, app_now, self._bannerish(getattr(self.session, "last_source", None), False))
+        if self._tier_now() == "full":  # (a cut tree's answer reads the picture's text: that read is the chain's)
+            self._own_tree_read(view, app_now)
         view.picture = view.picture_before = None  # (2.1.0) this answer listed elements
         view.picture_app, view.picture_owed = None, False  # (PF3b: no picture owed after it)
         view.typed_in = []  # (PF3c, review PF3b finding 4: an answer ends what the typing explains)
@@ -13358,6 +13523,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             probe[0] = pictured == "probe"
         # (PF1b, review PF1 M7) a late tree is never this answer's: it was read before the action
         picture_before, owed_before = view.picture, (view.picture_app, view.picture_owed, view.typed_in)
+        self._keep_layer(view)  # (PF2e, decision 4: before this answer drops the picture view)
         view.picture = view.picture_before = None  # (this answer lists elements)
         view.picture_app, view.picture_owed = None, False  # (PF3b)
         view.typed_in = []  # (PF3c, review PF3b finding 4)
@@ -13426,6 +13592,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         s.items = view.items = view.shown = up.items
         if not cut and isinstance(snap.app, tuple) and not self._bannerish(getattr(s, "last_source", None), False):
             self._tree_learn(view, snap.app[1], snap.tree.items)  # (PF2d, decision 3: a whole tree of the app)
+        if isinstance(snap.app, tuple):
+            # (PF2e, decisions 1 and 4) SpringBoard's banner in this tree keeps the band cut; the sightings stand only
+            # where the tree says them
+            if session_module.BANNER_ID in (getattr(s, "last_source", None) or ""):
+                self._keep_layer(view, snap.app[1], True)
+            if not cut:  # (a cut tree's answer: its picture's text, if read, is the chain's read)
+                self._own_tree_read(view, snap.app[1])
         view.top_ref, view.app = up.top, snap.app or view.app
         view.alert, view.keyboard = _alert_key(snap.tree.alert), snap.tree.keyboard
         view.read_keyboard = view.keyboard

@@ -135,6 +135,10 @@ class ClientView:
     # (2.1.0 round PF3b, review PF3 finding 7) an action with no answer of its own came since the last picture answer: the
     # next call's targets are judged on a fresh picture read, never on the old one or a tree read
     picture_owed: bool = False
+    # (2.1.0 round PF2e, the lead's decision 4) the system layer the last picture answer found (or SpringBoard's banner in a
+    # tree answer), kept across answers read from the tree (daemon.PictureSeen with no lines): the next picture answer
+    # judges by it (its carried lines, a hit frame's bottom) until the clock's word
+    layer_kept: object | None = None
 
 
 class Controller:
