@@ -913,13 +913,16 @@ def keyboard_in_text(seen: "list[ocr.Seen]", screen: tuple[float, float]) -> boo
     return keys >= 10 or (keys >= 3 and words)
 
 
-def typed_shows(text: str, before: "list[ocr.Seen] | None", after: "list[ocr.Seen]") -> str:
+def typed_shows(text: str, before: "list[ocr.Seen] | None", after: "list[ocr.Seen]",
+                held: "list[str] | None" = None) -> str:
     """(2.0.4) Does the picture after typing show `text` (or its last 8 characters, a long one wraps) more often than before
     it, in the screen's words (Arabic folded): "as typed"? (Part 3, review M1) Else "formatted": with spaces and
     punctuation left out on both sides (a card number regrouped, a phone number in brackets), or, for a secure field, more
     dots than before (bullets, or Vision's full stops). "" when neither. `before` None: the picture before the keys wasn't
     read: the text showing anywhere is enough, but dots count for nothing (CodeRabbit, PR #31: with no picture before, a
-    price's full stop, a menu's dots or a password line already there are no sign that the keys reached a field)."""
+    price's full stop, a menu's dots or a password line already there are no sign that the keys reached a field).
+    `held` (last review L3), with `before` None: the text that already showed (the agent's last answer's picture lines and
+    elements); the text must show more often than there ("John" already in a field is no proof the keys went in)."""
     want = ui.norm_text(text)
     if not want:
         return "as typed"
@@ -927,10 +930,12 @@ def typed_shows(text: str, before: "list[ocr.Seen] | None", after: "list[ocr.See
     def count(seen: "list[ocr.Seen]", part: str, norm: "Callable[[str], str]" = ui.norm_text) -> int:
         return sum(norm(line.text).count(part) for line in seen)
     if before is None:
-        if any(count(after, part) for part in {want, want[-8:]}):
+        def had(part: str, norm: "Callable[[str], str]" = ui.norm_text) -> int:
+            return sum(norm(line).count(part) for line in held or [])
+        if any(count(after, part) > had(part) for part in {want, want[-8:]}):
             return "as typed"
         bare = _bare(text)
-        if bare and any(count(after, part, _bare) for part in {bare, bare[-8:]}):
+        if bare and any(count(after, part, _bare) > had(part, _bare) for part in {bare, bare[-8:]}):
             return "formatted"
         # (CodeRabbit, PR #31, follow-up) dots prove nothing without a picture before the keys: a line of dots already
         # there (a saved password) would pass for keys that reached no field; unverified, never "formatted"
@@ -7756,6 +7761,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         width, height = self.session.screen
         top = STATUS_BAR if height > width else 0.0  # the clock and the battery are the phone's, not the app's
         new = [s for s in seen if s.rect[1] >= top and not _said(s.text, known)]
+        view.picture_seen = list(seen)  # (last review L3) what showed, for a typing whose picture before isn't read
         view.ocr, view.ocr_gen = {f"o{n}": s.center for n, s in enumerate(new, 1)}, gen
         view.ocr_text = {f"o{n}": s.text for n, s in enumerate(new, 1)}
         lines = answer["text"].split("\n")
@@ -8598,7 +8604,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                                        "your last touch went. Nothing was typed; look, then pass a target.")
             inputs = [e for e in view.items if e.role == "input"]
             if not inputs and self._tier_now() != "full":
-                return await self._type_focused(a)  # (2.0) the screen gave no fields: the keys go to the focused one
+                return await self._type_focused(a, view)  # (2.0) the screen gave no fields: the keys go to the focused one
             if not inputs:
                 raise Refused("not_found", "No input on screen")
             if len(inputs) > 1 and sum(e.focused for e in inputs) == 1:
@@ -8717,7 +8723,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
 
 
 
-    async def _type_focused(self, a: dict) -> Noted:
+    async def _type_focused(self, a: dict, view) -> Noted:
         """(2.0) type_text without a target on a screen whose tree was cut short (runner route version 9) and showed no
         field: the keys go to whatever has the keyboard's focus (a field the agent tapped at its point first), as a
         hardware keyboard's would. Nothing can be read of the field: it isn't cleared first, and a saved account's
@@ -8749,8 +8755,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         counted = f"{len(text)} character{'s' if len(text) != 1 else ''}"
         # (2.0.4) the typed text must show in the picture; a return key may have taken the screen elsewhere (nothing to prove)
         # (part 3, M3) at most two reads: one after the keys when `before` was read, else up to two
+        # (last review L3) with no picture before the keys, text that already showed is no proof: the last answer's
+        # picture lines and elements are what showed
+        held = (None if before is not None else
+                [*(line.text for line in view.picture_seen),
+                 *(k for e in view.items for k in (e.label, e.value, e.placeholder) if k)])
         shown = (None if submit or not text
-                 else await self._typed_shows_in_picture(text, before, tries=1 if before is not None else 2))
+                 else await self._typed_shows_in_picture(text, before, tries=1 if before is not None else 2, held=held))
         notes = []
         if shown == "":
             done = Noted(TYPED_UNSEEN.format(counted=counted))
@@ -8783,7 +8794,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return None
         return None if note else seen
 
-    async def _typed_shows_in_picture(self, text: str, before: "list[ocr.Seen] | None", tries: int = 2) -> str | None:
+    async def _typed_shows_in_picture(self, text: str, before: "list[ocr.Seen] | None", tries: int = 2,
+                                      held: "list[str] | None" = None) -> str | None:
         """(2.0.4) Does the picture now show the text that was typed (typed_shows: "as typed", "formatted", or "")? Each read
         waits for one new frame first (the app draws the keys a moment after they are sent; part 3, review M3: no fixed
         pause), at most `tries` reads. `before` None: the picture before the keys wasn't read (the keyboard was known):
@@ -8795,7 +8807,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             after = await self._picture_text_or_none()
             if after is None:
                 return None
-            verdict = typed_shows(text, before, after)
+            verdict = typed_shows(text, before, after, held)
             if verdict:
                 return verdict
         return verdict

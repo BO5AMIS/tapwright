@@ -159,3 +159,44 @@ def test_l2_with_no_back_control_the_apps_language_breaks_the_tie(language, edge
         finally:
             ocr.reader, ocr.available = ocr_reader, ocr_available
     run(go)
+
+
+# ---- L3: with the keyboard known (no picture before the keys), text that already showed is no proof ----
+
+def test_l3_typed_shows_with_held_text_counts_only_more_than_showed():
+    from tapwright import daemon as daemon_module
+    from tapwright import ocr
+
+    def seen(text, y=300):
+        return ocr.Seen(text, (20.0, float(y), 200.0, 20.0), 1.0)
+    assert daemon_module.typed_shows("John", None, [seen("John")], held=["John"]) == ""
+    assert daemon_module.typed_shows("John", None, [seen("John"), seen("John", 400)], held=["John"]) == "as typed"
+    assert daemon_module.typed_shows("5551234567", None, [seen("(555) 123-4567")], held=["(555) 123-4567"]) == ""
+    assert daemon_module.typed_shows("John", None, [seen("John")], held=[]) == "as typed"
+
+
+def test_l3_a_name_already_on_screen_is_said_sent_not_typed():
+    from test_204_type import KEYS
+    from test_daemon import make
+    from test_vision_200 import feed_session
+
+    from tapwright import daemon as daemon_module
+    from tapwright import ocr
+
+    async def go():
+        ocr_reader, ocr_available, late = ocr.reader, ocr.available, daemon_module.LATE_CHANGE_LOOK
+        ocr.reader, ocr.available, daemon_module.LATE_CHANGE_LOOK = None, (lambda: False), 0.0
+        try:
+            s = feed_session()
+            s.last_keyboard = True
+            s.runner_text = [*s.runner_text, ocr.Seen("John", (20.0, 300.0, 100.0, 20.0), 1.0), *KEYS]
+            d = make(s)
+            stop, task = await started(d)
+            await d.run_tool("a", "look", {"screenshot": False})  # (its picture lines hold "John" already)
+            r = await d.run_tool("a", "type_text", {"text": "John", "screenshot": False})
+            assert r["text"].startswith("Sent 4 characters, but the picture doesn't show the text")
+            assert s.typed
+            await finish(stop, task)
+        finally:
+            ocr.reader, ocr.available, daemon_module.LATE_CHANGE_LOOK = ocr_reader, ocr_available, late
+    run(go)
