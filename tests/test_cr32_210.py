@@ -12,11 +12,14 @@ from test_pf5b_210 import PILL, SECRET, TIMER_FRAME
 from test_veil_210 import BELOW, picture
 from test_veil_210b import NOSHOT
 from test_veil_210f import grey, px
+import test_slow_readable_203
 
 from tapwright import daemon as daemon_module
 from tapwright import ocr, ui, veil
 from tapwright import session as session_module
 
+
+state = test_slow_readable_203.state  # (the fixture)
 
 def run(go):
     return asyncio.run(go())
@@ -249,4 +252,36 @@ def test_a_touch_taken_away_answers_with_the_apps_own_picture_never_the_other_ap
         await finish(stop, task)
         assert "image" in r, r["text"]
         assert px(grey(r), 200, 700) > 200  # (the app's own screen, never the other app's black capture)
+    run(go)
+
+
+# ==== 4733607787: a read that opted out of long reads sends none after a cross-app retry either ====
+
+def test_a_short_read_that_names_another_app_sends_no_long_read_when_long_reads_are_off(state):
+    from test_slow_readable_203 import CUT, ITEM, OTHER, SHOP as SHOP_203, WHOLE, ShopRunner, Stream, look, shop
+    from test_vision_200 import _app
+
+    async def go():
+        stream = Stream()
+        s, runner = shop(stream, ShopRunner(stream, answers={}))
+        await look(s, stream)  # Shop: cut, its long try cut: Shop blocked
+        assert runner.budgets() == [3000, 8000] and s.budgets.blocked(SHOP_203)
+        runner.answers = {1500: {**CUT, "tree": _app(OTHER, "Other")}, 3000: {**CUT, "tree": _app(OTHER, "Other")},
+                          8000: {**WHOLE, "tree": _app(OTHER, "Other", [ITEM])}}
+        s.screen_still = lambda: False  # (Shop's plan: the short budget)
+
+        async def mark(check):
+            return b"still", False
+
+        async def across(mark):
+            return True
+        s.still_mark, s.still_across = mark, across
+        stream.now[0] += 20.0
+        token = session_module.LONG_READS.set(False)  # (2.1.0: a look's or an action's read)
+        try:
+            tree = await look(s, stream)
+        finally:
+            session_module.LONG_READS.reset(token)
+        assert runner.budgets()[2:] == [1500, 3000]  # (Other's normal-budget retry, and no 8 s read)
+        assert tree.tier != "full"
     run(go)

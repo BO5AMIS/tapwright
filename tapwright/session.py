@@ -1734,7 +1734,8 @@ class Session:
         if (source is not None and self.last_tier != "full" and budget < normal and cap is None
                 and named is not None and named != bundle):
             # (CodeRabbit, PR #30) whether a long read may follow is the named app's, not the one the read was planned for
-            bundle_long = (self.budgets.long_on and timeout >= long_wait and not NO_LONG.get()
+            # (CodeRabbit, PR #32) and never for a read that opted out of long ones (long_here: LONG_READS, NO_LONG)
+            bundle_long = (self.budgets.long_on and timeout >= long_wait and long_here
                            and (self.budgets.slow(named) or self.budgets.long_try(named)))
             if bundle_long:
                 mark, _ = await self._still_mark(check=False)  # (this read has the normal budget: a long one may follow)
