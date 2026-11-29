@@ -103,17 +103,81 @@ def test_point_taps_on_a_still_screen_that_change_nothing_reopen_the_connection_
     async def go():
         d, hands, wire = _doubt_daemon()
         notes = []
-        for n in range(DOUBT_AFTER):
+        # (2.0.4 last review M2: the lead's rule) the 07:02 run: element taps, then a point tap, all changing nothing;
+        # a point miss counts in a run that already holds an element miss
+        aims = [ui.Target(ref=f"e{n}") for n in range(DOUBT_AFTER - 1)] + [ui.Target(x=140.0, y=300.0)]
+        for n, aim in enumerate(aims):
             await hands.tap(W / 2, H / 2)
             played = (time.monotonic(), hands.connection)
-            point = ui.Target(x=100.0 + 40 * n, y=300.0)  # (taps that change nothing, each at another point)
-            notes.append(await d._judge_hands("tap", played[0] - 1, unchanged, point, played, still_before=True))
+            notes.append(await d._judge_hands("tap", played[0] - 1, unchanged, aim, played,
+                                              still_before=aim.point is not None))
             if n == 0:  # (a drag that moves the screen between them: no proof of the taps' connection)
                 await hands.tap(W / 2, H / 2)
                 played = (time.monotonic(), hands.connection)
                 assert await d._judge_hands("drag", played[0] - 1, landed, None, played) is None
-        assert notes == [None] * (DOUBT_AFTER - 1) + [daemon_module.NOTE_HANDS_REOPENED]
+        assert notes == [None] * (DOUBT_AFTER - 1) + [daemon_module.NOTE_HANDS_REOPENED_TOUCHES]
+        assert "aimed at an element" not in notes[-1]
         assert wire.closed == 1
+    asyncio.run(go())
+
+
+def test_m2_point_taps_alone_on_a_still_canvas_never_reopen_the_connection():
+    """(2.0.4 last review M2) On a map or a board, taps at empty spots that change nothing are often right: point
+    misses alone never add up to the doubt, nor send touches to the runner."""
+    import asyncio
+    import time
+
+    from test_hands import H, W
+
+    from tapwright.daemon import Settled
+    from tapwright.hands import DOUBT_AFTER
+    unchanged = Settled(0.8, False, False, True)
+
+    async def go():
+        d, hands, wire = _doubt_daemon()
+        for n in range(DOUBT_AFTER * 3):
+            await hands.tap(W / 2, H / 2)
+            played = (time.monotonic(), hands.connection)
+            point = ui.Target(x=100.0 + 20 * n, y=300.0)
+            assert await d._judge_hands("tap", played[0] - 1, unchanged, point, played, still_before=True) is None
+        assert hands._unchanged == 0 and wire.closed == 0
+    asyncio.run(go())
+
+
+def test_m2_element_taps_then_a_point_that_changed_late_count_no_point_miss():
+    """(M2) a point tap gets the late look an element tap gets: a change that shows after the settle (a map's place
+    card) is no miss."""
+    import asyncio
+    import time
+
+    from test_204b import _picture
+    from test_hands import H, W
+
+    from tapwright.daemon import Settled
+    from tapwright.hands import DOUBT_AFTER
+    unchanged = Settled(0.8, False, False, True)
+
+    async def go():
+        d, hands, wire = _doubt_daemon()
+        d.settle_expect = 0.4
+        for n in range(DOUBT_AFTER - 1):
+            await hands.tap(W / 2, H / 2)
+            played = (time.monotonic(), hands.connection)
+            assert await d._judge_hands("tap", played[0] - 1, unchanged, ui.Target(ref=f"e{n}"), played) is None
+        before = _picture(200)
+        d.hub.publish(before)
+        since = d.hub.latest
+
+        async def card():
+            await asyncio.sleep(0.2)
+            d.hub.publish(_picture(200, band=(560, 700, 30)))
+        later = asyncio.create_task(card())
+        await hands.tap(W / 2, H / 2)
+        played = (time.monotonic(), hands.connection)
+        assert await d._judge_hands("tap", played[0] - 0.1, unchanged, ui.Target(x=140.0, y=300.0), played,
+                                    still_before=True, since=since) is None
+        await later
+        assert hands._unchanged == DOUBT_AFTER - 1 and wire.closed == 0
     asyncio.run(go())
 
 
@@ -151,7 +215,7 @@ def test_a_point_tap_through_the_tool_is_judged_when_the_screen_stood_still_befo
         def __init__(self):
             self.heard = []
 
-        async def judged(self, changed, key=None, connection=None):
+        async def judged(self, changed, key=None, connection=None, point=False):
             self.heard.append((changed, key))
             return None
 

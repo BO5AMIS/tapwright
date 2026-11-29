@@ -368,7 +368,7 @@ def test_the_verdict_is_of_the_gesture_its_own_action_played_not_of_one_that_cam
         stop, task = await started(d)
         played = []
 
-        async def heard(name, began, done, target=None, played_by=None, still_before=False):
+        async def heard(name, began, done, target=None, played_by=None, still_before=False, since=None):
             played.append(played_by)
             return None
         d._judge_hands = heard

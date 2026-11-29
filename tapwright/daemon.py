@@ -126,6 +126,10 @@ HANDS_EXPECTED = frozenset({"tap", "long_press", "toggle"})  # ... of which thes
 NOTE_HANDS_REOPENED = ("the last touches aimed at an element changed nothing on the screen (the phone acknowledges a "
                        "touch either way), so the touch connection may not be reaching the screen: it was opened "
                        "again. If this touch should have changed something, look, then repeat it.")
+# (2.0.4 last review M2) the same, when the run of touches that changed nothing held taps at points the agent chose
+NOTE_HANDS_REOPENED_TOUCHES = ("the last touches changed nothing on the screen (the phone acknowledges a touch either "
+                               "way), so the touch connection may not be reaching the screen: it was opened again. If "
+                               "this touch should have changed something, look, then repeat it.")
 NOTE_HANDS_RUNNER = ("touches from this computer still change nothing on the screen, also after the touch connection "
                      "was opened again: to be safe, touches go through the runner on the phone for a while (10 minutes "
                      "the first time; slower, about 0.3 s each). If this touch should have changed something, look, "
@@ -5274,7 +5278,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # cap), not a change seen; the answer's words come from the read after it (phone 2026-11-29 07:03:00)
             self.log(f"trace {name} settle {done.seconds:.2f} s, changed={done.changed}, still={done.still}")
         if (doubt := await self._judge_hands(name, box.get("began"), done, target, box.get("hands"),
-                                             still_before=bool(box.get("still_before")))) is not None:
+                                             still_before=bool(box.get("still_before")), since=mark[1])) is not None:
             notes = [*notes, doubt]
         if done.capped:
             notes = [*notes, NOTE_CAPPED.format(cap=settle)]
@@ -7461,7 +7465,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
 
     async def _judge_hands(self, name: str, began: float | None, done: Settled, target: "ui.Target | None" = None,
                            played: "tuple[float | None, int | None] | None" = None,
-                           still_before: bool = False) -> str | None:
+                           still_before: bool = False, since: "Frame | None" = None) -> str | None:
         """After the settle of a touchscreen gesture the hands played (`played`: Session.hands_at and
         Session.hands_connection as this action left them while it held its turn; the time is from this call): tell
         the hands whether the touch landed (Hands.judged), and give the note for the answer when they doubt their
@@ -7482,7 +7486,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
 
         (2.0.4 part 3, the lead) A tap at a point the agent chose counts against the connection when the screen stood
         still before it (`still_before`) and after it: the phone, 2026-11-29 07:02, a driver's mix of element taps and
-        one point tap on a still screen never added up to the doubt while taps stopped landing and drags still moved."""
+        one point tap on a still screen never added up to the doubt while taps stopped landing and drags still moved.
+        (Last review M2) Such a miss counts only in a run that already holds a miss aimed at something (Hands.judged),
+        and only after the late look an element tap gets (EXPECT_CHANGE_WAIT from the touch, then one frame more):
+        a map's place card or a game's turn that shows after 0.8 s is no miss. `since`: the picture as it went out."""
         hands = getattr(self.session, "hands", None)
         at, connection = played if played is not None else (None, None)
         if name not in HANDS_GESTURES or hands is None or began is None or at is None or at < began:
@@ -7493,7 +7500,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # moving screen (a canvas's own animation may be what changed), still says nothing, either way
             if done.changed or not done.still or self._fed_by_video():
                 return None
+            if getattr(hands, "aimed_miss", True) and since is not None \
+                    and await self._changed_by(since, began + self.settle_expect):
+                return None  # (M2: the late look; only when the miss would count, so no time added otherwise)
+            point_miss = True
             aimed = True
+        else:
+            point_miss = False
         if name not in HANDS_EXPECTED or target is None or not aimed:
             return None
         if done.changed and done.still:
@@ -7508,17 +7521,31 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         else:
             key = (name, "point", round(target.point[0]), round(target.point[1]))
         try:
-            verdict = await hands.judged(landed, key, connection)
+            verdict = await (hands.judged(landed, key, connection, point=True) if point_miss
+                             else hands.judged(landed, key, connection))
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
             self.log(f"hands: judging a touch failed: {type(e).__name__}: {e}")
             return None
         if verdict == "reopened":
-            return NOTE_HANDS_REOPENED
+            return NOTE_HANDS_REOPENED_TOUCHES if getattr(hands, "doubt_by_points", False) else NOTE_HANDS_REOPENED
         if verdict == "runner":
             return NOTE_HANDS_RUNNER
         return None
+
+    async def _changed_by(self, since: Frame, until: float) -> bool:
+        """(2.0.4 last review M2) Does a fresh frame unlike `since` come by `until` (time.monotonic), or the one frame
+        after it (_changed_late)? The late look an element tap's settle gives, for a point tap's verdict."""
+        hub = self.hub
+        while True:
+            latest = hub.latest
+            if (latest is not None and latest is not since and hub.now_ms() - latest.at <= FRESH_FRAME * 1000
+                    and not self._alike(since, latest)):
+                return True
+            left = until - time.monotonic()
+            if left <= 0 or await hub.next_after(latest.seq if latest is not None else 0, timeout=left) is None:
+                return await self._changed_late(since)
 
     @staticmethod
     def _some_element_shows(view, target: ui.Target) -> bool:
