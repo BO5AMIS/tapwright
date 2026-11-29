@@ -476,3 +476,51 @@ def test_3b_a_screen_still_as_it_was_is_no_visible_change():
         assert changes.NO_CHANGE in r["text"]
         await finish(stop, task)
     run(go)
+
+
+# ---- CodeRabbit, PR #31: after the wait for a moving target, the touch goes where a read after it has the target ----
+
+def _moving_then(d, s, moved_to=None):
+    """The wait saw the target move (still moving at the bound); meanwhile the button went to `moved_to` (None: it stayed)."""
+    async def steady(rect):
+        if moved_to is not None:
+            s.tree = [button("e1", "Done", rect=moved_to)]
+        return False
+    d._target_steady = steady
+
+
+@pytest.mark.parametrize("moved_to", [None, (100, 300, 200, 44)])
+def test_a_target_that_moved_during_the_wait_is_read_again_and_never_touched_where_it_was(moved_to):
+    async def go():
+        d, s = _steady_daemon()
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        _moving_then(d, s, moved_to)
+        s.calls.clear()
+        if moved_to is None:
+            await d.run_tool("a", "tap", {"target": {"ref": "e1"}, "look": False})
+            assert s.tap_points == [(200.0, 622.0)]  # (the read after the wait has it where it was aimed)
+        else:
+            with pytest.raises(Refused) as e:
+                await d.run_tool("a", "tap", {"target": {"ref": "e1"}, "look": False})
+            assert e.value.code == "stale" and "moved while the touch waited" in str(e.value)
+            assert s.tap_points == []  # (never at the old centre, 200,622)
+        assert "refresh" in s.calls  # (read again after the wait)
+        await finish(stop, task)
+    run(go)
+
+
+def test_a_target_steady_at_once_is_not_read_again():
+    async def go():
+        d, s = _steady_daemon()
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+
+        async def steady(rect):
+            return True  # (no new frame came: it stood at once)
+        d._target_steady = steady
+        s.calls.clear()
+        await d.run_tool("a", "tap", {"target": {"ref": "e1"}, "look": False})
+        assert s.tap_points == [(200.0, 622.0)] and "refresh" not in s.calls
+        await finish(stop, task)
+    run(go)

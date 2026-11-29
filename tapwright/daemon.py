@@ -182,6 +182,10 @@ TARGET_STILL_PAD = -2.0
 # (2.0.4, the drivers: a selection's checkmark showed after the 1.5 s) an element touch that changed nothing has the
 # picture compared once more as its answer is made: the next frame, waited for at most this long
 LATE_CHANGE_LOOK = 0.25
+# (CodeRabbit, PR #31) the read after the wait for a moving target doesn't have it where it was aimed
+TARGET_MOVED = ("the target moved while the touch waited for it to stand still: it isn't where your list has it now. "
+                "The touch wasn't made (a scroll or keyboard close on the way may have been); look again, then aim "
+                "again.")
 NOTE_MOVING = ("Note: the target was still moving when the {touch} went out, so the app may not have taken it yet. If "
                "nothing happened, {touch} it once more.")
 NOTE_CAPPED = ("the screen was still changing after {cap:g} s (an animation or video); "
@@ -4918,7 +4922,15 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 # (2.0.4, drivers' 3a) a button that just appeared may not take touches while it still moves in
                 rect = self._aimed_rect(use, s.items)
                 if rect is not None:
-                    box["moving"] = (await self._target_steady(rect)) is False
+                    seen_before = self.hub.latest
+                    steady = await self._target_steady(rect)
+                    box["moving"] = steady is False
+                    if steady is False or (steady and self.hub.latest is not seen_before):
+                        # (CodeRabbit, PR #31) the picture moved there while the touch waited: the list it was aimed
+                        # with is from before. Read again; the touch goes only where that read still has the target
+                        await self._aimed_again(view, use, rect)  # (its app in front is checked below, as every read's)
+                        own = self._read_root[0] if self._read_root is not None else None
+                        box["app"] = self._meant_app(view, own)
             box["mark"] = self._mark()  # where the stream stands as the gesture goes out
             trace.baseline(box["mark"][1])
             trace.mark("resolved")
@@ -10433,6 +10445,15 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         except Refused:
             return None
         return None if isinstance(found, tuple) else found.rect
+
+    async def _aimed_again(self, view, target: ui.Target, rect: tuple[float, float, float, float]) -> None:
+        """(CodeRabbit, PR #31) After the wait for a moving target (_target_steady): read the screen again, and refuse
+        `stale` unless the target is where it was aimed (the same frame within a point). The touch, its hit test, the
+        hosted proof and the session's tap all resolve from that read's list (s.items), never from the one before."""
+        await self._silent_read(view)
+        now = self._aimed_rect(target, self.session.items)
+        if now is None or not ui._same_rect(now, rect):
+            raise Refused("stale", TARGET_MOVED)
 
     async def _target_steady(self, rect: tuple[float, float, float, float]) -> bool | None:
         """(2.0.4, drivers' 3a) Has the picture around `rect` stood still for TARGET_STILL_SPAN (the kept frames
