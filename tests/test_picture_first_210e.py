@@ -285,7 +285,8 @@ def test_after_opening_an_app_never_read_the_tree_decides():
 
 def test_a_banners_line_inside_the_typed_fields_box_is_cut():
     """Run Z5: typing into the search field, a banner's title and its second line (over the field) appear with the typed
-    text: the typed text is listed, the banner's lines are cut."""
+    text: the banner's lines are cut. (PF3d, the lead's decision 2: the group rule has the last word) the typed text,
+    within APPEARED_NEAR of the banner's line, is cut with them; with only the banner's title far above it, it is listed."""
     async def go():
         s = ActSession()
         keys_up(s)
@@ -298,10 +299,14 @@ def test_a_banners_line_inside_the_typed_fields_box_is_cut():
         body = ocr.Seen("Your code is 481 207", (30.0, 106.0, 250.0, 18.0), 1.0)
         listed = [title, LINES[1], typed, body, LINES[2], *KEYS]
         found = d._veil(listed, picture(None), view.picture, [], typed=[(FIELD, "milk")])
-        assert found.signal and found.covers(title.rect) and found.covers(body.rect) and not found.covers(typed.rect)
+        assert found.signal and found.covers(title.rect) and found.covers(body.rect) and found.covers(typed.rect)
         # (a text view's frame: its box alone spares nothing, and the appeared-text rule still finds the banner)
         found = d._veil(listed, picture(None), view.picture, [], typed=[((0.0, 50.0, 400.0, 500.0), "milk")])
-        assert found.signal and found.covers(title.rect) and found.covers(body.rect) and not found.covers(typed.rect)
+        assert found.signal and found.covers(title.rect) and found.covers(body.rect) and found.covers(typed.rect)
+        # (the banner's title alone, 56 pt above the typed line: the typed text is the agent's own)
+        found = d._veil([title, LINES[1], typed, LINES[2], *KEYS], picture(None), view.picture, [],
+                        typed=[(FIELD, "milk")])
+        assert found.signal and found.covers(title.rect) and not found.covers(typed.rect)
         await finish(stop, task)
     run(go)
 
@@ -325,8 +330,13 @@ def test_a_text_views_frame_lets_no_banner_line_into_the_answer():
             return done
         s.type_text = type_text
         r = await d.run_tool("a", "type_text", {"text": "milk", "screenshot": False})
-        assert '"milk"' in r["text"] and "481" not in r["text"] and '"Bank"' not in r["text"]
+        assert "481" not in r["text"] and '"Bank"' not in r["text"]
         assert daemon_module.VEIL_APPEARED in r["text"]  # (PF2d, review PF2c L13: the appeared lines' note)
+        # (PF3d, the lead's decision 2) the typed text right below the banner's line is cut with its group, and the first
+        # line says it was hidden, not missing (never "type again")
+        assert '"milk"' not in r["text"]
+        assert r["text"].startswith("Typed 4 characters into the field with the keyboard's focus, but lines of a "
+                                    "notification or another layer came beside it"), r["text"]
         got = await call(d, "tap", {"target": {"text": "Your code is 481 207"}, "dry_run": True})
         assert got[0] == "not_found"
         await finish(stop, task)

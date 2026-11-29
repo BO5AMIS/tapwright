@@ -846,6 +846,7 @@ KEYS_ROW_PAD = 20.0
 # its height): with a field focused and no keys read in the picture, a picture-aimed tap there may press a key
 KEYS_AREA = 0.6
 TYPED_PAD = 8.0  # (PF3b, review PF3 finding 6) points around the field typed into whose new text the typing explains
+TYPED_SHORT = 3  # (PF3d, the lead's decision 2) a typed text shorter than this explains a line only when it is the line
 # A switch element this many times wider than tall is a whole row (label and control): toggle touches the control,
 # SWITCH_FROM_RIGHT points in from its right end (half an iOS switch, 63 pt wide), not the label in the middle
 WIDE_SWITCH, SWITCH_FROM_RIGHT = 3.0, 32.0
@@ -1625,12 +1626,17 @@ class PictureTyped(Noted):
     # (PF3c, review PF3b finding 5) the typed field's frame as the runner gave it: its lines always count (_typing_lines)
     field: "tuple[float, float, float, float] | None" = None
 
-    def verdict(self, seen: "list[ocr.Seen]") -> str:
+    def verdict(self, seen: "list[ocr.Seen]", uncut: "list[ocr.Seen] | None" = None) -> str:
         """The first line once the picture after the keys is read (`seen`: as `before`, the status bar and the keyboard
-        left out on both sides, review PF3 finding 11): unchanged when it shows the text, else "Sent…, but"."""
+        left out on both sides, review PF3 finding 11): unchanged when it shows the text, else "Sent…, but". (PF3d, the
+        lead's decision 2) `uncut`: the same lines before a system layer's cut, when it cut any: the text that shows only
+        there was hidden with a layer's lines (the group rule), so it isn't said to be missing."""
         if not self.text or typed_shows(self.text, list(self.before), seen):
             return str(self)
         count = f"{len(self.text)} character{'s' if len(self.text) != 1 else ''}"
+        if uncut is not None and typed_shows(self.text, list(self.before), uncut):
+            return (f"Typed {count} into {self.where}, but lines of a notification or another layer came beside it, so "
+                    "this answer hides the text with them. Look again in a few seconds; don't type it again.")
         return (f"Sent {count} to {self.where}, but the text doesn't show in the picture: the keys may have gone nowhere "
                 "(this screen's elements weren't read). Look, then tap the field and type again.")
 
@@ -5208,6 +5214,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # (2.1.0 round PF3) the agent's last answer came from the picture of an app proven slow (AppSpeed): type_text,
             # toggle and scroll aimed by a point (an o ref is one by now), and a scroll to a text, are aimed by the picture
             # in their handlers, with no tree read here (_pictured)
+            await self._probe_owed(view, name)
             box["pictured"] = self._pictured(view)
             _PICTURED.set(box["pictured"] or "")  # (PF3b, review PF3 L18: decided once for the whole action)
             by_picture = (box["pictured"] is not None and name in PICTURE_TOOLS and target is not None
@@ -9159,7 +9166,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         target = a.get("target")
         text, submit, replace = str(a["text"]), bool(a.get("submit", False)), bool(a.get("replace", True))
         count = f"{len(text)} character{'s' if len(text) != 1 else ''}"
-        clear = replace and bool(text)
+        # (PF3d, review PF3c L9) an empty text with `replace` clears the field, as on the tree path (R179 M3)
+        clear = replace
         if accountlib.mentions(text):
             raise Refused("not_found", PICTURE_NO_ACCOUNT)
         if (typed_secure := _TYPED_SECURE.get()) is not None:
@@ -9168,13 +9176,15 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         aimed_words = _app_words(view.aimed_app if isinstance(view.aimed_app, tuple) and view.aimed_app[1] == pictured
                                  else (self._app_named(pictured), pictured))
         if target is None:
-            front = await self._front_state_now()
-            if front is None or front.kind != session_module.FRONT_APP or front.app != pictured:
-                raise Refused("stale", f"{self._front_words(front)}, not {aimed_words}, where your last touch went. "
-                                       "Nothing was typed; look, then pass a target.")
             before = await self._picture_text_or_none()
             if before is None or not keyboard_in_text(before, s.screen):
                 raise Refused("not_actionable", KEYBOARD_NOT_SHOWN)
+            # (PF3d, review PF3c L6) the front is asked after the picture read, right before the clear and the keys; (L3)
+            # the process list's guess is no answer; (L11) said as after a tap
+            front = await self._front_state_now()
+            if not self._front_is(front, pictured):
+                raise Refused("stale", f"{self._front_said(front)}, not {aimed_words}, where your last touch went. "
+                                       "Nothing was typed; look, then pass a target.")
             await self._last_checks("type_text", a, None, hit=False, police=False)
             self._dry(a, f"Would type {count} into the field with the keyboard's focus (read from the picture).")
             focus = await self._focused_field(None, clear=clear)
@@ -9184,9 +9194,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if clear and not focus.cleared:
                 raise Refused("not_actionable", "no_action: " + PICTURE_NOT_CLEARED.format(where="The field", tap=""))
             self._typed_into(view, focus.rect, text, pictured)
-            await s.type_text(text, replace=False, submit=submit)
-            done = PictureTyped(f"Typed {count}" + (" and pressed return" if submit else "")
-                                + " into the field with the keyboard's focus (read from the picture).")
+            if text or submit:
+                await s.type_text(text, replace=False, submit=submit)
+            done = PictureTyped(self._typed_words(count, text, submit) + " the field with the keyboard's focus (read from "
+                                "the picture).")
             done.text, done.before, done.where = ("" if submit else text), tuple(self._typing_lines(before, focus.rect)), \
                 "the field with the keyboard's focus"
             done.field = focus.rect
@@ -9198,12 +9209,18 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         handed = before is not None
         if before is None:
             before = await self._picture_text_or_none()
+        if before is not None and not self._picture_lines(before):
+            # (PF3d, review PF3c L4) a read with no line below the status bar (a black frame as a sheet comes, a capture the
+            # phone blanks) witnesses nothing: the keyboard isn't known down by it
+            before = None
         keys_top = keys_top_in_text(before, s.screen) if before is not None else None
         down = await self._keys_before(before, keys_top)
         if handed and down is False and keys_top is None:
             # (PF3c, review PF3b L6) a field has the focus and the lines the o ref's check read show no keys: they may be
             # from before the keyboard came (a step before brought it). Read again
             before = await self._picture_text_or_none()
+            if before is not None and not self._picture_lines(before):
+                before = None
             keys_top = keys_top_in_text(before, s.screen) if before is not None else None
         if down is not True and before is None:
             # (the keyboard may be up, and nothing tells whether the point is one of its keys: a tap there would type)
@@ -9216,13 +9233,18 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 # (PF3c decision 5) the field with the keyboard's focus: a point inside its frame is the field's, and its
                 # own lines are no suggestion bar
                 field_box = (await self._focused_field(None, clear=False)).rect
-            if y >= self._keys_cover(before, field_box) and not (field_box is not None and ui._holds(field_box, (x, y))):
+            # (PF3d, the lead's decision 1) only the part of its frame above the keyboard: never a key, nor the bar
+            above = self._field_over_keys(field_box, before)
+            if y >= self._keys_cover(before, field_box) and not (above is not None and ui._holds(above, (x, y))):
                 raise Refused("not_actionable", f"covered: {where} is on the keyboard in the picture (a key or its "
                                                 "suggestions, not a field); close the keyboard or scroll the field above it "
                                                 "first. Nothing was touched or typed.")
-        elif down is False and y >= KEYS_AREA * s.screen[1]:
-            raise Refused("not_actionable", f"no_action: a field has the keyboard's focus but the picture shows no keys, so "
-                                            f"{where} may be one of its keys. Nothing was touched or typed; look again.")
+        elif down is not True and y >= KEYS_AREA * s.screen[1]:
+            # (PF3d, review PF3c L5) a field may have the focus (the runner says so, or can't say) and the picture shows no
+            # keys: nothing tells whether the point is one of them
+            raise Refused("not_actionable", f"no_action: a field {'has' if down is False else 'may have'} the keyboard's "
+                                            f"focus but the picture shows no keys, so {where} may be one of its keys. "
+                                            "Nothing was touched or typed; look again.")
         await self._last_checks("type_text", a, None, hit=False, police=False)
         self._dry(a, f"Would tap {where} and type {count} into the field there (read from the picture).")
         await s.tap(ui.Target(x=x, y=y))
@@ -9250,10 +9272,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             raise Refused("not_actionable", "no_action: " + PICTURE_NOT_CLEARED.format(where=f"The field at {where}",
                                                                                       tap=tap_made))
         frame = focus.rect if focus.proven is True else None
-        self._typed_into(view, frame if frame is not None else self._line_box(before, (x, y)), text, pictured)
-        await s.type_text(text, replace=False, submit=submit)
-        done = PictureTyped(f"Typed {count}" + (" and pressed return" if submit else "")
-                            + f" into the field at {where} (read from the picture).")
+        if frame is None:
+            # (PF3d, review PF3c L10) no frame from the runner: the tapped line's box, as the picture showed the field
+            frame = self._line_box(before, (x, y))
+        self._typed_into(view, frame, text, pictured)
+        if text or submit:
+            await s.type_text(text, replace=False, submit=submit)
+        done = PictureTyped(self._typed_words(count, text, submit) + f" the field at {where} (read from the picture).")
         done.text, done.before, done.where = ("" if submit else text), tuple(self._typing_lines(shown, frame)), \
             f"the field at {where}"
         done.field = frame
@@ -9264,16 +9289,36 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         (a tap may open another app, or a system sheet with a field, whose keyboard is up within the wait), and in
         personal mode a given one; else `stale`, nothing typed (nothing cleared)."""
         front = await self._front_state_now()
-        given = _GIVEN.get()
-        if (front is not None and front.kind == session_module.FRONT_APP and front.app == pictured
-                and (given is None or pictured in given)):
+        if self._front_is(front, pictured):
             return
-        if (front is not None and front.kind == session_module.FRONT_APP and given is not None
-                and front.app not in given):
-            said = "Another app is in front now"  # (personal mode: an app not given is never named)
-        else:
-            said = self._front_words(front)
-        raise Refused("stale", PICTURE_FRONT_MOVED.format(front=said, app=aimed_words, where=where))
+        raise Refused("stale", PICTURE_FRONT_MOVED.format(front=self._front_said(front), app=aimed_words, where=where))
+
+    @staticmethod
+    def _front_is(front: "session_module.Front | None", pictured: str) -> bool:
+        """(PF3c decision 2; PF3d, review PF3c L3) The front route names `pictured` in front, not the process list's guess
+        (it never has SpringBoard: a sheet over the app reads as the app), and in personal mode it is a given app."""
+        given = _GIVEN.get()
+        return (front is not None and front.kind == session_module.FRONT_APP and not front.guessed
+                and front.app == pictured and (given is None or pictured in given))
+
+    def _front_said(self, front: "session_module.Front | None") -> str:
+        """(PF3d, review PF3c L11) What is in front, as the typing's refusals say it: an app by its name and bundle id (as
+        the gate says it), never an app not given in personal mode, and a guess as no answer."""
+        given = _GIVEN.get()
+        if front is not None and front.kind == session_module.FRONT_APP:
+            if front.guessed:
+                return "The phone couldn't say which app is in front now (only a guess from its process list)"
+            if given is not None and front.app not in given:
+                return "Another app is in front now"  # (personal mode: an app not given is never named)
+            return f"{_app_words((self._app_named(front.app), front.app))} is in front now"
+        return self._front_words(front)
+
+    @staticmethod
+    def _typed_words(count: str, text: str, submit: bool) -> str:
+        """The start of a picture typing's answer, up to "into" (PF3d, review PF3c L9: an empty text only cleared)."""
+        if not text:
+            return "Cleared" + (" and pressed return in" if submit else "")
+        return f"Typed {count}" + (" and pressed return" if submit else "") + " into"
 
     def _o_ref_lines(self) -> "list[ocr.Seen] | None":
         """(PF3b, review PF3 L18) The picture's text the o ref's check of this call read a moment ago (no second read), when
@@ -9318,13 +9363,36 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
     def _keys_cover(self, seen: "list[ocr.Seen]", field: "tuple[float, float, float, float] | None" = None) -> float:
         """(PF3c, review PF3b finding 5, the lead's decision 5) Where the keyboard begins in the picture: KEYS_BAR above its
         first row of keys when a line lies in that band that is no field's (the suggestion bar's words: not inside
-        `field`, the focused field's frame), else KEYS_ROW_PAD above the row (a keyboard with no bar). +inf: no keys."""
+        `field`, the focused field's frame), else KEYS_ROW_PAD above the row (a keyboard with no bar). +inf: no keys.
+        (PF3d, the lead's decision 1) `field` as the runner gave it: one that runs on into the keys (a text view laid out
+        under the keyboard) can't tell the bar from itself, so the bar is taken to be there, words or none."""
         top = keys_top_in_text(list(seen), self.session.screen)
         if top is None:
             return math.inf
+        if field is not None and field[1] + field[3] > top:
+            return top - KEYS_BAR
+        field = self._field_over_keys(field, seen)
         bar = [line for line in seen if top - KEYS_BAR <= line.center[1] < top
                and not (field is not None and ui._holds(field, line.center))]
         return top - (KEYS_BAR if bar else KEYS_ROW_PAD)
+
+    def _field_over_keys(self, field: "tuple[float, float, float, float] | None",
+                         seen: "Iterable[ocr.Seen]") -> "tuple[float, float, float, float] | None":
+        """(PF3d, review PF3c finding 1, the lead's decision 1) The focused field's frame as far as it lies above the
+        keyboard measured in `seen`: cut at KEYS_ROW_PAD above the keys' first row (a field right above a keyboard with
+        no bar keeps its whole frame there), and, when the frame runs on into the keys (a text view laid out under the
+        keyboard: its lower part can't be told from the suggestion bar), cut at KEYS_BAR above the row. So neither a key
+        nor the bar's word is ever the field's. None: no frame, or nothing of it left above."""
+        if field is None:
+            return None
+        top = keys_top_in_text(list(seen), self.session.screen)
+        if top is None:
+            return field
+        end = field[1] + field[3]
+        bottom = min(end, top - (KEYS_BAR if end > top else KEYS_ROW_PAD))
+        if bottom <= field[1]:
+            return None
+        return (field[0], field[1], field[2], bottom - field[1])
 
     def _typing_lines(self, seen: "list[ocr.Seen]",
                       field: "tuple[float, float, float, float] | None" = None) -> "list[ocr.Seen]":
@@ -9334,6 +9402,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         keyboard with no bar holds the typed text."""
         lines = self._picture_lines(seen)
         cover = self._keys_cover(list(seen), field)
+        field = self._field_over_keys(field, seen)
         return [line for line in lines if line.center[1] < cover or (field is not None and ui._holds(field, line.center))]
     @staticmethod
     def _front_words(front: "session_module.Front | None") -> str:
@@ -9345,6 +9414,20 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if front.kind == session_module.FRONT_OVER:
             return "The system is over the app now (an alert, a banner or a panel)"
         return f"{front.app} is in front now"
+
+    async def _text_in_front(self, pictured: "str | None", done: str) -> "list[ocr.Seen] | None":
+        """(PF3d, review PF3c L7) The picture's text (_picture_text_or_none) read between two front questions that both
+        name `pictured` (_front_is); else `stale`, `done` saying what this call did so far. No app: the read alone."""
+        if not pictured:
+            return await self._picture_text_or_none()
+        front = await self._front_state_now()
+        if self._front_is(front, pictured):
+            seen = await self._picture_text_or_none()
+            front = await self._front_state_now()
+            if self._front_is(front, pictured):
+                return seen
+        raise Refused("stale", f"{self._front_said(front)}, not {_app_words((self._app_named(pictured), pictured))}, "
+                               f"where your last look was. {done}; look again.")
 
     async def _picture_text_or_none(self) -> "list[ocr.Seen] | None":
         """(2.0.4) The picture's text read now inside the caller's turn, or None when it can't be read (no reader, or a note
@@ -9616,9 +9699,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         x0, y0, x1, y1 = ui.scroll_area_points(direction, (0.0, 0.0, *s.screen), 0.6, (top, bottom))
         loop = asyncio.get_running_loop()
         began, drags, previous, note = loop.time(), 0, self._mark()[1], ""
+        pictured = self._pictured_now(view)
         try:
             while True:
-                seen = await self._picture_text_or_none()
+                # (PF3d, review PF3c L7) each read between two front questions, as wait_for's poll: never another app's
+                # text said as this one's
+                seen = await self._text_in_front(pictured, "Nothing was touched" if not drags else
+                                                 f"The screen was dragged {drags} time{'s' if drags != 1 else ''}")
                 if seen is None:
                     raise Refused("not_actionable", f"no_action: the picture's text can't be read now, so \"{said}\" can't be "
                                                     "looked for" + (f" (after {drags} drags)" if drags else "")
@@ -10932,6 +11019,17 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 return by_look
             await self._silent_read(view)
             read_once = True
+            # (PF3d, review PF3c L7) the one read must be of the app pictured: another app's switch is never said
+            # "already" anything (nor touched: the gate would refuse it)
+            pictured = self._pictured_now(view)
+            root = (getattr(self, "_read_root", None) or (None,))[0]
+            named = root[1] if isinstance(root, tuple) and len(root) == 2 and root[1] else None
+            # (a read that names no app: the front route is asked instead)
+            read = (session_module.Front(session_module.FRONT_APP, named) if named is not None
+                    else await self._front_state_now() if pictured else None)
+            if pictured and not self._front_is(read, pictured):
+                raise Refused("stale", f"{self._front_said(read)}, not {_app_words((self._app_named(pictured), pictured))}, where your "
+                                       "last look was. Nothing was touched; look again.")
         if target.point is not None:
             x, y = target.point
             found = ui.at_point(view.items, target.point, "switch")
@@ -12181,6 +12279,30 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 return app
         return None
 
+    async def _probe_owed(self, view, name: str) -> None:
+        """(PF3d, the lead's word on review PF3c L8) After this agent's own `open_app`/`open_url` with `look: false` the
+        owed picture follows the app in front (_pictured); one never read gets PF1b's PROBE_MS first read here too, before
+        the action decides its rules: cut, the app is slow and its picture's rules apply; whole, its tree's, as a look's
+        probe decides. Not for the tools that need no list of the app (SEEN_EXEMPT)."""
+        if name in SEEN_EXEMPT or getattr(view, "picture", None) is not None or not getattr(view, "picture_owed", False):
+            return
+        front = getattr(view, "seen_front", None)
+        app = (front.app if isinstance(front, session_module.Front) and front.kind == session_module.FRONT_APP
+               else None)
+        speed = getattr(self.session, "speed", None)
+        if (not isinstance(app, str) or not app or not self._picture_ready()
+                or not isinstance(speed, session_module.AppSpeed) or speed.known(app)):
+            return
+        capped = session_module.READ_CAP.set(PROBE_MS)
+        try:
+            await self.session.snapshot()
+        except (ConnectionLost, Refused):
+            raise
+        except Exception as e:  # noqa: BLE001 - no record learned: the app stays unknown (its tree's rules, as before)
+            self.log(f"probe of {app}: {type(e).__name__}: {self._redact(str(e))[:160]}")
+        finally:
+            session_module.READ_CAP.reset(capped)
+
     def _pictured_now(self, view) -> str | None:
         """(PF3b, review PF3 L18) The decision act made for this action (_PICTURED), so a read inside it that turns the app
         fast changes nothing halfway; asked anew outside an action."""
@@ -12604,8 +12726,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
     @staticmethod
     def _typing_line(line: "ocr.Seen", typed: "Iterable[tuple[tuple[float, float, float, float], str]]") -> bool:
         """(PF3b, review PF3 finding 6; PF3c, the lead's decision 4) Is this line the agent's own typing: its centre inside
-        the box of a field it typed into (TYPED_PAD around it) and it holds the text typed there (or its last 8
-        characters: a long one wraps), or only a secure field's bullets? Any other line in that box (a banner's) follows
+        the box of a field it typed into (TYPED_PAD around it) and it is the text typed there, or ends with it (text added
+        to what the field held; its last 8 characters: a long one wraps; a text under TYPED_SHORT characters only by
+        equality: PF3d, the lead's decision 2), or only a secure field's bullets? (_veil: the appeared group's rule has
+        the last word over it) Any other line in that box (a banner's) follows
         the top band's rule; a tall frame (a text view) spares nothing by its box alone."""
         said = ui.norm_text(line.text)
         bullets = bool(line.text.strip()) and all(c in _BULLETS or c.isspace() for c in line.text)
@@ -12613,7 +12737,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if not ui._holds(_grown(tuple(box), TYPED_PAD), line.center):
                 continue
             want = ui.norm_text(text)
-            if bullets or (want and (want in said or (len(want) > 8 and want[-8:] in said))):
+            if bullets or (want and (said == want or (len(want) >= TYPED_SHORT and said.endswith(want))
+                                     or (len(want) > 8 and said.endswith(want[-8:])))):
                 return True
         return False
 
@@ -12654,7 +12779,6 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         tree = tuple(tree)
         typed = list(typed)
         typing = [line for line in listed if self._typing_line(line, typed)]  # (PF3c decision 4: the typed text's lines)
-        spare_typed = tuple(tuple(line.rect) for line in typing)
         said, frame = clock if isinstance(clock, tuple) and len(clock) == 2 else (None, None)
         over_now = said == session_module.BANNER_OVER
         if over_now and veillib.whole_frame(frame, screen):
@@ -12690,14 +12814,14 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             held = before.veil.held
             regions.append(("kept", 0.0, held))
         band_lines = [line for line in listed if veillib.in_band(line, screen)]
-        new: list = []
+        appeared: list = []
         still = False
         if before is not None:
             base = before.base if before.base is not None else before.lines
             below = [line for line in base.values() if not veillib.in_band(line, screen)]
             still = veillib.stayed(below, listed, self._same_line, screen)
-            new = [line for line in veillib.appeared(before.band, below, listed, self._same_line, base.values(), screen)
-                   if line not in typing]
+            appeared = veillib.appeared(before.band, below, listed, self._same_line, base.values(), screen)
+        new = [line for line in appeared if line not in typing]
         # (PF2d, the lead's decision 2, review PF2c finding 2) a touch explains a line only in place, on a screen that
         # stayed: inside its target's box, where a line of about its size and length stood before (a count, the
         # target's own words changed). After a touch that opened another screen it explains nothing
@@ -12708,6 +12832,17 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         touched = [line for line in touched
                    if not any(abs(other.center[1] - line.center[1]) <= veillib.APPEARED_NEAR for other in loose)]
         unexplained = [line for line in new if line not in touched]
+        while True:
+            # (PF3d, the lead's decision 2) the group rule has the last word over the typing too: a typed line (or a
+            # touched one) with an unexplained appeared line within APPEARED_NEAR is cut with it
+            lost = [line for line in (*typing, *touched) if veillib.in_band(line, screen) and any(
+                abs(other.center[1] - line.center[1]) <= veillib.APPEARED_NEAR for other in unexplained)]
+            if not lost:
+                break
+            typing = [line for line in typing if line not in lost]
+            touched = [line for line in touched if line not in lost]
+            unexplained += [line for line in lost if line in appeared and line not in unexplained]
+        spare_typed = tuple(tuple(line.rect) for line in typing)
         found = veillib.plate(self._veil_image(picture), screen) if picture is not None else None
         if found is not None and (found.at_banner or any(
                 veillib.Veil(found.box, "plate").covers(line.rect) for line in unexplained)):
@@ -12966,8 +13101,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # keyboard counts, as before the keys (PF3b, review PF3 finding 11)
             # (PF2c, review PF2b L13) never by a system layer's lines (a banner that holds the typed word); (PF2d, review
             # PF2c L10) nor by the top's lines not proven the app's own (the typed text in its field is spared)
-            mine = veillib.cut(seen, found)[0] if found is not None else seen
-            result = typed.verdict(self._typing_lines(mine, typed.field))
+            mine, hidden = veillib.cut(seen, found) if found is not None else (seen, [])
+            # (PF3d) the hidden lines that are the typing's by decision 2's rule (in the typed field's box, the text or
+            # ending with it) say whether the text came: hidden with a layer's group, not missing
+            ours = [line for line in hidden if typed.field is not None and typed.text
+                    and self._typing_line(line, [(typed.field, typed.text)])]
+            result = typed.verdict(self._typing_lines(mine, typed.field),
+                                   self._typing_lines([*mine, *ours], typed.field) if ours else None)
         elif isinstance(getattr(typed, "seen", None), SwitchSeen) and result == str(typed):
             # (PF3b, review PF3 finding 5) the switch's state once the screen settled: on the answer's own capture, the
             # second reading (the first was right after the tap)
