@@ -10418,7 +10418,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if isinstance(shown, session_module.Front) and now is not None and not now.same(shown):
             return False
         if self.control.clock() - view.read_at < LIVE_AGE:
-            return True
+            # (CodeRabbit, PR #31) as a touch by point: a fresh frame that changed around the control since the read
+            # says another may be there now (_moved_under); with no fresh frame, the list is taken as LIVE_AGE takes one
+            return not self._moved_under(view, *element.center)
         return self._screen_unchanged(view) or self._patch_alike(view, element.rect)
 
     def _aimed_rect(self, args: dict, items: list) -> "tuple[float, float, float, float] | None":

@@ -232,3 +232,25 @@ def test_a_swipe_that_left_the_picture_as_it_was_says_the_screen_didnt_change(lo
         await feeder.stop()
         await finish(stop, task)
     run(go)
+
+
+@pytest.mark.parametrize("band, taps", [((40, 100, 0), False), ((600, 700, 0), True)])
+def test_back_doesnt_take_the_agents_button_when_the_picture_changed_there_since_the_read(band, taps):
+    """(CodeRabbit, PR #31) within LIVE_AGE of the agent's read, a fresh frame that changed around the corner control (the
+    app put another one there) keeps the saved control from being tapped, as a touch by point is; a change elsewhere
+    doesn't."""
+    from test_204b import _picture
+
+    async def go():
+        d = make()
+        stop, task = await started(d)
+        d.hub.publish(_picture(200))
+        await cut_product_page(d)
+        d.hub.publish(_picture(200, band))  # (fresh: no wait)
+        r = await d.run_tool("a", "back", {"look": False})
+        if taps:
+            assert d.session.tap_points == [(36.0, 79.0)] and r["text"].startswith("Tapped the screen's back button")
+        else:
+            assert d.session.tap_points == [] and "swipe" in d.session.calls
+        await finish(stop, task)
+    run(go)
