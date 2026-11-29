@@ -183,9 +183,12 @@ TARGET_STILL_PAD = -2.0
 # picture compared once more as its answer is made: the next frame, waited for at most this long
 LATE_CHANGE_LOOK = 0.25
 # (CodeRabbit, PR #31) the read after the wait for a moving target doesn't have it where it was aimed
-TARGET_MOVED = ("the target moved while the touch waited for it to stand still: it isn't where your list has it now. "
+TARGET_MOVED = ("the target moved while the touch waited for it to stand still: it isn't where your list has it now{where}. "
                 "The touch wasn't made (a scroll or keyboard close on the way may have been); look again, then aim "
                 "again.")
+# (2.0.4 part 4, last review M1) a whole read after the wait has nothing of the target's role at its place, nor elsewhere
+TARGET_GONE = ("the target is gone: a read after the wait for it to stand still doesn't have it any more. The touch wasn't "
+               "made (a scroll or keyboard close on the way may have been); look again.")
 NOTE_MOVING = ("Note: the target was still moving when the {touch} went out, so the app may not have taken it yet. If "
                "nothing happened, {touch} it once more.")
 NOTE_CAPPED = ("the screen was still changing after {cap:g} s (an animation or video); "
@@ -258,6 +261,8 @@ _JOURNEY_OWN: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_j
 # the launch arguments it runs with stay on record (Codex, PR #7 cycle 1).
 _RESUME: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_resume_app", default=False)
 # True while a journey's `double_tap` stress makes its tap: the touch goes out twice, DOUBLE_TAP_GAP apart (§17.4)
+# (2.0.4 part 4, last review M1) a re-read for a moving target already made in this call: at most one per call
+_REREAD: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar("tapwright_reread", default=None)
 _DOUBLE: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_double_tap", default=False)
 # what the double tap found changed under its second touch (1.13.1, item 6), for the journey's stress line
 _DOUBLE_CHANGED: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("tapwright_double_changed", default=None)
@@ -1633,6 +1638,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         # screenshots: how long to wait for a stream frame before asking the phone, and how old one may be
         self.shot_wait, self.shot_fresh = shot_wait, shot_fresh
         self._read_root: tuple[tuple[str, str] | None, bool] | None = None  # the last silent read's root app, alert up
+        self._read_cut = False  # the last silent read was cut short (runner tiers shallow, root)
         self.unsettled = False  # the last action returned without a settle: the screen may still be moving, for every client
         # (2.0, worker I) that action's settle, owed: (the stream's (seq, frame) as its gesture went out, its cap, when it
         # returned (monotonic)); None when unknown (a timeout). See _settle_unsettled.
@@ -2693,6 +2699,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         utoken = uxcheck._RULES.set(ux_rules) if ux_rules is not None else None
         btoken = _BRIEF.set(wants) if top_level else None
         ftoken = _FIRED.set({}) if top_level else None
+        rtoken = _REREAD.set([])  # (every call, a batch's steps too, gets its own one re-read)
         # While a client records, or starts or stops a recording, its outer calls run one at a time (a batch's steps are
         # inside its call): a check's guard, its save and its registration are one step, and the recording a call checks
         # against is the one in force once it holds the lock, read inside it (Codex, PR #3 cycles 6 and 7: a call queued
@@ -2743,6 +2750,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 _BRIEF.reset(btoken)
             if ftoken is not None:
                 _FIRED.reset(ftoken)
+            _REREAD.reset(rtoken)
 
     def _redact(self, text: str) -> str:
         """A screen string without the test accounts' values (the call's accounts file, else the daemon's)."""
@@ -4932,7 +4940,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     if steady is False or moved_since_read or (steady and self.hub.latest is not seen_before):
                         # (CodeRabbit, PR #31) the picture moved there while the touch waited: the list it was aimed
                         # with is from before. Read again; the touch goes only where that read still has the target
-                        await self._aimed_again(view, use, rect)  # (its app in front is checked below, as every read's)
+                        use, ticked = await self._aimed_again(view, use, rect)  # (its app is checked below, as every read's)
+                        if ticked:
+                            box["moving"] = False  # (its own label changed in place: a ticking label isn't moving)
                         own = self._read_root[0] if self._read_root is not None else None
                         box["app"] = self._meant_app(view, own)
             box["mark"] = self._mark()  # where the stream stands as the gesture goes out
@@ -10450,14 +10460,56 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return None
         return None if isinstance(found, tuple) else found.rect
 
-    async def _aimed_again(self, view, target: ui.Target, rect: tuple[float, float, float, float]) -> None:
-        """(CodeRabbit, PR #31) After the wait for a moving target (_target_steady): read the screen again, and refuse
-        `stale` unless the target is where it was aimed (the same frame within a point). The touch, its hit test, the
-        hosted proof and the session's tap all resolve from that read's list (s.items), never from the one before."""
+    async def _aimed_again(self, view, args: dict, rect: tuple[float, float, float, float]) -> tuple[dict, bool]:
+        """(CodeRabbit, PR #31; last review M1) After the wait for a moving target (_target_steady): read the screen again
+        (once per call) and find the target in that read by its role and identifier, else its role and frame (within a
+        point), whatever its label or ref. At its frame: the touch goes to that element of the new read (its hit test,
+        hosted proof and tap all resolve from that list). Elsewhere: refused `stale`, with where it is. Not in a cut read:
+        touched as aimed, from the list before (nothing says it moved). Not in a whole read: refused `stale`, gone.
+        Returns the args to touch with, and whether only its own label or value changed in place (not moving)."""
+        target = args.get("target")
+        done = _REREAD.get()
+        if not isinstance(target, ui.Target) or (done is not None and done):
+            return args, False
+        try:
+            was = ui.resolve(self.session.items, target)
+        except Refused:
+            return args, False
+        if not isinstance(was, ui.Element):
+            return args, False
+        if done is not None:
+            done.append(True)
+        before = list(view.items), list(self.session.items)
         await self._silent_read(view)
-        now = self._aimed_rect(target, self.session.items)
-        if now is None or not ui._same_rect(now, rect):
-            raise Refused("stale", TARGET_MOVED)
+        items = self.session.items
+
+        def kin(e: ui.Element) -> bool:
+            return e.role == was.role and (not was.identifier or e.identifier == was.identifier)
+        here = next((e for e in items if kin(e) and ui._same_rect(e.rect, was.rect)), None)
+        if here is not None:
+            ticked = (here.label, here.value) != (was.label, was.value)
+            return ({**args, "target": ui.Target(ref=here.ref)} if here.ref != was.ref else args), ticked
+        if was.identifier:
+            moved = [e for e in items if kin(e)]
+        else:
+            try:
+                found = ui.resolve(items, target)
+            except Refused:
+                found = None
+            moved = [found] if isinstance(found, ui.Element) and found.role == was.role else []
+            if not moved and was.label:  # (a ref the read didn't carry: the same role and words elsewhere)
+                moved = [e for e in items if kin(e) and (e.label, e.value) == (was.label, was.value)]
+        if len(moved) == 1:
+            x, y = moved[0].center
+            raise Refused("stale", TARGET_MOVED.format(where=f" (a read after the wait has it at {x:g},{y:g}, "
+                                                             f"{moved[0].ref})"))
+        if moved:
+            raise Refused("stale", TARGET_MOVED.format(where=""))
+        if self._read_cut:
+            # (the read came back cut: it can't say the target went) touched as aimed, from the list it was aimed with
+            view.items, self.session.items = before
+            return args, False
+        raise Refused("stale", TARGET_GONE)
 
     async def _target_steady(self, rect: tuple[float, float, float, float]) -> bool | None:
         """(2.0.4, drivers' 3a) Has the picture around `rect` stood still for TARGET_STILL_SPAN (the kept frames
@@ -10843,6 +10895,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         tree = await s.refresh()
         trace.mark("read")
         self._read_root = (tree.app, tree.alert is not None)  # what this read says is in front (_scope_from_read)
+        self._read_cut = _cut_short(tree)  # (last review M1: a cut read can't say a target went)
         view.alert_now = _alert_key(tree.alert)  # the alert as this read shows it, not as the last answer did
         view.read_keyboard = tree.keyboard
         known = {e.ref for e in view.items}  # what came back may get its old ref: look in both lists
