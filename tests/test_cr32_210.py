@@ -2,9 +2,11 @@
 Every layer, banner and app word here is made up."""
 import asyncio
 
+import pytest
+
 from fakes import button
 from test_daemon import finish, make, started
-from test_picture_first_210 import LINES
+from test_picture_first_210 import LINES, SHOP
 from test_pf4_210 import ShotSession
 from test_pf5b_210 import PILL, SECRET, TIMER_FRAME
 from test_veil_210 import BELOW, picture
@@ -12,7 +14,7 @@ from test_veil_210b import NOSHOT
 from test_veil_210f import grey, px
 
 from tapwright import daemon as daemon_module
-from tapwright import ocr
+from tapwright import ocr, ui
 from tapwright import session as session_module
 
 
@@ -84,4 +86,32 @@ def test_a_tree_look_with_ocr_paints_a_timers_kept_layer_on_its_picture():
         img = grey(r)
         assert px(img, 120, 340) < 30  # (the layer's line, inside its kept bottom: painted)
         assert px(img, 200, 700) > 200  # (below the layer: as taken)
+    run(go)
+
+
+# ==== 4733607760: on a picture view, a scroll to an id or a label goes by the tree's element, never the picture ====
+
+@pytest.mark.parametrize("target,by_picture", [(ui.Target(id="shipping-options"), False),
+                                               (ui.Target(label="Shipping options"), False),
+                                               (ui.Target(text="Shipping options"), True)])
+def test_a_scroll_to_an_id_on_a_picture_view_goes_by_the_tree(target, by_picture):
+    async def go():
+        d = make(ShotSession())
+        view = d.control.client("a")
+        went = []
+
+        async def to_tree(v, t, together=False):
+            went.append("tree")
+            return daemon_module.Scrolled("tree")
+
+        async def to_picture(v, a):
+            went.append("picture")
+            return daemon_module.Scrolled("picture")
+        d._scroll_to, d._scroll_to_picture = to_tree, to_picture
+        token = daemon_module._PICTURED.set(SHOP)
+        try:
+            await d._scroll(view, {"target": target, "to": "target"})
+        finally:
+            daemon_module._PICTURED.reset(token)
+        assert went == ["picture" if by_picture else "tree"]
     run(go)

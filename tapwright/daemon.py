@@ -10074,7 +10074,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         # stops when a drag leaves the picture as it was; `to: target` looks for its text in the picture after each drag
         pictured = self._pictured_now(view) is not None
         if to == "target":
-            if pictured:
+            # (CodeRabbit, PR #32) only a text is looked for in the picture: an id or a label was found in a tree read
+            # (act's lookup) and goes by its element, never by a picture search for no words
+            if pictured and target is not None and target.kind == "text":
                 return await self._scroll_to_picture(view, a)
             if a.get("dry_run"):
                 self._dry(a, f"Would scroll until {_brief(self._anywhere(view, target))} is on screen.")
