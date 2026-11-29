@@ -215,6 +215,11 @@ Picture first, round 1. Runner 15 as before.
     declares none, and a `run` step on such an app learns no place.
   An app that reads fast again by then: a point of `type_text`, `toggle` or `scroll` reads its elements (cheap now) and
   acts on the one under it. A fast app's actions are as before.
+- Round PF4 (the first phone session's findings):
+  - A read that finds a notification banner over the app waits for it 8 s at most by the clock, the tree read's wait
+    and the front question's after it together. Each round of those waits asks the phone (a tree read, the process
+    list), and only the sleeps between were counted: a swipe from the top edge that opened the App Switcher answered
+    after 46.5 s (26 s and 16.7 s of "8 s" waits).
 
 ## 2.0.4
 

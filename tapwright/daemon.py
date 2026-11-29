@@ -7958,11 +7958,15 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if not callable(front_state):
             return None, False
         state = await front_state()
-        waited, polled = 0.0, False
+        polled = False
+        # (2.1.0 round PF4, phone 2026-11-29: a swipe's answer took 46.5 s) one banner wait for the read and this question
+        # together, bounded by the clock: what the read's own wait took (Session.banner_waited) comes off it, and each
+        # poll's question time counts (the process list takes 0.4-0.9 s on the phone: "8 s" of polls took 16.7 s)
+        spent = getattr(self.session, "banner_waited", 0.0)
+        until = time.monotonic() + session_module.BANNER_WAIT - (spent if isinstance(spent, (int, float)) else 0.0)
         while (isinstance(state, session_module.Front) and state.kind == session_module.FRONT_OVER and not alert
-               and bannerish and waited < session_module.BANNER_WAIT):
-            await asyncio.sleep(session_module.BANNER_POLL)
-            waited += session_module.BANNER_POLL
+               and bannerish and time.monotonic() < until):
+            await asyncio.sleep(min(session_module.BANNER_POLL, max(0.0, until - time.monotonic())))
             state, polled = await front_state(), True
         left = polled and isinstance(state, session_module.Front) and state.kind != session_module.FRONT_OVER
         return (state if isinstance(state, session_module.Front) else None), left

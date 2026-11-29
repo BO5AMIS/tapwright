@@ -1439,6 +1439,7 @@ class Session:
         self.typed_into = None
         self.last_point = None
         self.over_frame: "list | None" = None  # (PF2b) the frame of the hit that said "over" last (portrait points)
+        self.banner_waited = 0.0  # (2.1.0 round PF4) seconds of the clock the newest tree read waited a banner out
         self.banner_said: "tuple[str, float, list | None] | None" = None  # (2.1.0 PF2) banner_at's latest verdict, when
         # (PF2d; PF2e, the lead's decision 3) the bundle id of the app whose own element (verified) answered the last
         # clock question (its status bar hidden); None: SpringBoard's, the call service's, no answer, or a slow "nothing"
@@ -1580,6 +1581,7 @@ class Session:
         """The tree as WebDriverAgent's XML. A read normally takes about 0.2 s; one that hasn't answered within
         READ_CUT seconds is cut, and the phone is asked why: an app that is in front and doesn't answer
         accessibility queries is named (AppNotAnswering), so the caller can say so instead of waiting on it."""
+        self.banner_waited = 0.0  # (PF4: this read's banner wait so far, in seconds of the clock)
         if (pre := getattr(self, "preread", None)) is not None:
             # (2.1.0) the daemon's late read, whole, of the screen that still looks the same: no request
             self.preread = None
@@ -1592,9 +1594,15 @@ class Session:
             source = await self._read_tree(timeout)
             await self._follow_orientation(source)
             waited = 0.0
-            while await self._banner_over_an_app(source) and waited < min(BANNER_WAIT, timeout):
-                await asyncio.sleep(BANNER_POLL)
-                waited += BANNER_POLL
+            # (2.1.0 round PF4, phone 2026-11-29: "the read waited 8.0 s" took 26 s) the wait is bounded by the clock, not
+            # by its sleeps: each poll is a tree read and a process-list question too (about 1.4 s a round on the phone)
+            wait_began, bound = time.monotonic(), min(BANNER_WAIT, timeout)
+            while await self._banner_over_an_app(source):
+                if waited and time.monotonic() - wait_began >= bound:
+                    waited = self.banner_waited = time.monotonic() - wait_began
+                    break  # (no reread once the wait's time is up: the answer is the read in hand)
+                await asyncio.sleep(max(0.0, min(BANNER_POLL, bound - (time.monotonic() - wait_began))))
+                waited = self.banner_waited = time.monotonic() - wait_began
                 # (CodeRabbit, PR #30) what is left of the read's time: a long read planned on all of it could end past
                 # wait_for's deadline and be cut there in flight
                 source = await self._read_tree(max(0.1, timeout - (time.monotonic() - began)))
