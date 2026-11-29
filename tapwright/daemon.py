@@ -3124,7 +3124,14 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                         break
                     # the next shared answer, unless the stream ends first (a quiet phone's answer can be a while)
                     ask = asyncio.ensure_future(self._shared_procs(bundle, seen))
-                    await asyncio.wait({reader, ask}, return_when=asyncio.FIRST_COMPLETED)
+                    try:
+                        await asyncio.wait({reader, ask}, return_when=asyncio.FIRST_COMPLETED)
+                    except BaseException:
+                        # (CodeRabbit, PR #30) the watcher stopped here (restart_logs, the service stopping): its own
+                        # wait for the next answer goes with it (the shared question itself is shielded: others keep it)
+                        ask.cancel()
+                        await asyncio.gather(ask, return_exceptions=True)
+                        raise
                     if not ask.done():
                         ask.cancel()
                         await asyncio.gather(ask, return_exceptions=True)
@@ -4057,17 +4064,20 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     over = performance.failures(self._performed[client_id], under)
                     missed = f"{'; '.join(over)}." if over else None
                 else:
+                    found: list[str | None] = []  # (CodeRabbit, PR #30) the app of the read that found the element
                     if (step["tool"] == "open_url" and "expect" in step and self._hints_wanted()
                             and self._link_expect(step["expect"])):
                         # (1.9.0 round 2) a link's expect says when it waited out the app's loading screen
                         missed = await self._expect_after_link(view, scope, step["expect"], seen_notes)
+                        found.append(self._read_app_now())
                     else:
-                        missed = (await self._expect(client_id, view, scope, step["expect"], seen_notes, fold=recorded)
-                                  if "expect" in step else None)
-                        if "expect" in step and missed is None and batch.positive_expect(step["expect"]):
-                            # (review RP M4, RP2 H2) its read found text, an id or a label it named: the screen it expected
-                            read_app = getattr(self.session, "read_app", None)
-                            await self._record_front(view, read_app[1] if isinstance(read_app, tuple) else None)
+                        missed = (await self._expect(client_id, view, scope, step["expect"], seen_notes, fold=recorded,
+                                                     found=found) if "expect" in step else None)
+                    if "expect" in step and missed is None and batch.positive_expect(step["expect"]):
+                        # (review RP M4, RP2 H2) its read found text, an id or a label it named: the screen it expected.
+                        # (CodeRabbit, PR #30) a link's expect too; and the app is that read's: a later picture check's
+                        # read of another app makes the record unknown, never that app's
+                        await self._record_front(view, found[0] if found else self._read_app_now())
                 step_notes += [f"Note (step {i}): {note}" for note in seen_notes]
             except Refused as e:
                 if ran and step["tool"] == "wait_for" and step.get("optional") is True and e.code == "timeout":
@@ -4263,7 +4273,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             await self.control.sleep(0.25)
 
     async def _expect(self, client_id: str, view, scope: "Scope | None", expect: dict,
-                      notes: list[str] | None = None, fold: bool = False) -> str | None:
+                      notes: list[str] | None = None, fold: bool = False,
+                      found: "list[str | None] | None" = None) -> str | None:
         """Does the step's expectation hold (§9.2)? None when it did, else why not. A text, id or label is waited
         for up to the timeout; `matches` is then checked once, on the screen as it is by then (§14.2). `notes`
         collects what a picture check has to say (an ignored element that isn't there). While this client records,
@@ -4272,6 +4283,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             missed = await self._expect_element(client_id, view, scope, expect)
             if missed is not None:
                 return missed
+            if found is not None:  # (CodeRabbit, PR #30: the app of the read that found it, before a picture check reads)
+                found.append(self._read_app_now())
         if expect.get("matches") is None:
             return None
         given = await self._given(scope) if scope is not None else None
@@ -4646,8 +4659,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         checked = None
         if read_at is not None and isinstance(o_ref, str) and not args.get("force"):
             asked = self.hub.mono()  # (round P, review RO-L4: the check's age counts from before its read)
-            args = await self._o_ref_still(client_id, name, o_ref, args)  # (round N, N-F7: `dry_run` checks too)
+            # (CodeRabbit, PR #30) the text the check judges, taken before it waits: the late check judges the same one
             text = self.control.client(client_id).ocr_text.get(o_ref)
+            args = await self._o_ref_still(client_id, name, o_ref, args)  # (round N, N-F7: `dry_run` checks too)
             found = (float(args["target"]["x"]), float(args["target"]["y"]))
             checked = (o_ref, text, asked, found) if text is not None else None
         if read_at is not None:
@@ -4949,7 +4963,20 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             self.session.late_check = self._o_ref_late(*checked) if (checked := _O_REF_CHECK.get()) else None
             touched_token = _SCOPE_TOUCHED.set([])
             try:
-                return await act()
+                done = await act()
+                if name in ("open_app", "open_url") and not dry and self.control.holds_turn():
+                    # (CodeRabbit, PR #30 cycle 2) where it went, read in this action's own turn: a read in a turn of its
+                    # own, after, could find the app another agent's queued call brought forward meanwhile. A read that
+                    # fails is raised after the turn (_record_front); a turn given up between leaves no read (unknown)
+                    try:
+                        box["front"] = (await self._front_state_now(), None)  # (state None: no front route)
+                    except Exception as e:  # noqa: BLE001 (raised by _record_front, after the turn)
+                        box["front"] = (None, e)
+                if box.get("expect") is not None:
+                    # (CodeRabbit, PR #30) "nothing changed" isn't believed until EXPECT_CHANGE_WAIT after the touch
+                    # went out, not after the call began: a banner wait or a queue before it used up that time
+                    box["expect"] = time.monotonic() + self.settle_expect
+                return done
             finally:
                 _SCOPE_TOUCHED.reset(touched_token)
                 if self.control.holds_turn():  # (an action that let go of its turn and ended without it set nothing now)
@@ -4974,7 +5001,12 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 # (round S2: until a read of this agent's answers again; round T, review RS-L1: set before the front is
                 # recorded, which may raise)
                 view.left_by_call = True
-                await self._record_front(view)  # (review RP M4: where it went, as the agent's, `look: false` too)
+                # (CodeRabbit, PR #30) after open_app, the app it opened must be the one in front as the record is
+                # made (another agent's queued call may have brought another forward since): else unknown
+                opened = view.aimed_app[1] if name == "open_app" and isinstance(view.aimed_app, tuple) else None
+                # (review RP M4: where it went, as the agent's, `look: false` too; CodeRabbit, PR #30 cycle 2: as read
+                # in the action's own turn, or unknown when no read was made there)
+                await self._record_front(view, opened, in_turn=True, taken=box.get("front"))
         except Unanswered as e:
             # the line is alive and the session stays; the screen may or may not have changed under the agent's list
             view.moved = True
@@ -7182,11 +7214,27 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     "app; a touch near the top waits for it to go.")
         return None
 
-    async def _record_front(self, view, read_bundle: str | None = None) -> None:
+    async def _record_front(self, view, read_bundle: str | None = None, in_turn: bool = False,
+                            taken: "tuple[session_module.Front | None, Exception | None] | None" = None) -> None:
         """(2.0.3, review RP M4) What is in front now, as the agent's: after `open_app` and `open_url` (where they went,
         `look: false` too) and a run's step whose positive `expect` held (its read found what the agent expected; that
         read's app, `read_bundle`, must be the one in front: review RP2 H2)."""
-        state = await self._read(self._front_state_now)
+        # (CodeRabbit, PR #30) the record before this call is no answer of the agent's once the read below may fail: with
+        # none, _meant_app reaches left_by_call (no comparison) and a touch is refused no_look, never judged by it
+        view.seen_front = None
+        if not in_turn:
+            state = await self._read(self._front_state_now)
+        elif taken is None:
+            # (CodeRabbit, PR #30 cycle 2) open_app and open_url read it inside the action's own turn (`taken`: the
+            # state, or the error that read raised); none was read there (the turn was given up between): what is in
+            # front now may be another agent's doing, so unknown
+            view.seen_front = session_module.Front(session_module.FRONT_UNKNOWN)
+            view.front_moved = ""
+            return
+        else:
+            state, failed = taken
+            if failed is not None:
+                raise failed
         view.seen_front = self._front_agreed(None, state, read_bundle, compare=False)
         view.front_moved = ""
 
@@ -9643,6 +9691,12 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         """The bundle id of the app the last read found in front, for the per-app policy."""
         return (self.session.app or (None, None))[1]
 
+    def _read_app_now(self) -> str | None:
+        """The app the newest read's root names (`Session.read_app`), or None: a run step's expect records the front by it.
+        """
+        read = getattr(self.session, "read_app", None)
+        return read[1] if isinstance(read, tuple) else None
+
     def _read_bundle(self) -> str | None:
         """The app the newest read names (`Session.read_app`: a live read's root, which `session.app` doesn't follow), else
         the last snapshot's (_app_bundle). What the skip floor judges a touch against (CodeRabbit, PR #20)."""
@@ -10383,6 +10437,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return "none"
         try:
             now = self.hub.latest
+            if now is not None and now.seq > before.seq and not self._alike(before, now):
+                return "moved"  # (CodeRabbit, PR #30) a frame that came during the read already shows the sheet moved
             after = await self.hub.next_after(max(before.seq, now.seq if now is not None else 0),
                                               timeout=BACK_STILL_PAUSE)
             if after is None:
@@ -10760,6 +10816,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if latest.seq <= kept.frame.seq:
                 if session_module.TRACE:
                     self.log("trace no picture since the one a long read failed on: blocked")
+                return None
+            x, y = kept.frame.thumb, latest.thumb
+            if x is not None and y is not None and x.size != y.size and not self._alike(kept.frame, latest):
+                # (CodeRabbit, PR #30) two pictures of other sizes (the phone turned) can't be compared: that is no
+                # evidence of another screen, and the block holds (_change counts them as all of it, for the stillness)
+                if session_module.TRACE:
+                    self.log("trace the picture can't be compared with the one a long read failed on: blocked")
                 return None
             share, said = self._change(kept.frame, latest)
         except Exception:  # noqa: BLE001 - can't tell: the block holds

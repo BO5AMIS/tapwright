@@ -1063,6 +1063,7 @@ class Session:
         # before each one goes out (_gate); None: no check (a person's input, an action that changes the app on purpose)
         self.touch_rules: TouchRules | None = None
         self._gate_at: tuple[float, float] | None = None  # the point of the touch whose check is still to come
+        self._gate_spent: tuple | None = None  # (CodeRabbit, PR #30) the touch's check that ran, for _regate
         self.found_front: Front | None = None  # (review RP2 M2) the app alone in front, as a touch of this action found it
         self.tw_answered: int | None = None  # (review RP2 M1) the last route version a runner answered (kept across starts)
         self.opened_app: str | None = None  # (review RP2 M4) the app the agent's newest open_app named
@@ -1252,6 +1253,7 @@ class Session:
         self.sid = None
         self.runner_held = None  # (round N: a new runner holds nothing)
         self._hold_carried = False  # (round T: nor a hold carried from the old one)
+        self._held_until = 0.0  # (CodeRabbit, PR #30: nor the old runner's hold still under HIT_HELD; a new one sets its own)
         self.scale = self.app = self.read_app = None
         self.scale_read = False
         self.items, self.offscreen, self.behind = [], [], []
@@ -1421,7 +1423,12 @@ class Session:
         """One read of the tree as /source's XML: through the fork's compact read when this runner has it (FAST_READ),
         else /source itself. `center` (Notification Center's read, review R200v L4): with the normal budget, outside the
         budget memory and the "unchanged" token."""
+        held, began = self._held(), time.monotonic()
         await self.channel_free()  # (round K: the runner held by the app's pending request: wait for it)
+        if held:
+            # (CodeRabbit, PR #30 cycle 2) the wait for the held runner came off the caller's time (wait_for's deadline):
+            # the read gets what is left, so a long read isn't planned on time that has gone and cut in flight
+            timeout = max(0.1, timeout - (time.monotonic() - began))
         self.last_tier, self.last_why = "full", ""
         if FAST_READ != "0" and self.fast_read is not False:
             await self.ensure()  # (2.0: a session's start learns the runner's version: no second question then)
@@ -1477,6 +1484,10 @@ class Session:
         long_ok = slow and not plays and self.still_mark is not None and \
             timeout - (time.monotonic() - began) >= long_wait
         budget, unasked = self.budgets.plan(bundle, still=self.screen_still, long_ok=long_ok)
+        if NO_LONG.get():
+            # (CodeRabbit, PR #30) type_text's own read for its field: a real read with the normal budget, never the
+            # short one nor the root made here without asking (it would find no field and type into whatever has focus)
+            budget, unasked = normal, False
         if bundle_long and not slow and budget == normal and not unasked:
             mark, _ = await self._still_mark(check=False)
         if unasked and self.tw_version >= FRONT_VERSION and bundle is not None:
@@ -1507,7 +1518,10 @@ class Session:
         named = _root_bundle(source)
         if (source is not None and self.last_tier != "full" and budget < normal
                 and named is not None and named != bundle):
-            if self.budgets.long_on and self.budgets.long_try(named) and timeout >= long_wait:
+            # (CodeRabbit, PR #30) whether a long read may follow is the named app's, not the one the read was planned for
+            bundle_long = (self.budgets.long_on and timeout >= long_wait and not NO_LONG.get()
+                           and (self.budgets.slow(named) or self.budgets.long_try(named)))
+            if bundle_long:
                 mark, _ = await self._still_mark(check=False)  # (this read has the normal budget: a long one may follow)
             self.budgets.tried(named)
             source = await self._compact_tree(timeout, budget_ms=normal, budget_for=named,
@@ -2156,6 +2170,7 @@ class Session:
         # (review RP M3) the check of the app in front comes after the hook and right before the touch: the hands' `before`
         # (just before the first HID report) or the runner's touch request (_timed), never earlier
         self._gate_at = at if self.touch_rules is not None and at is not None else None
+        self._gate_spent = None
         trace.mark("guard")
 
     async def _gate(self, wait: bool = True) -> None:
@@ -2168,6 +2183,8 @@ class Session:
         at = self._gate_at
         if at is None or self.touch_rules is None:
             return
+        # (CodeRabbit, PR #30) what this check was, for a fast touch the runner refuses unplayed (_regate)
+        self._gate_spent = (at, getattr(self, "late_check", None))
         try:
             await self._front_rules(at, wait)
             # (round O, review RN-M4) an o ref's text, read again when its check is old. (Round P, review RO-M2) A read
@@ -2186,6 +2203,14 @@ class Session:
             raise
         self._gate_at, self._banner_seen, self._banner_until = None, False, None
         self.late_check = None  # (round P, review RO-M1: once an action; a scroll's later drags don't run it again)
+
+    def _regate(self) -> None:
+        """(CodeRabbit, PR #30) The runner's fast route refused a touch that the gate passed, before anything was played
+        ("invalid argument"): the W3C actions that play it instead are checked again (the app in front, an o ref's text),
+        as the time since may have brought another app or a sheet."""
+        spent, self._gate_spent = getattr(self, "_gate_spent", None), None
+        if spent is not None and self.touch_rules is not None:
+            self._gate_at, self.late_check = spent
 
     async def _wait_banner(self) -> None:
         """(review RP2 H1) Wait a banner out with no lock held, up to BANNER_WAIT; refused `covered` if it stays.
@@ -2546,9 +2571,12 @@ class Session:
             if guard is not None:
                 await guard()
             asked = time.monotonic()
-            if await self._free_step():
+            if await self._free_step(until=until):
                 trace.note("runner_free", round(time.monotonic() - began, 1))
                 return True
+            if until is not None and time.monotonic() >= until:  # (the touch's deadline came while the lock was busy)
+                trace.note("runner_free", {"touch_deadline": round(time.monotonic() - began, 1)})
+                return False
             asked_once = True
             now = time.monotonic()
             limit = min(getattr(self, "_held_until", 0.0), began + HIT_HELD)
@@ -2654,10 +2682,11 @@ class Session:
             self._gate_at, self._banner_seen, self._banner_until = None, False, None
             raise Refused("not_actionable", COVERED_SLOW)
 
-    async def _free_step(self, wait: float | None = None, quiet: bool = True) -> bool:
+    async def _free_step(self, wait: float | None = None, quiet: bool = True, until: float | None = None) -> bool:
         """(round L) One question at the clock while a hold is known, under the hit lock: True when it ended the hold (a
         real answer; or no such route, where nothing could be asked again). `wait`: the question's bound (HIT_FREE_WAIT).
-        (Round N) A real answer ends a given-up hold (RunnerHeld) too."""
+        (Round N) A real answer ends a given-up hold (RunnerHeld) too. `until` (CodeRabbit, PR #30): a touch's deadline,
+        checked again once the lock is held (another question may have held it that long): past it, nothing is asked."""
         wait = HIT_FREE_WAIT if wait is None else wait
         lock = getattr(self, "_hit_lock", None)
         if lock is None:
@@ -2665,6 +2694,8 @@ class Session:
         async with lock:
             if not self._held():
                 return True
+            if until is not None and time.monotonic() >= until:
+                return False
             kind, _, _ = await self._hit_once(HIT_WITNESS, time.monotonic() + wait, {"at": [66, 22]}, wait=wait,
                                               sets_quiet=quiet)
         if kind in ("answer", "unasked"):
@@ -2802,7 +2833,8 @@ class Session:
                 front = fresh[1]
                 seen = rules.seen
                 if (isinstance(front, Front) and isinstance(seen, Front)
-                        and (front.kind == FRONT_APP and seen.kind in (FRONT_APP, FRONT_OVER) and seen.app == front.app
+                        and (front.kind == FRONT_APP and seen.app == front.app
+                             and (seen.kind == FRONT_APP or seen.kind == FRONT_OVER and not rules.element)
                              or front.kind == FRONT_HOME and seen.kind == FRONT_HOME)):
                     trace.note("gate_fresh", {"at": [round(at[0]), round(at[1])]})
                     if front.kind == FRONT_APP:
@@ -2846,6 +2878,11 @@ class Session:
         while True:
             if now.kind == FRONT_APP:
                 if seen.kind in (FRONT_APP, FRONT_OVER) and seen.app == now.app:
+                    if seen.kind == FRONT_OVER and rules.element:
+                        # (CodeRabbit, PR #30) the element was of the list the agent read with the system over the
+                        # app (an alert's button, a Control Center tile): that has gone, and its place is the app's now
+                        raise Refused("stale", f"{self._words(now)} now, not {self._words(seen)} as your last look "
+                                               "showed. Nothing was touched; look again.")
                     if now.guessed and zone and not rules.element:
                         # (review RF H1) only the process list says so: a banner over the top can't be ruled out
                         raise Refused("not_actionable", COVERED_GUESS.format(app=self._words(now)))
@@ -2864,7 +2901,8 @@ class Session:
                         continue
                     elif said == BANNER_SLOW:
                         raise Refused("not_actionable", COVERED_SLOW)  # (round I: an element too, review RH M2)
-                    elif said == BANNER_UNSURE and not rules.element:
+                    elif said == BANNER_UNSURE and (not rules.element or getattr(self, "sheet_over", None)):
+                        # (CodeRabbit, PR #30) another app's whole-screen sheet: an element of the app under it too
                         sheet = getattr(self, "sheet_over", None)
                         raise Refused("not_actionable", COVERED_SHEET.format(bundle=sheet) if sheet else COVERED_UNSURE)
                     self.found_front = now  # (review RP2 M2: what the agent saw over the app has gone)
@@ -2999,6 +3037,7 @@ class Session:
                 self.fast_tap = False  # not this runner's route after all
             elif not ("invalid argument" in said or "too many touches" in said):
                 raise  # it may have been played (a timeout, XCTest's own error): touching again could do it twice
+            self._regate()  # (nothing was played: the W3C actions are checked again)
             getattr(self.device, "log", lambda *a: None)(f"fast tap refused ({e}): W3C actions instead")
             return False
         if checked:
@@ -3369,6 +3408,7 @@ class Session:
                 self.fast_drag = False  # not this runner's route after all
             elif not ("invalid argument" in said or "too many touches" in said):
                 raise  # it may have been played (a timeout, XCTest's own error): dragging again could do it twice
+            self._regate()  # (nothing was played: the W3C actions are checked again)
             getattr(self.device, "log", lambda *a: None)(f"fast drag refused ({e}): W3C actions instead")
             return False
         return True
