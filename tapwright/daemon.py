@@ -12412,6 +12412,12 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         trace.mark("still")  # (the read's request goes next)
         mark = self._mark()  # taken before the read: a frame that changes meanwhile counts against the list
         handed = late is not None and self._late_for(late.bundle) is late
+        if handed:
+            # (CodeRabbit, PR #32) as _look hands it: only with the late tree's app in front as the read begins (a frame
+            # alike and no action since don't say which app is in front: another app's tree must never aim the target)
+            front = await self._front_state_now()
+            handed = (front is not None and front.kind == session_module.FRONT_APP and front.app == late.bundle
+                      and self._late_for(late.bundle) is late)
         if late is not None and not handed and if_stale is not None:
             if_stale()
         if handed:

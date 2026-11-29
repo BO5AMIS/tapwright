@@ -140,3 +140,29 @@ def test_a_target_with_no_id_whose_place_now_holds_another_control_is_refused():
         assert s.tap_points == []
         await finish(stop, task)
     run(go)
+
+
+# ==== 4733607770: an action's lookup takes the late tree only with its app in front now ====
+
+@pytest.mark.parametrize("front_app,used", [("com.example.other", False), (SHOP, True)])
+def test_an_actions_lookup_takes_the_late_tree_only_with_its_app_in_front(front_app, used, monkeypatch):
+    from test_picture_first_210 import PictureSession
+    from test_picture_first_210b import with_late
+    from tapwright.session import Front, FRONT_APP, Refused
+
+    monkeypatch.setattr(daemon_module, "BONUS_DELAY", 0.01)
+
+    async def go():
+        s = PictureSession()
+        d = make(s)
+        stop, task = await started(d)
+        feeder = await with_late(d, s)
+        s.front_now = Front(FRONT_APP, front_app)  # (what is in front as the action's read begins)
+        try:
+            await d.run_tool("a", "tap", {"target": {"id": "cart"}, "look": False})
+        except Refused:
+            pass  # (another app in front: whatever the answer, its tree was never this one)
+        assert ("late" in s.calls) == used, s.calls
+        await feeder.stop()
+        await finish(stop, task)
+    run(go)
