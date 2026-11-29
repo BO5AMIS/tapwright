@@ -578,3 +578,37 @@ def test_a_dry_scroll_to_a_text_already_on_screen_says_would(monkeypatch):
         assert r["text"].startswith('Would not scroll: "Groceries" is already on screen'), r["text"]
         assert "scroll" not in s.calls and view.ocr == refs  # (nothing dragged; the agent's o refs stand)
     run(go)
+
+
+# ==== minor session.py:1613-1618: the banner wait's last verdict is the one logged, no question after the wait ====
+
+def test_the_banner_wait_asks_the_process_list_once_a_read_and_never_after_it(state, monkeypatch):
+    import time
+
+    from test_pf4_210 import V9Runner
+    from tapwright.session import Session
+    monkeypatch.setattr(session_module, "BANNER_WAIT", 0.3)
+    monkeypatch.setattr(session_module, "BANNER_POLL", 0.02)
+
+    async def go():
+        s = Session(V9Runner())
+        reads, asks = [0], [0]
+
+        async def read_tree(timeout, center=False):
+            reads[0] += 1
+            await asyncio.sleep(0.03)
+            return "<XCUIElementTypeApplication/>"
+
+        async def banner(source):
+            asks[0] += 1
+            await asyncio.sleep(0.05)  # (the process list's question)
+            return True
+
+        async def nothing(source):
+            return None
+        s._read_tree, s._banner_over_an_app, s._follow_orientation = read_tree, banner, nothing
+        began = time.monotonic()
+        await s._source(10.0)
+        assert asks[0] == reads[0], (asks, reads)  # (each read judged once; the log says the last verdict)
+        assert time.monotonic() - began < 0.3 + 0.25
+    run(go)

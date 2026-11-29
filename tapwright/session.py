@@ -1610,7 +1610,9 @@ class Session:
             # (2.1.0 round PF4, phone 2026-11-29: "the read waited 8.0 s" took 26 s) the wait is bounded by the clock, not
             # by its sleeps: each poll is a tree read and a process-list question too (about 1.4 s a round on the phone)
             wait_began, bound = time.monotonic(), min(BANNER_WAIT, timeout)
-            while await self._banner_over_an_app(source):
+            # (CodeRabbit, PR #32) the last verdict is kept for the log: no process-list question after the wait. The
+            # read after the last sleep stays (AGENT-TOOLS: 8 s and one round at most): the answer is the screen then
+            while (over := await self._banner_over_an_app(source)):
                 if waited and time.monotonic() - wait_began >= bound:
                     waited = self.banner_waited = time.monotonic() - wait_began
                     break  # (no reread once the wait's time is up: the answer is the read in hand)
@@ -1620,7 +1622,7 @@ class Session:
                 # wait_for's deadline and be cut there in flight
                 source = await self._read_tree(max(0.1, timeout - (time.monotonic() - began)))
             if waited:
-                still = " and it is still there" if await self._banner_over_an_app(source) else ""
+                still = " and it is still there" if over else ""
                 getattr(self.device, "log", lambda *a: None)(
                     f"a notification banner was over the app: the read waited {waited:.1f} s{still}")
             self.last_source = source if isinstance(source, str) else None
