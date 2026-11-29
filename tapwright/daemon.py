@@ -720,6 +720,31 @@ class OwnLine:
     spellings: "tuple[tuple[bytes, float], ...]" = ()
 
 
+@dataclasses.dataclass(eq=False)
+class StillWatch:
+    """(2.1.0 round PF4b, review PF4 H4, the lead's decision) The live stream's witness of one run between two reads:
+    the place watched (`rect`, points; `pad` around it), the read it starts from (`since`, the sightings' clock), the
+    thumb of the place in the first frame looked at after it (`ref`), when the first and the last frames were looked
+    at, the longest step between two of them, and whether any frame there was unlike the first (`broken`; also when a
+    frame couldn't be compared, or was private). Mutable: Daemon._witness_frame fills it as frames arrive; nothing of
+    a line's words is in it."""
+    rect: "tuple[float, float, float, float]"
+    since: float
+    pad: float = veillib.STILL_PAD
+    ref: "Image.Image | None" = None
+    first: "float | None" = None
+    last: "float | None" = None
+    most: float = 0.0
+    broken: bool = False
+
+    def bridges(self, now: float) -> bool:
+        """Did the frames witness the place still from the read to `now` (frames at least every WITNESS_EVERY s, the
+        two reads' moments included, each alike)?"""
+        every = veillib.WITNESS_EVERY
+        return (not self.broken and self.first is not None and self.last is not None
+                and self.first - self.since <= every and self.most <= every and now - self.last <= every)
+
+
 @dataclasses.dataclass(frozen=True, eq=False)
 class StillLine:
     """(2.1.0 round PF4, findings 1 and 3) A top-band line holding still in an agent's reads of an app: its mark (never
@@ -738,6 +763,13 @@ class StillLine:
     # (as OwnLine's spellings, PF2f) the other readings of it in this run, one letter otherwise: (keyed digest, since,
     # proven). Each reading holds still from its own first sighting and is proven by itself: the tolerance keeps the run
     readings: "tuple[tuple[bytes, float, bool], ...]" = ()
+    # (PF4b, H4) the stream's witness of the line's place since the last read (None: none watched)
+    watch: "StillWatch | None" = None
+
+    def holds(self, now: float) -> bool:
+        """(PF4b, H4) May the run go on at a read `now`: at most STILL_GAP s since it was last seen, or the stream's
+        frames witnessed its place still all the while (StillWatch.bridges)?"""
+        return now - self.last <= veillib.STILL_GAP or (self.watch is not None and self.watch.bridges(now))
 
     def reading(self, digest: bytes, now: float) -> "tuple[float, bool]":
         """(since, proven) of the reading `digest` in this run: never seen, it begins now."""
@@ -2112,6 +2144,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                               else settle_expect)
         self.control = control or Controller()
         self.hub = FrameHub()
+        # (2.1.0 round PF4b, H4) the still tracker's witness between reads: the stream's own frames, as they arrive
+        self._witness_at = float("-inf")
+        self.hub.watchers.append(self._witness_frame)
         self.pump = StreamPump(self._open_stream, self.hub, linger=stream_linger, retry=stream_retry, log=log,
                                suspended=self._fed_by_video)
         self._stream_wait_failed: int | None = None  # (2.0.3) the newest frame's seq when a wait for the stream got nothing
@@ -13413,7 +13448,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if not veillib.in_band(line, screen):
                 continue
             m = veillib.own_mark(line)
-            run = next((e for e in old if id(e) not in used and now - e.last <= veillib.STILL_GAP
+            run = next((e for e in old if id(e) not in used and e.holds(now)
                         and veillib.alike(e.mark, m) and veillib.same_box(e.mark.rect, tuple(line.rect))
                         and veillib.patch_alike(e.patch, veillib.patch(judged.top, e.mark.rect))), None)
             if run is not None and id(line) not in owned:
@@ -13425,9 +13460,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             picture = veillib.patch(judged.top, tuple(line.rect))
             if picture is None:
                 continue
-            # (a line there in the last read, its pixels changed or a detector's own now: what it came with stays)
+            # (a line there in the last read, its pixels changed or a detector's own now: what it came with stays;
+            # PF4b, review PF4 H1: whatever the time since, so the mark outlives a pause)
             prior = run if run is not None else next(
-                (e for e in old if id(e) not in used and now - e.last <= veillib.STILL_GAP
+                (e for e in old if id(e) not in used
                  and veillib.alike(e.mark, m) and veillib.same_box(e.mark.rect, tuple(line.rect))), None)
             if prior is not None:
                 used.add(id(prior))
@@ -13450,25 +13486,91 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     renewed = StillLine(dataclasses.replace(e.mark, rect=tuple(line.rect)), picture, now, now,
                                         e.signed, False)
                     out[out.index(e)] = renewed
-        view.still_top[bundle] = tuple(out[:OWN_KEEP])
+        # (PF4b, H4) each run's place is watched on the stream's frames from this read to the next
+        view.still_top[bundle] = tuple(dataclasses.replace(e, watch=StillWatch(tuple(e.mark.rect), now))
+                                       for e in out[:OWN_KEEP])
         reach = veillib.band(screen)
         was = view.band_still.get(bundle)
         # (PF4b, review PF4 H1, the lead's release rule) (picture, since, last): `since` None while the band hasn't
         # changed since the last sign (a banner that stays, a call's card, a timer's banner at rest: no run begins); a
         # read that finds it changed begins the run the carry's release waits on (OWN_AGE s still, no sign)
+        # (PF4b, H4: the 4th, the stream's witness of the band from this read to the next)
+        watch = StillWatch((0.0, float(STATUS_BAR), float(screen[0]), reach - STATUS_BAR), now, pad=0.0)
         if judged.loud:
-            view.band_still[bundle] = (judged.top, None, now)
+            view.band_still[bundle] = (judged.top, None, now, watch)
         elif isinstance(was, tuple) and was[1] is None:
             changed = not veillib.band_alike(was[0], judged.top, STATUS_BAR, reach)
-            view.band_still[bundle] = (judged.top, now if changed else None, now)
-        elif (isinstance(was, tuple) and now - was[2] <= veillib.STILL_GAP
+            view.band_still[bundle] = (judged.top, now if changed else None, now, watch)
+        elif (isinstance(was, tuple) and self._band_holds(was, now)
               and veillib.band_alike(was[0], judged.top, STATUS_BAR, reach)):
-            view.band_still[bundle] = (judged.top, was[1], now)
+            view.band_still[bundle] = (judged.top, was[1], now, watch)
         elif not isinstance(was, tuple) and judged.signed:
             # (carried with no record of the band: not known to have changed since the sign)
-            view.band_still[bundle] = (judged.top, None, now)
+            view.band_still[bundle] = (judged.top, None, now, watch)
         else:
-            view.band_still[bundle] = (judged.top, now, now)
+            view.band_still[bundle] = (judged.top, now, now, watch)
+
+    @staticmethod
+    def _band_holds(band: tuple, now: float) -> bool:
+        """(PF4b, H4) May the band's run go on at a read `now`: at most STILL_GAP s since its last read, or the stream's
+        frames witnessed the band still all the while?"""
+        watch = band[3] if len(band) > 3 else None
+        return now - band[2] <= veillib.STILL_GAP or (isinstance(watch, StillWatch) and watch.bridges(now))
+
+    def _witness_frame(self, frame: Frame) -> None:
+        """(2.1.0 round PF4b, review PF4 H4, the lead's decision) A frame of the live stream as it arrives (FrameHub's
+        watcher; never a picture asked for): at most every WITNESS_SAMPLE s, each watched place (every agent's runs of
+        top lines and of the band, StillWatch) is compared with the first frame looked at after its read, around its box
+        at the frames' thumb size (as _alike_at, within ALIKE_TOLERANCE). Unlike, or not comparable (no picture, another
+        shape, landscape or a turn, a private frame of an unlock): that witness is broken, and the run ends at a gap
+        longer than STILL_GAP as before."""
+        now = self._own_now()
+        if now - self._witness_at < veillib.WITNESS_SAMPLE:
+            return
+        live = [w for w in self._still_watches() if not w.broken]
+        if not live:
+            return
+        self._witness_at = now
+        thumb = None
+        try:
+            w_, h_ = self.session.screen
+            if (not self.frame_private(frame) and w_ and h_ and w_ < h_
+                    and not (getattr(self.session, "turn", 0) or 0)):
+                thumb = frame.thumb
+        except Exception:  # noqa: BLE001 - a frame that can't be read witnesses nothing
+            thumb = None
+        if thumb is None or thumb.width > thumb.height:
+            for w in live:
+                w.broken = True
+            return
+        sx, sy = thumb.width / w_, thumb.height / h_
+        for w in live:
+            x, y, rw, rh = w.rect
+            box = (max(0, int((x - w.pad) * sx)), max(0, int((y - w.pad) * sy)),
+                   min(thumb.width, int((x + rw + w.pad) * sx) + 1), min(thumb.height, int((y + rh + w.pad) * sy) + 1))
+            if box[2] <= box[0] or box[3] <= box[1]:
+                w.broken = True
+                continue
+            patch = thumb.crop(box)
+            if w.ref is None:
+                w.ref, w.first = patch, now
+            elif w.ref.size != patch.size or ImageChops.difference(w.ref, patch).getextrema()[1] > ALIKE_TOLERANCE:
+                w.broken = True
+                continue
+            else:
+                w.most = max(w.most, now - (w.last if w.last is not None else now))
+            w.last = now
+
+    def _still_watches(self) -> "list[StillWatch]":
+        """(PF4b, H4) Every agent's watched places: its runs of top lines and its band's run, of every app."""
+        out: "list[StillWatch]" = []
+        for view in list(self.control.clients.values()):
+            for runs in (getattr(view, "still_top", None) or {}).values():
+                out.extend(e.watch for e in runs if isinstance(getattr(e, "watch", None), StillWatch))
+            for band in (getattr(view, "band_still", None) or {}).values():
+                if isinstance(band, tuple) and len(band) > 3 and isinstance(band[3], StillWatch):
+                    out.append(band[3])
+        return out
 
     def _own_now(self) -> float:
         """(PF2d) The sightings' clock: the controller's (monotonic seconds; a wait's polls run on it), and `_own_skew`
@@ -13868,7 +13970,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if top is None or not stills or not veillib.in_band(line, screen):
                 return None
             m = veillib.own_mark(line)
-            return next((e for e in stills if now - e.last <= veillib.STILL_GAP and veillib.alike(e.mark, m)
+            return next((e for e in stills if e.holds(now) and veillib.alike(e.mark, m)
                          and veillib.same_box(e.mark.rect, tuple(line.rect))
                          and veillib.patch_alike(e.patch, veillib.patch(top, e.mark.rect))), None)
         held_by = {id(line): e for line in listed if (e := holding(line)) is not None}
@@ -13907,7 +14009,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         steady = steady_proven | {id(line) for line in listed if id(line) in held_by and not overlapped(line)
                                   and block_still(line) and now - block_since[block_of[id(line)]] >= OWN_AGE}
         band_rested = (top is not None and isinstance(band_ref, tuple) and band_ref[1] is not None
-                       and now - band_ref[1] >= OWN_AGE and now - band_ref[2] <= veillib.STILL_GAP
+                       and now - band_ref[1] >= OWN_AGE and self._band_holds(band_ref, now)
                        and veillib.band_alike(band_ref[0], top, STATUS_BAR, reach))
         released: "tuple[veillib.Mark, ...]" = ()
         own = tuple(own)

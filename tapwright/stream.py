@@ -213,6 +213,9 @@ class FrameHub:
         self._new = asyncio.Event()
         self._arrivals: deque[float] = deque(maxlen=120)
         self._recent: deque[tuple[float, Frame]] = deque(maxlen=HISTORY)
+        # (2.1.0 round PF4b) called with each frame as it is published, on the event loop; each must be cheap and its
+        # failure is its own (the frame goes out whatever a watcher does)
+        self.watchers: list[Callable[[Frame], None]] = []
 
     def publish(self, jpeg: bytes) -> Frame:
         return self._put(lambda seq, at: Frame(seq, at, jpeg))
@@ -236,6 +239,11 @@ class FrameHub:
         self._recent.append((arrived, self.latest))
         self._new.set()
         self._new = asyncio.Event()
+        for watcher in list(self.watchers):
+            try:
+                watcher(self.latest)
+            except Exception:  # noqa: BLE001 - a watcher's failure never holds up the stream
+                pass
         return self.latest
 
     def since(self, seq: int, upto: int | None = None) -> list[tuple[float, Frame]]:

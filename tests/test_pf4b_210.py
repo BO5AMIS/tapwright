@@ -484,3 +484,138 @@ def test_M2_the_answers_kept_layer_holds_nothing_of_the_judging():
         runs = view.still_top[SHOP]
         assert all(e.patch is None for e in runs if e.signed and 50 < e.mark.rect[1] < 130), runs
     run(go)
+
+
+# ---- H4: stillness witnessed from the live stream between reads, at the agent's pace ----
+
+from fakes import frames_between  # noqa: E402
+from test_pf4_210 import PROMO, SLIDES  # noqa: E402
+
+
+def _screen(lines, plate=None) -> bytes:
+    return jpeg(drawn([line for line in lines if line.rect[1] >= 50], plate))
+
+
+async def _header_beside_promo(step, frames=True, total=40.0, every=0.5):
+    """Fable's F3 scene at another pace: the header's first look shown, how many shown, a promo slide ever listed."""
+    s = DrawnSession()
+    d = make(s)
+    stop, task = await started(d)
+    t, first, shown, slide = 0.0, None, 0, False
+
+    def lines(at):
+        return [LINES[0], HEADER, SLIDES[int(at // 3) % 3], *BELOW]
+    while t <= total:
+        s.runner_text = lines(t)
+        r = await d.run_tool("a", "look", NOSHOT)
+        slide = slide or any(shows(r, x) for x in SLIDES)
+        if shows(r, HEADER):
+            shown += 1
+            first = t if first is None else first
+        base = t
+        if frames:
+            await frames_between(d.hub, lambda x: later(d, x), step, lambda x: _screen(lines(base + x)), every)
+        else:
+            later(d, step)
+        t += step
+    await finish(stop, task)
+    return first, shown, slide
+
+
+def test_H4_the_header_beside_a_turning_promo_shows_from_about_8_s_at_3_5_and_5_s_paces():
+    """(review PF4 H4: 0 of 18 and 0 of 13 looks) the stream's frames between reads witness the header's place still."""
+    for step in (3.5, 5.0):
+        first, shown, slide = asyncio.run(_header_beside_promo(step))
+        assert first is not None and AGE <= first <= AGE + step, (step, first)
+        assert shown >= int((40.0 - first) / step), (step, shown)
+        assert not slide
+
+
+def test_H4_a_gap_with_too_few_frames_carries_no_run():
+    """(a frame every 2 s of a 5 s gap: less than one per 1.5 s) nothing is witnessed: the header waits as before."""
+    first, _, _ = asyncio.run(_header_beside_promo(5.0, every=2.0))
+    assert first is None, first
+
+
+def test_H4_one_unlike_frame_in_the_gap_ends_the_run():
+    """The header beside the turning promo at a 5 s pace (it shows from about 8 s with the stream between reads), but
+    one frame in each gap shows a banner over the header for a moment: no run goes on across a gap, the header waits."""
+    async def go():
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        t, seen = 0.0, []
+
+        def lines(at):
+            return [LINES[0], HEADER, SLIDES[int(at // 3) % 3], *BELOW]
+        over = [LINES[0], *BANNER, *BELOW]
+        while t <= 40.0:
+            s.runner_text = lines(t)
+            r = await d.run_tool("a", "look", NOSHOT)
+            seen.append(shows(r, HEADER))
+            base = t
+            await frames_between(d.hub, lambda x: later(d, x), 5.0,
+                                 lambda x: _screen(over, BANNER_PLATE) if x == 2.5 else _screen(lines(base + x)))
+            t += 5.0
+        await finish(stop, task)
+        assert not any(seen), seen
+    run(go)
+
+
+def test_H4_the_carry_lets_go_after_a_banner_at_3_5_and_5_s_paces():
+    """(review PF4 H4: the "seen earlier" note in every look for 90 s, the header never shown) the banner left; the
+    stream's frames witness the band still between reads; the carry ends and the header shows from about 8 s."""
+    async def go(step):
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text = [LINES[0], HEADER, *BELOW]
+        for _ in range(8):
+            await d.run_tool("a", "look", NOSHOT)
+            await frames_between(d.hub, lambda x: later(d, x), STEP, lambda x: _screen(s.runner_text))
+        s.plate = BANNER_PLATE
+        s.runner_text = [LINES[0], *BANNER, PROMO, *BELOW]
+        await d.run_tool("a", "look", NOSHOT)
+        after = [LINES[0], HEADER, PROMO, *BELOW]
+        await frames_between(d.hub, lambda x: later(d, x), step, lambda x: _screen(after))
+        s.plate, s.runner_text = None, after
+        t, notes, first = 0.0, [], None
+        while t <= 30.0:
+            r = await d.run_tool("a", "look", NOSHOT)
+            assert not leaked(r["text"]), r["text"]
+            notes.append(daemon_module.VEIL_KEPT in r["text"])
+            if shows(r, HEADER) and first is None:
+                first = t
+            await frames_between(d.hub, lambda x: later(d, x), step, lambda x: _screen(after))
+            t += step
+        await finish(stop, task)
+        return notes, first
+    for step in (3.5, 5.0):
+        notes, first = asyncio.run(go(step))
+        assert first is not None and first <= AGE + step, (step, first, notes)
+        assert not any(notes[-3:]), (step, notes)
+
+
+def test_H4_a_banner_that_stays_is_never_listed_with_the_stream_between_slow_reads():
+    """R1 and R1b at an agent's pace, the stream's frames showing the banner at rest all the while (its lines' runs go
+    on across the gaps, signed; the band unchanged since its sign): never listed, never let go."""
+    async def go(step, plate):
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text = [LINES[0], *BELOW]
+        await d.run_tool("a", "look", NOSHOT)
+        later(d, STEP)
+        s.plate = plate
+        s.runner_text = [LINES[0], *BANNER, *BELOW]
+        out = []
+        for _ in range(12):
+            r = await d.run_tool("a", "look", NOSHOT)
+            out.append((leaked(r["text"]), daemon_module.VEIL_KEPT in r["text"] or daemon_module.VEIL_TOP in r["text"]))
+            await frames_between(d.hub, lambda x: later(d, x), step, lambda x: _screen(s.runner_text, plate))
+        await finish(stop, task)
+        return out
+    for step in (1.5, 3.5, 5.0, 10.0):
+        for plate in (None, BANNER_PLATE):
+            out = asyncio.run(go(step, plate))
+            assert not any(leak for leak, _ in out) and all(cut for _, cut in out[1:]), (step, plate, out)

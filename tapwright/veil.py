@@ -108,6 +108,13 @@ STILL_SIGN = 1.0
 # and descenders' room, so a second preview under an unchanged sender need not touch the sender's own pixels)
 STACK_EDGE = 4.0
 STACK_GAP = 12.0
+# (2.1.0 round PF4b, review PF4 H4, the lead's decision) stillness witnessed between reads from the live stream's frames
+# (already received, never asked for): a run goes on across a gap longer than STILL_GAP when frames were seen at least
+# every WITNESS_EVERY s of it (the read's end and the next read's start included) and each was alike around the line's
+# box (daemon._witness_frame: the frames' thumbs, as _alike_at compares them). Frames are looked at WITNESS_SAMPLE s
+# apart at most (a thumb decode each)
+WITNESS_EVERY = 1.5
+WITNESS_SAMPLE = 0.5
 
 # a key for this process only: a Mark's digest can't be looked up against a list of likely words elsewhere
 _KEY = os.urandom(16)

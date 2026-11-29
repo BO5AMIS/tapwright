@@ -82,6 +82,23 @@ class FrameFeeder:
             await asyncio.gather(self._task, return_exceptions=True)
 
 
+async def frames_between(hub, advance, seconds: float, picture, every: float = 0.5) -> int:
+    """(2.1.0 round PF4b) The live stream between two reads, for a daemon whose clock a test moves by hand: `seconds`
+    pass in steps of `every` (advance(every)), and after each a frame of `picture(t)` (JPEG bytes: the screen `t` s into
+    the gap) is published to `hub`, as the phone's stream would have sent it. Any rest of `seconds` shorter than `every`
+    passes with no frame. Returns how many frames went out."""
+    t, sent = 0.0, 0
+    while t + every <= seconds + 1e-9:
+        advance(every)
+        t += every
+        hub.publish(picture(t))
+        sent += 1
+        await asyncio.sleep(0)
+    if seconds - t > 1e-9:
+        advance(seconds - t)
+    return sent
+
+
 class FakeVideo:
     """A video hub's `live` and `newest()`, for the feeder: `show` makes a picture the newest one."""
 
