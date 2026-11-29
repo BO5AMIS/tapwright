@@ -355,21 +355,24 @@ def test_Q3_every_line_below_the_band_must_be_there_not_most():
 
 # ---- Q4 (the lead's decision: the witness compares each frame with the frame at the read) ----
 
-def test_Q4_frames_of_the_bare_app_between_two_banners_with_the_same_words_witness_no_stillness():
-    """(Fable's Q4) A banner at rest in the first read leaves 0.1 s later; the stream shows the bare app for 4.5 s; a
-    second banner with the same words comes 0.25 s before the next read. No sign at any read. The sender's line did not
-    hold still: it wasn't there for 4.7 s."""
+def _two_banners(gap: bool):
+    """(Fable's Q4) A banner at rest in the first read, the stream's frame of it there at that read (CodeRabbit, PR #32:
+    else nothing witnesses from the first read, whatever the witness does); with `gap` it leaves 0.1 s later, the stream
+    shows the bare app for 4.5 s, and a second banner with the same words comes 0.25 s before the next read; without,
+    the banner stays in every frame. Reads every 5 s, no sign at any. Returns (now - the sender's run's start, its
+    runs, the leaks)."""
     async def go():
         s = DrawnSession()
         d = make(s)
         stop, task = await started(d)
         with_banner, bare = [LINES[0], *BANNER, *BELOW], [LINES[0], *BELOW]
         s.runner_text = with_banner
+        d.hub.publish(_screen(with_banner))
         out = []
         r = await d.run_tool("a", "look", NOSHOT)
         out.append(leaked(r["text"]))
         await frames_between(d.hub, lambda x: later(d, x), 5.0,
-                             lambda x: _screen(with_banner if x > 4.75 else bare), 0.25)
+                             lambda x: _screen(with_banner if x > 4.75 or not gap else bare), 0.25)
         for _ in range(2):
             r = await d.run_tool("a", "look", NOSHOT)
             out.append(leaked(r["text"]))
@@ -378,10 +381,21 @@ def test_Q4_frames_of_the_bare_app_between_two_banners_with_the_same_words_witne
         now = d._own_now()
         await finish(stop, task)
         sender = [e for e in runs if abs(e.mark.rect[1] - BANNER[0].rect[1]) < 2]
-        # (the run of the sender's line can't be older than the second banner)
-        assert sender and now - sender[0].since <= 10.5, (now, [(e.since, e.signed) for e in sender], out)
-        # (Fable's probe also asserted that nothing is listed: that is Q4n, the age rule, below)
-    run(go)
+        return (now - sender[0].since if sender else None), [(e.since, e.signed) for e in sender], out
+    return run(go)
+
+
+def test_Q4_frames_of_the_bare_app_between_two_banners_with_the_same_words_witness_no_stillness():
+    """The sender's line did not hold still: it wasn't there for 4.7 s. Its run can't be older than the second banner."""
+    age, runs, out = _two_banners(gap=True)
+    assert age is not None and age <= 10.5, (age, runs, out)
+    # (Fable's probe also asserted that nothing is listed: that is Q4n, the age rule, below)
+
+
+def test_Q4_the_same_banner_in_every_frame_keeps_its_run_from_the_first_read():
+    """(the control, CodeRabbit PR #32) the witness bridges the 5 s gaps: the run goes on from the first read."""
+    age, runs, out = _two_banners(gap=False)
+    assert age is not None and age >= 15.0, (age, runs, out)
 
 
 @pytest.mark.xfail(strict=True, reason="review PF4b Q4n, not in the lead's PF4d decisions: the PF2d age rule (a line "
