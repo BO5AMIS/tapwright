@@ -528,3 +528,32 @@ def test_a_date_beside_the_second_large_time_finds_the_lock_screen():
     date = ocr.Seen("Tuesday", (170.0, 300.0, 60.0, 20.0), 1.0)
     assert veil.overlay([first, second, date], (400.0, 800.0))
     assert not veil.overlay([first, second], (400.0, 800.0))
+
+
+# ==== minor daemon.py:9862-9863: a submit-only typing on a picture view says it pressed return, never "Cleared" ====
+
+def _quick(monkeypatch):
+    for name, value in (("BONUS_DELAY", 0.01), ("KEYS_SHOW_POLL", 0.02), ("KEYS_SHOW_WAIT", 0.1),
+                        ("SWITCH_SHOW_WAIT", 0.1), ("TOGGLE_POLL", 0.01)):
+        monkeypatch.setattr(daemon_module, name, value)
+    monkeypatch.setattr(session_module, "BANNER_WAIT", 0.04)
+    monkeypatch.setattr(session_module, "BANNER_POLL", 0.01)
+
+
+@pytest.mark.usefixtures("paced")
+def test_a_submit_only_typing_by_the_picture_says_it_pressed_return(monkeypatch):
+    from test_picture_first_210c import ActSession, picture_view
+    from test_picture_first_210d import call
+    _quick(monkeypatch)
+
+    async def go():
+        s = ActSession()
+        d = make(s)
+        stop, task = await started(d)
+        await picture_view(s, d)
+        got = await call(d, "type_text", {"target": {"ref": "o1"}, "text": "", "replace": False, "submit": True,
+                                          "screenshot": False})
+        await finish(stop, task)
+        assert got[0] == "ok" and got[1].startswith("Pressed return in the field at (195, 128)"), got
+        assert "Cleared" not in got[1] and s.focus_asks == [(None, False)], (got, s.focus_asks)
+    run(go)

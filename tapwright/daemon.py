@@ -9778,7 +9778,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             self._typed_into(view, focus.rect, text, pictured, appended=not replace)
             if text or submit:
                 await s.type_text(text, replace=False, submit=submit)
-            done = PictureTyped(self._typed_words(count, text, submit) + " the field with the keyboard's focus (read from "
+            done = PictureTyped(self._typed_words(count, text, submit, clear) + " the field with the keyboard's focus (read from "
                                 "the picture).")
             done.text, done.before, done.where = ("" if submit else text), tuple(self._typing_lines(before, focus.rect)), \
                 "the field with the keyboard's focus"
@@ -9860,7 +9860,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         self._typed_into(view, frame, text, pictured, appended=not replace)
         if text or submit:
             await s.type_text(text, replace=False, submit=submit)
-        done = PictureTyped(self._typed_words(count, text, submit) + f" the field at {where} (read from the picture).")
+        done = PictureTyped(self._typed_words(count, text, submit, clear) + f" the field at {where} (read from the picture).")
         done.text, done.before, done.where = ("" if submit else text), tuple(self._typing_lines(shown, frame)), \
             f"the field at {where}"
         done.field, done.appended = frame, not replace
@@ -9896,9 +9896,12 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         return self._front_words(front)
 
     @staticmethod
-    def _typed_words(count: str, text: str, submit: bool) -> str:
-        """The start of a picture typing's answer, up to "into" (PF3d, review PF3c L9: an empty text only cleared)."""
+    def _typed_words(count: str, text: str, submit: bool, cleared: bool = True) -> str:
+        """The start of a picture typing's answer, up to "into" (PF3d, review PF3c L9: an empty text only cleared;
+        CodeRabbit, PR #32: with `replace: false` it only pressed return, and says only that)."""
         if not text:
+            if not cleared:
+                return "Pressed return in"
             return "Cleared" + (" and pressed return in" if submit else "")
         return f"Typed {count}" + (" and pressed return" if submit else "") + " into"
 
