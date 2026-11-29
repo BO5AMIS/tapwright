@@ -398,7 +398,10 @@ def test_H2_stacked_lines_are_one_block_by_their_left_edge_and_gap():
     from tapwright import veil as veillib
     sender, preview = (64.0, 62.0, 180.0, 18.0), (66.0, 91.0, 240.0, 18.0)  # (left edges 2 pt apart, gap 11 pt)
     assert veillib.stacked(sender, preview)
-    assert not veillib.stacked(sender, (69.0, 84.0, 240.0, 18.0))  # (left edges 5 pt apart)
+    # (PF4d, review PF4b Q2, the lead's decision: this replaces "5 pt apart is no block") left edges 5 pt apart, one
+    # size on neighbouring rows: one block
+    assert veillib.stacked(sender, (69.0, 84.0, 240.0, 18.0))
+    assert not veillib.stacked(sender, (69.0, 84.0, 240.0, 28.0))  # (5 pt apart and another size: none)
     assert not veillib.stacked(sender, (64.0, 92.0, 240.0, 18.0))  # (a gap of 12 pt)
     assert veillib.blocks([sender, preview, (64.0, 112.0, 100.0, 16.0), (18.0, 90.0, 200.0, 28.0)])[:3] == [
         veillib.blocks([sender, preview, (64.0, 112.0, 100.0, 16.0), (18.0, 90.0, 200.0, 28.0)])[0]] * 3

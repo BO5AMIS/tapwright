@@ -108,6 +108,12 @@ STILL_SIGN = 1.0
 # and descenders' room, so a second preview under an unchanged sender need not touch the sender's own pixels)
 STACK_EDGE = 4.0
 STACK_GAP = 12.0
+# (2.1.0 round PF4d, review PF4b Q2, the lead's decision) or lines of about one size on neighbouring rows (the gap under
+# STACK_GAP, the taller line's height at most STACK_SIZE times the shorter's), whatever their left edges: a right-aligned
+# preview (a right-to-left message under a left-to-right name), one whose box starts after an emoji the OCR left out. A
+# promo's taller line under a header is no block with it by size. The factor is to be measured on the phone (a banner's
+# sender and preview, the app's header and its promo: phone session 2, item 4)
+STACK_SIZE = 1.3
 # (2.1.0 round PF4b, review PF4 H4, the lead's decision) stillness witnessed between reads from the live stream's frames
 # (already received, never asked for): a run goes on across a gap longer than STILL_GAP when frames were seen at least
 # every WITNESS_EVERY s of it (the read's end and the next read's start included) and each was alike around the line's
@@ -501,11 +507,19 @@ def same_box(a: "tuple[float, float, float, float]", b: "tuple[float, float, flo
 
 
 def stacked(a: "tuple[float, float, float, float]", b: "tuple[float, float, float, float]") -> bool:
-    """(PF4b, H2) Are two boxes lines of one block: left edges within STACK_EDGE, the gap between them under STACK_GAP?"""
-    if abs(a[0] - b[0]) > STACK_EDGE:
-        return False
+    """(PF4b, H2; PF4d, Q2) Are two boxes lines of one block: the gap between them under STACK_GAP, and their left edges
+    within STACK_EDGE or their heights within a factor STACK_SIZE (one size)?"""
     gap = max(a[1], b[1]) - min(a[1] + a[3], b[1] + b[3])
-    return gap < STACK_GAP
+    if gap >= STACK_GAP:
+        return False
+    return abs(a[0] - b[0]) <= STACK_EDGE or same_size(a[3], b[3])
+
+
+def same_size(a: float, b: float) -> bool:
+    """(PF4d, review PF4b Q2 and Q1c) Two line heights of about one size: the taller at most STACK_SIZE times the
+    shorter (both above nothing)."""
+    low, high = sorted((a, b))
+    return low > 0 and high <= low * STACK_SIZE
 
 
 def blocks(rects: "list[tuple[float, float, float, float]]") -> "list[int]":
