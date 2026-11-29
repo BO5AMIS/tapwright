@@ -465,3 +465,47 @@ def test_two_switches_one_above_the_other_are_found_apart():
     ImageDraw.Draw(alone).rounded_rectangle((330, 250, 381, 281), radius=15, fill=GREEN)
     ImageDraw.Draw(alone).ellipse((352, 252, 379, 279), fill=WHITE)
     assert len(switchlook.pills(alone, 265.5)) == 1  # (one switch alone: as before)
+
+
+# ==== minor daemon.py:786: a run never goes on across a gap its watch saw changed, however short ====
+
+def _header_at_1_5_s(banner_frame: bool) -> list:
+    """The header beside a promo that turns every 3 s (only its own stillness can prove it: the age rule's group never
+    holds), looked at every 1.5 s, inside STILL_GAP; the stream's frames every 0.5 s between."""
+    from fakes import frames_between
+    from test_pf4_210 import BANNER_PLATE, HEADER, SLIDES, DrawnSession, drawn, later, shows
+    from test_veil_210 import BANNER, jpeg
+
+    def screen(lines, plate=None) -> bytes:
+        return jpeg(drawn([line for line in lines if line.rect[1] >= 50], plate))
+
+    def lines(at):
+        return [LINES[0], HEADER, SLIDES[int(at // 3) % 3], *BELOW]
+
+    async def go():
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        over = [LINES[0], *BANNER, *BELOW]
+        d.hub.publish(screen(lines(0.0)))
+        t, seen = 0.0, []
+        while t <= 24.0:
+            s.runner_text = lines(t)
+            r = await d.run_tool("a", "look", NOSHOT)
+            seen.append(shows(r, HEADER))
+            base = t
+            await frames_between(d.hub, lambda x: later(d, x), 1.5,
+                                 lambda x: (screen(over, BANNER_PLATE) if banner_frame and x == 1.0
+                                            else screen(lines(base + x))), 0.5)
+            t += 1.5
+        await finish(stop, task)
+        return seen
+    return run(go)
+
+
+def test_a_run_ends_at_a_read_whose_watch_saw_its_place_changed_within_the_short_gap():
+    assert not any(_header_at_1_5_s(True))  # (a banner over the header for a moment in every gap: no run goes on)
+
+
+def test_a_run_whose_watch_saw_nothing_change_goes_on_at_the_agents_pace():
+    assert any(_header_at_1_5_s(False))  # (the control: the header shows from about 8 s)

@@ -745,6 +745,9 @@ class StillWatch:
     last: "float | None" = None
     most: float = 0.0
     broken: bool = False
+    # (CodeRabbit, PR #32) a frame compared with the read's showed the place changed (an observed change; `broken` is
+    # also set for a frame that couldn't be compared, which shows nothing): the run ends at the next read, whatever the gap
+    changed: bool = False
 
     def bridges(self, now: float) -> bool:
         """Did the frames witness the place still from the read to `now` (frames at least every WITNESS_EVERY s, the
@@ -787,7 +790,10 @@ class StillLine:
 
     def holds(self, now: float) -> bool:
         """(PF4b, H4) May the run go on at a read `now`: at most STILL_GAP s since it was last seen, or the stream's
-        frames witnessed its place still all the while (StillWatch.bridges)?"""
+        frames witnessed its place still all the while (StillWatch.bridges)? (CodeRabbit, PR #32) Never when a frame
+        between showed its place changed (StillWatch.changed): a layer that came and went inside the gap ends it."""
+        if self.watch is not None and self.watch.changed:
+            return False
         return now - self.last <= veillib.STILL_GAP or (self.watch is not None and self.watch.bridges(now))
 
     def at(self, mark: "veillib.Mark", rect: "tuple[float, float, float, float]") -> bool:
@@ -13833,9 +13839,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     left[bundle] = True
         for w in live:
             patch = self._witness_patch(thumb, w.rect, w.pad) if w.size == thumb.size else None
-            if (patch is None or w.ref is None or w.ref.size != patch.size
-                    or ImageChops.difference(w.ref, patch).getextrema()[1] > ALIKE_TOLERANCE):
-                w.broken = True
+            if patch is None or w.ref is None or w.ref.size != patch.size:
+                w.broken = True  # (not comparable: shows nothing, the gap rule alone)
+                continue
+            if ImageChops.difference(w.ref, patch).getextrema()[1] > ALIKE_TOLERANCE:
+                w.broken = w.changed = True  # (CodeRabbit, PR #32: seen changed: the run ends at the next read)
                 continue
             if w.first is None:
                 w.first = now
