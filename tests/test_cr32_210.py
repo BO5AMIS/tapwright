@@ -200,3 +200,19 @@ def test_text_under_a_layer_with_no_line_read_is_not_said_gone(layer, told):
         picture = await d._picture_presence(SHOP, "Checkout", 2.0)
         assert (cut_tree, picture) == (told, told)
     run(go)
+
+
+# ==== 4733607781: a picture diff says a changed number; a letter misread keeps its ref unsaid ====
+
+@pytest.mark.parametrize("was,now,said", [("Total: $19.99", "Total: $29.99", True),
+                                          ("Order 1234 ready", "Order 1294 ready", True),
+                                          ("Groceries today", "Grocerles today", False)])
+def test_a_picture_diff_says_a_changed_number(was, now, said):
+    d = make(ShotSession())
+    view = d.control.client("a")
+    view.picture = daemon_module.PictureSeen(SHOP, {"o1": seen(was, 400)}, 0)
+    change, lines, kept, _ = d._picture_change(view, [], listed=[seen(now, 400)])
+    if said:
+        assert change == [f'- o1 "{was}"', f'+ o2 "{now}" @20,400 200x24'] and kept == 0, change
+    else:
+        assert change == [] and kept == 1 and list(lines) == ["o1"], change

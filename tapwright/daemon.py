@@ -925,6 +925,12 @@ def _misread(was: str, now: str) -> bool:
     return difflib.SequenceMatcher(None, was, now).ratio() >= 0.8
 
 
+def _misread_letters(was: str, now: str) -> bool:
+    """(CodeRabbit, PR #32) _misread that keeps the digits, as Daemon._over_same's: an answer's diff says a total or a
+    code that changed a digit ("$19.99" to "$29.99"), never takes it for OCR's misread letter."""
+    return _DIGITS.findall(was) == _DIGITS.findall(now) and _misread(was, now)
+
+
 def _unlike_box(x: "Image.Image", y: "Image.Image") -> tuple[int, int, int, int] | None:
     """The box (left, top, right, bottom) of the thumb pixels where two thumbs differ by more than ALIKE_TOLERANCE;
     None where they don't."""
@@ -14795,7 +14801,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     continue
                 text = ui.norm_text(line.text)
                 same = next((ref for ref, old in was.items() if ref not in kept and near(old, line)
-                             and (ui.norm_text(old.text) == text if exact else _misread(ui.norm_text(old.text), text))),
+                             and (ui.norm_text(old.text) == text if exact else _misread_letters(ui.norm_text(old.text), text))),
                             None)
                 if same is not None:
                     kept.add(same)
