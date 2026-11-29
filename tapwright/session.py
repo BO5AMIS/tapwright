@@ -232,6 +232,8 @@ NO_LONG: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_no_lon
 # (round S, S-F1) the words of a tree read cut while the app was busy redrawing (XCTest lost the application element
 # mid-read): it says nothing about whether the screen reads, so a long read cut so isn't counted in the app's row
 BUSY_WHY = "is not present in the current view anymore"
+# (2.0.4) WebDriverAgent's words for an element of an earlier question that the app has redrawn since
+STALE_WHY = "stale element reference"
 
 
 def read_wait(budget_ms: int | None, long: bool = False) -> float:
@@ -739,11 +741,16 @@ class TouchRules:
     ref, id or label from the agent's list (it may then touch SpringBoard's own UI it saw, a banner's row included).
     `flick` (round G): the action is the agent's `swipe` up off the top edge (FLICK_TOP), the way a person sends a banner
     away: on a banner it goes at once. `aimed` (round H): the frame of the element aimed at, as the agent's list has it
-    (a hit inside it is that element, not a banner over it)."""
+    (a hit inside it is that element, not a banner over it). `overlay` (2.0.4, last review L2): the element may be of the
+    system's part of a list read with the system over the app (an alert's button, a tile of SpringBoard's read); False only
+    when it is proven the app's own (Daemon._touch_rules). `sheet_read` (2.0.4, L1): the process whose whole-screen view the
+    agent's last look was made after a refusal named (an in-app browser, a sign-in sheet): its own elements, not covered."""
     seen: Front | None
     element: bool = False
     flick: bool = False
     aimed: "tuple[float, float, float, float] | None" = None
+    overlay: bool = True
+    sheet_read: str | None = None
 
 
 # (round G, phone 2026-11-27, iOS 26.5) the hit test at a point of the banner zone: what is there, by SpringBoard's own
@@ -848,7 +855,10 @@ COVERED_UNSURE = ("covered: can't tell whether a notification is over the top of
 # (round N, phone 2026-11-28 N-F5) the hit test answered another process's whole screen, neither SpringBoard nor the app
 # in front: a system sheet over the app (a rating prompt's, every point answering it in 11-13 ms). Refused as before,
 # with what it is
-COVERED_SHEET = "covered: another app's sheet ({bundle}) is over the screen; look again."
+# (2.0.4, last review L1) named, and how out: an in-app browser or a sign-in sheet is such a view; a look made with it in
+# front reads it, and its elements of that look are touched (TouchRules.sheet_read)
+COVERED_SHEET = ("covered: another app's sheet ({bundle}) is over the screen, so nothing was touched. If it is the view "
+                 "you mean (an in-app browser, a sign-in sheet), look again and aim at its elements from that look.")
 SHEET_NOTE = "Note: another app's sheet ({bundle}) is over the screen; look again."
 COVERED_HOME = ("covered: a notification may be over the top of the home screen, so nothing was touched; aim at an "
                 "element (by ref, id or label), or look again.")
@@ -2834,7 +2844,8 @@ class Session:
                 seen = rules.seen
                 if (isinstance(front, Front) and isinstance(seen, Front)
                         and (front.kind == FRONT_APP and seen.app == front.app
-                             and (seen.kind == FRONT_APP or seen.kind == FRONT_OVER and not rules.element)
+                             and (seen.kind == FRONT_APP
+                                  or seen.kind == FRONT_OVER and not (rules.element and rules.overlay))
                              or front.kind == FRONT_HOME and seen.kind == FRONT_HOME)):
                     trace.note("gate_fresh", {"at": [round(at[0]), round(at[1])]})
                     if front.kind == FRONT_APP:
@@ -2878,9 +2889,11 @@ class Session:
         while True:
             if now.kind == FRONT_APP:
                 if seen.kind in (FRONT_APP, FRONT_OVER) and seen.app == now.app:
-                    if seen.kind == FRONT_OVER and rules.element:
+                    if seen.kind == FRONT_OVER and rules.element and rules.overlay:
                         # (CodeRabbit, PR #30) the element was of the list the agent read with the system over the
-                        # app (an alert's button, a Control Center tile): that has gone, and its place is the app's now
+                        # app (an alert's button, a Control Center tile): that has gone, and its place is the app's now.
+                        # (2.0.4, last review L2) only an element of the system's part: one proven the app's own (its
+                        # list was the app's, a banner over it) is aimed at the app, which is alone in front now
                         raise Refused("stale", f"{self._words(now)} now, not {self._words(seen)} as your last look "
                                                "showed. Nothing was touched; look again.")
                     if now.guessed and zone and not rules.element:
@@ -2901,9 +2914,14 @@ class Session:
                         continue
                     elif said == BANNER_SLOW:
                         raise Refused("not_actionable", COVERED_SLOW)  # (round I: an element too, review RH M2)
-                    elif said == BANNER_UNSURE and (not rules.element or getattr(self, "sheet_over", None)):
-                        # (CodeRabbit, PR #30) another app's whole-screen sheet: an element of the app under it too
+                    elif said == BANNER_UNSURE and (not rules.element or (
+                            (sheet := getattr(self, "sheet_over", None)) and sheet != rules.sheet_read)):
+                        # (CodeRabbit, PR #30) another app's whole-screen sheet: an element of the app under it too.
+                        # (2.0.4, last review L1) not an element of a look made after this sheet was named to the agent:
+                        # that look read the sheet's view (an in-app browser's title bar), and it can't be touched else
                         sheet = getattr(self, "sheet_over", None)
+                        if sheet and rules.element:
+                            self.sheet_refused = sheet  # (the agent's next look is made with it in front: Daemon)
                         raise Refused("not_actionable", COVERED_SHEET.format(bundle=sheet) if sheet else COVERED_UNSURE)
                     self.found_front = now  # (review RP2 M2: what the agent saw over the app has gone)
                     return
@@ -3416,6 +3434,23 @@ class Session:
     async def type_text(self, text: str, replace: bool = False, submit: bool = False,
                         target: ui.Target | None = None, at: tuple[float, float] | None = None,
                         no_tap: bool = False) -> str:
+        """_type_text, with WebDriverAgent's raw "stale element reference ... not present in the current view anymore"
+        said in words (2.0.4, the JLD drivers on 2.0.3: it reached the agent as it was): an element of an earlier question
+        (the field, the focused one) was redrawn by the app before the keys, `stale`, saying whether keys went out."""
+        self._keys_sent = False
+        try:
+            return await Session._type_text(self, text, replace, submit, target, at, no_tap)  # (a fake may borrow type_text)
+        except DeviceError as e:
+            if STALE_WHY not in str(e).lower():
+                raise
+            sent = getattr(self, "_keys_sent", True)  # (not known: say keys may have gone out)
+            raise Refused("stale", "the field was redrawn by the app while it was typed into; look again. "
+                          + (f"Some of the {len(text)} characters may have gone out: check what it holds before typing "
+                             "again." if sent else "Nothing was typed.")) from None
+
+    async def _type_text(self, text: str, replace: bool = False, submit: bool = False,
+                         target: ui.Target | None = None, at: tuple[float, float] | None = None,
+                         no_tap: bool = False) -> str:
         """Type into the target (tapped first to focus it, at `at` when given: the part of it that shows),
         or into whatever has focus. A point names the input under it, not a touch: with none there,
         nothing is typed. `no_tap`: the read said the target has the focus, and no focusing tap may be made (something
@@ -3540,6 +3575,7 @@ class Session:
         list (an empty text with replace only clears the field: review R179 M3)."""
         if not keys:
             return
+        self._keys_sent = True  # (2.0.4: from here on, keys may have gone out whatever the answer)
         await self._touching(KEY_MS * len(keys))
         await self._call("POST", "/session/{sid}/wda/keys", {"value": list(keys)})
 

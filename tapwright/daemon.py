@@ -171,6 +171,15 @@ HANDS_SETTLE_MIN = 0.35
 # a scroll, swipe or drag, nor an app whose screen never stands still (its short cap: SettleCap).
 EXPECT_CHANGE_WAIT = 1.5
 EXPECT_TOOLS = ("tap", "long_press", "toggle")
+# (2.0.4, the JLD drivers on 2.0.3: a finish summary's Done, tapped as it appeared, took the tap and did nothing, twice) an
+# element touch waits, at most TARGET_STILL_WAIT, for the picture around its target to have stood still TARGET_STILL_SPAN
+TARGET_STILL_SPAN = 0.15
+TARGET_STILL_WAIT = 0.5
+# (2.0.4, the JLD drivers: a selection's checkmark showed after the 1.5 s) an element touch that changed nothing has the
+# picture compared once more as its answer is made: the next frame, waited for at most this long
+LATE_CHANGE_LOOK = 0.25
+NOTE_MOVING = ("Note: the screen around the target was still moving when the {touch} went out (it had just changed), so "
+               "the app may not have taken it yet. If nothing happened, {touch} it once more.")
 NOTE_CAPPED = ("the screen was still changing after {cap:g} s (an animation or video); "
                "positions may be mid-change.")
 
@@ -4856,6 +4865,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # agent's last answer showed, as rule B knows it (_meant_app), not an older read's
             own = self._read_root[0] if self._read_root is not None else None
             box["app"], s.top_touch = self._meant_app(view, own), False
+            if not dry and self._expects_change(name, args, waits=False):
+                # (2.0.4, JLD 3a) a button that just appeared may not take touches while it still moves in
+                rect = self._aimed_rect(use, s.items)
+                if rect is not None:
+                    box["moving"] = (await self._target_steady(rect)) is False
             box["mark"] = self._mark()  # where the stream stands as the gesture goes out
             trace.baseline(box["mark"][1])
             trace.mark("resolved")
@@ -4989,6 +5003,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     found = getattr(self.session, "found_front", None)
                     if isinstance(found, session_module.Front):  # (review RP2 M2: the system the agent saw has gone)
                         view.seen_front = found
+                    if (refused_by := getattr(self.session, "sheet_refused", None)) is not None:
+                        # (2.0.4, last review L1) a whole-screen sheet named to this agent: its next look reads it
+                        view.sheet_pending, self.session.sheet_refused = refused_by, None
                     self.session.touch_rules = self.session.found_front = None
                     self.session.late_check = None
                     self.session.before_input = None
@@ -5006,7 +5023,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 opened = view.aimed_app[1] if name == "open_app" and isinstance(view.aimed_app, tuple) else None
                 # (review RP M4: where it went, as the agent's, `look: false` too; CodeRabbit, PR #30 cycle 2: as read
                 # in the action's own turn, or unknown when no read was made there)
-                await self._record_front(view, opened, in_turn=True, taken=box.get("front"))
+                # (2.0.4, last review L3) a front read that failed there leaves the open's success with a note
+                front_note = await self._record_front(view, opened, in_turn=True, taken=box.get("front"),
+                                                      opened="the app" if name == "open_app" else "the link")
+                if front_note:
+                    notes = [*notes, front_note]
         except Unanswered as e:
             # the line is alive and the session stays; the screen may or may not have changed under the agent's list
             view.moved = True
@@ -5163,6 +5184,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             done = await self._settle(self._mark()[0], cap=settle, since=mark[1],
                                       early=mark[0] if settle == CAP else None, expect=box.get("expect"),
                                       **({"bundle": self._opened} if name == "open_app" else {}))
+            if (not done.changed and box.get("expect") is not None and mark[1] is not None
+                    and await self._changed_late(mark[1])):
+                # (2.0.4, JLD 3b) a change that showed after the wait (Settings > Language: the checkmark) is reported,
+                # never "No visible change": the answer reads the screen
+                done = done._replace(changed=True, still=False)
         trace.settled()
         if session_module.TRACE:
             self.log(f"trace {name} settle {done.seconds:.2f} s, changed={done.changed}")
@@ -5170,6 +5196,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             notes = [*notes, doubt]
         if done.capped:
             notes = [*notes, NOTE_CAPPED.format(cap=settle)]
+        if not done.changed and box.get("moving"):
+            notes = [*notes, NOTE_MOVING.format(touch=touch_name(name))]  # (2.0.4, JLD 3a: one retry, said)
         if name == "back" and not done.changed:
             view.swiped_from = None
             raise Refused("not_actionable", "no_action: nothing changed after back" + self._still_open())
@@ -7093,14 +7121,46 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         front = getattr(view, "seen_front", None)
         element = (target is not None and target.kind in ("ref", "id", "label") and not _PICTURE_TEXT.get())
         aimed = None
+        overlay = True
         if element and target is not None:
             try:  # (round H, review RG M1) the element's frame as the agent's list has it
                 found = ui.resolve(getattr(view, "items", None) or [], target)
                 aimed = None if isinstance(found, tuple) else found.rect
+                overlay = isinstance(found, tuple) or not self._apps_own(view, found, front)
             except Refused:
                 aimed = None
+        sheet = getattr(view, "sheet_read", None)
+        sheet_read = (sheet[0] if isinstance(sheet, tuple) and isinstance(front, session_module.Front)
+                      and front.app == sheet[1] else None)
         return session_module.TouchRules(front if isinstance(front, session_module.Front) else None, element,
-                                         name == "swipe" and _flick_up(args or {}), aimed)
+                                         name == "swipe" and _flick_up(args or {}), aimed, overlay, sheet_read)
+
+    @staticmethod
+    def _apps_own(view, found: ui.Element, front: object) -> bool:
+        """(2.0.4, last review L2) Is an element of the agent's list proven the app's own, not of the system's part of a
+        list read with the system over the app? Its read named the app the front state names (not SpringBoard), and it
+        is in no alert and none of the alert's buttons. Anything else may be the system's (an alert's button, a Control
+        Center tile): its place is the app's once the system has gone."""
+        app = getattr(view, "app", None)
+        if not isinstance(front, session_module.Front) or not isinstance(app, tuple) or app[1] != front.app:
+            return False
+        if app[1] == SPRINGBOARD or found.in_alert:
+            return False
+        alert = getattr(view, "alert", None)
+        return not (alert and found.label and found.label in alert[1])
+
+    @staticmethod
+    def _sheet_after_read(view) -> None:
+        """(2.0.4, last review L1) A read of the agent's answer was just made (`view.seen_front` set): a sheet a refusal
+        named to it since its last answer is read now, over the app this answer shows; a sheet read earlier stays while
+        the answers show that app in front, and is forgotten once another state is."""
+        front = getattr(view, "seen_front", None)
+        app = front.app if isinstance(front, session_module.Front) and front.kind == session_module.FRONT_APP else None
+        pending, view.sheet_pending = view.sheet_pending, None
+        if pending and app:
+            view.sheet_read = (pending, app)
+        elif view.sheet_read is not None and view.sheet_read[1] != app:
+            view.sheet_read = None
 
     def _meant_app(self, view, own: "tuple[str, str] | None" = None) -> "tuple[str, str] | None":
         """(2.0.3 round R, phone R-F1) The app an agent's touch is meant for, (name, bundle id): the one its last answer
@@ -7215,13 +7275,18 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         return None
 
     async def _record_front(self, view, read_bundle: str | None = None, in_turn: bool = False,
-                            taken: "tuple[session_module.Front | None, Exception | None] | None" = None) -> None:
+                            taken: "tuple[session_module.Front | None, Exception | None] | None" = None,
+                            opened: str = "") -> str | None:
         """(2.0.3, review RP M4) What is in front now, as the agent's: after `open_app` and `open_url` (where they went,
         `look: false` too) and a run's step whose positive `expect` held (its read found what the agent expected; that
-        read's app, `read_bundle`, must be the one in front: review RP2 H2)."""
+        read's app, `read_bundle`, must be the one in front: review RP2 H2). (2.0.4, last review L3) The in-turn read of
+        `open_app` / `open_url` that failed after the open went out: the record is unknown and the open's own answer
+        stands, with the note this returns (`opened`: "the app" or "the link"); never an error that invites the open
+        again (a deep link opened twice). A dropped line still goes to the supervisor."""
         # (CodeRabbit, PR #30) the record before this call is no answer of the agent's once the read below may fail: with
         # none, _meant_app reaches left_by_call (no comparison) and a touch is refused no_look, never judged by it
         view.seen_front = None
+        view.sheet_read = view.sheet_pending = None  # (2.0.4, L1: a sheet read before is no answer's of where it went)
         if not in_turn:
             state = await self._read(self._front_state_now)
         elif taken is None:
@@ -7230,13 +7295,25 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # front now may be another agent's doing, so unknown
             view.seen_front = session_module.Front(session_module.FRONT_UNKNOWN)
             view.front_moved = ""
-            return
+            return None
         else:
             state, failed = taken
             if failed is not None:
-                raise failed
+                if not opened:
+                    raise failed
+                view.seen_front = session_module.Front(session_module.FRONT_UNKNOWN)
+                view.front_moved = ""
+                if isinstance(failed, ConnectionLost):
+                    self.lost(failed)  # (the supervisor reconnects, or holds a held runner, as for any dropped request)
+                why = ("the app in front stopped answering" if isinstance(failed, AppNotAnswering)
+                       else "the connection dropped" if isinstance(failed, ConnectionLost)
+                       else failed.code if isinstance(failed, Refused)
+                       else type(failed).__name__)
+                return (f"Note: {opened} was opened, but what is in front couldn't be read right after it ({why}). Don't "
+                        f"open it again: look before you touch anything.")
         view.seen_front = self._front_agreed(None, state, read_bundle, compare=False)
         view.front_moved = ""
+        return None
 
     async def _banner_shown(self) -> bool:
         """Is a notification banner over the app now (the runner names SpringBoard in front while the newest read is of
@@ -10233,6 +10310,74 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return True
         return self._screen_unchanged(view) or self._patch_alike(view, element.rect)
 
+    def _aimed_rect(self, args: dict, items: list) -> "tuple[float, float, float, float] | None":
+        """The frame of the element an action's target names in `items`, or None (a point, no single element)."""
+        target = args.get("target")
+        if not isinstance(target, ui.Target) or target.point is not None:
+            return None
+        try:
+            found = ui.resolve(items, target)
+        except Refused:
+            return None
+        return None if isinstance(found, tuple) else found.rect
+
+    async def _target_steady(self, rect: tuple[float, float, float, float]) -> bool | None:
+        """(2.0.4, JLD 3a) Has the picture around `rect` stood still for TARGET_STILL_SPAN (the kept frames that came in
+        that span, and the one before it, alike there with the newest)? Waits for new frames up to TARGET_STILL_WAIT:
+        True once it has, False when it still moved at the bound, None when the frames can't tell (none fresh, too few
+        kept, pictures that can't be compared, the stream stalled): no claim and no further wait."""
+        hub = self.hub
+        end = hub.mono() + TARGET_STILL_WAIT
+        while True:
+            now = hub.latest
+            if now is None or hub.now_ms() - now.at > FRESH_FRAME * 1000:
+                return None
+            kept = [(t, f) for t, f in hub.recent() if f.seq <= now.seq]
+            if not kept or kept[-1][1] is not now:
+                return None
+            newest = kept[-1][0]
+            older = [i for i, (t, _) in enumerate(kept) if t <= newest - TARGET_STILL_SPAN]
+            if not older:
+                return None  # (no frame from before the span: nothing says how long it stood)
+            verdicts = [self._alike_at(f, now, rect) for _, f in kept[older[-1]:-1]]
+            if any(v is None for v in verdicts):
+                return None
+            if all(verdicts):
+                return True
+            left = end - hub.mono()
+            if left <= 0:
+                return False
+            if await hub.next_after(now.seq, timeout=left) is None:
+                return None if hub.mono() < end else False
+
+    async def _changed_late(self, since: Frame) -> bool:
+        """(2.0.4, JLD 3b) Is the next fresh frame unlike `since` (the picture as the touch went
+        out)? The next frame, waited for at most LATE_CHANGE_LOOK (one frame gap on the phone's stream). No fresh frame,
+        nothing claimed."""
+        latest = self.hub.latest
+        now = await self.hub.next_after(latest.seq if latest is not None else 0, timeout=LATE_CHANGE_LOOK)
+        if now is None or now is since or self.hub.now_ms() - now.at > FRESH_FRAME * 1000:
+            return False
+        return not self._alike(since, now)
+
+    def _alike_at(self, a: Frame, b: Frame, rect: tuple[float, float, float, float]) -> bool | None:
+        """Are two frames alike around `rect` (BACK_PATCH_PAD more on each side)? None when they can't be compared (no
+        picture, other sizes, another orientation than the screen's, a box off the picture)."""
+        if a is b:
+            return True
+        x_, y_ = a.thumb, b.thumb
+        w, h = self.session.screen
+        if x_ is None or y_ is None or x_.size != y_.size or (x_.width > x_.height) != (w > h):
+            return None
+        sx, sy = x_.width / w, x_.height / h
+        x, y, rw, rh = rect
+        pad = BACK_PATCH_PAD
+        box = (max(0, int((x - pad) * sx)), max(0, int((y - pad) * sy)),
+               min(x_.width, int((x + rw + pad) * sx) + 1), min(x_.height, int((y + rh + pad) * sy) + 1))
+        if box[2] <= box[0] or box[3] <= box[1]:
+            return None
+        return ImageChops.difference(x_.crop(box), y_.crop(box)).getextrema()[1] <= ALIKE_TOLERANCE
+
     def _patch_alike(self, view, rect: tuple[float, float, float, float]) -> bool:
         """(2.0.4) Is the picture around a rectangle, in the newest fresh frame, the one at the agent's last read? True only
         when the two can be compared and are alike (the guard _moved_under, the other way round: no frame proves nothing)."""
@@ -10599,12 +10744,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 f"the time given{picture}, so whether it did isn't known. Look (the text in the picture comes as o "
                 "refs), then wait for a text, or touch an o ref or a point.")
 
-    def _expects_change(self, name: str, a: dict) -> bool:
+    def _expects_change(self, name: str, a: dict, waits: bool = True) -> bool:
         """(2.0.3) Is this a touch the app is expected to answer, so "nothing changed" waits EXPECT_CHANGE_WAIT? A tap,
         long press or toggle aimed at an element of the agent's list that has an action. Not a point, an o ref (a point
-        by then) or a picture text (not in the list), nor an element that does nothing (a static text)."""
+        by then) or a picture text (not in the list), nor an element that does nothing (a static text). `waits` False
+        (2.0.4, JLD 3a): such a touch, whether or not this daemon waits EXPECT_CHANGE_WAIT."""
         target = a.get("target")
-        if (name not in EXPECT_TOOLS or self.settle_expect <= 0 or not isinstance(target, ui.Target)
+        if (name not in EXPECT_TOOLS or (waits and self.settle_expect <= 0) or not isinstance(target, ui.Target)
                 or target.point is not None or _PICTURE_TEXT.get() or _PICTURE_AIM.get() is not None):
             return False
         try:
@@ -11071,6 +11217,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             app = getattr(self.session, "app", None)
             view.seen_front = self._front_agreed(before, front, app[1] if isinstance(app, tuple) else None)
             view.front_moved = self._front_moved(before, front)
+            self._sheet_after_read(view)
             view.items = view.shown = self.session.items
             view.shown_off = self._off_screen_now()
             view.top_ref, view.app, view.seen = changes.highest(view.items), self.session.app, self.control.generation
@@ -11126,6 +11273,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             bundle = read_now.app[1] if isinstance(read_now.app, tuple) else None
             view.seen_front = self._front_agreed(before, front, bundle, compare=snap is None)
             view.front_moved = self._front_moved(before, front) if snap is None else ""
+            self._sheet_after_read(view)
             s.items = read_now.tree.items
             app_changed = read_now.app is not None and view.app is not None and read_now.app != view.app
             head = _furniture(view, read_now.tree.alert, read_now.tree.keyboard)

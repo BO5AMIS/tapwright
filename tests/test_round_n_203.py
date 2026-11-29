@@ -486,7 +486,9 @@ def test_n_f5_a_tap_under_another_apps_sheet_is_refused_with_what_it_is():
         answers(s, hit_of(SHEET, [0, 0, 430, 932]), hit_of(SHEET, [0, 0, 430, 932]))
         e = await refused(d, "tap", {"target": {"x": 200, "y": 85}, "look": False})
         assert e.code == "not_actionable"
-        assert str(e) == "covered: another app's sheet (com.apple.ios.StoreKitUIService) is over the screen; look again."
+        assert str(e) == ("covered: another app's sheet (com.apple.ios.StoreKitUIService) is over the screen, so nothing was "
+                          "touched. If it is the view you mean (an in-app browser, a sign-in sheet), look again and aim at "
+                          "its elements from that look.")
         assert s.sent == []
         await finish(stop, task)
     run(go)

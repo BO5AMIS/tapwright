@@ -94,6 +94,11 @@ class ClientView:
     # (review RP2 H2, RF L2) what came to the front while the newest answer was read: "" nothing, "banner" a notification
     # passing over the same app, "app" another app or the home screen
     front_moved: str = ""
+    # (2.0.4, last review L1) the process whose whole-screen view a refusal of this agent's touch named, until its next
+    # answer's read (`sheet_pending`); then (that process, the app it was over) for as long as the agent's answers show that
+    # app in front (`sheet_read`): its elements of those looks are the sheet's own, not covered by it
+    sheet_pending: str | None = None
+    sheet_read: "tuple[str, str] | None" = None
     # (1.9.0, AGENT-TOOLS 1.17 §30) the way from the app's start this session is on (autoroute.Chain), the apps whose
     # `Known:` line was given, the hints given, the top-level calls made, single taps in a row along known roads, whether
     # `logs` was read, and whether the last move went along a road the map had
