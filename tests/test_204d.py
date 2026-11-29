@@ -97,3 +97,65 @@ def test_m1_a_whole_re_read_without_the_target_says_gone():
         assert e.value.code == "stale" and "gone" in str(e.value) and s.tap_points == []
         await finish(stop, task)
     run(go)
+
+
+# ---- L1, L2: back's picture path and its swipe edge ----
+
+@pytest.mark.parametrize("glyph", ["›", ">", "→", "»"])
+def test_l1_a_lone_forward_arrow_top_right_on_a_left_to_right_screen_is_never_back(glyph):
+    from fakes import FrameFeeder
+    from test_204_back import UPRIGHT, picture_session_back, seen
+    from test_daemon import make
+
+    from tapwright import ocr
+
+    async def go():
+        ocr_reader, ocr_available = ocr.reader, ocr.available
+        ocr.reader, ocr.available = None, (lambda: False)
+        try:
+            d = make()
+            stop, task = await started(d)
+            d.hub.publish(b"A")
+            feeder = FrameFeeder(d.hub).start(frames=[b"B"], then=b"C")
+            d.session.screen = UPRIGHT
+            d.session.tier, d.session.tree = "shallow", []
+            picture_session_back(d, [seen(glyph, (400, 60, 12, 20)), seen("Welcome", (16, 200, 120, 20))])
+            r = await d.run_tool("a", "back", {"look": False})
+            assert d.session.tap_points == [] and "swipe" in d.session.calls
+            assert r["text"].startswith("Swiped from the left edge.")
+            await feeder.stop()
+            await finish(stop, task)
+        finally:
+            ocr.reader, ocr.available = ocr_reader, ocr_available
+    run(go)
+
+
+@pytest.mark.parametrize("language, edge", [("ar-SA", "right"), ("en-US", "left"), (None, "left")])
+def test_l2_with_no_back_control_the_apps_language_breaks_the_tie(language, edge):
+    from fakes import FrameFeeder
+    from test_204_back import UPRIGHT
+    from test_daemon import make
+
+    from tapwright import ocr
+
+    async def go():
+        ocr_reader, ocr_available = ocr.reader, ocr.available
+        ocr.reader, ocr.available = None, (lambda: False)
+        try:
+            d = make()
+            stop, task = await started(d)
+            d.hub.publish(b"A")
+            feeder = FrameFeeder(d.hub).start(frames=[b"B"], then=b"C")
+            d.session.screen = UPRIGHT
+            d.session.tree = [button("e2", "Item", rect=(16, 300, 398, 60))]
+            d.session.opened_app = "com.example.shop"
+            if language is not None:
+                d._language["com.example.shop"] = language  # (open_app started it in this language)
+            r = await d.run_tool("a", "back", {"look": False})
+            assert "swipe" in d.session.calls and r["text"].startswith(f"Swiped from the {edge} edge.")
+            assert (d.session.last_point[0] > UPRIGHT[0] / 2) == (edge == "right")
+            await feeder.stop()
+            await finish(stop, task)
+        finally:
+            ocr.reader, ocr.available = ocr_reader, ocr_available
+    run(go)

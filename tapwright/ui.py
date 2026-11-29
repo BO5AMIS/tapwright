@@ -2093,6 +2093,23 @@ def picture_back(text: str, right: bool = False) -> bool:
     return bare in {_norm(label) for label in BACK_LABELS}
 
 
+def chevron_only(text: str) -> bool:
+    """(2.0.4 last review L1) Is a line of the picture's text one chevron or arrow and nothing else?"""
+    return len(text.strip()) == 1 and text.strip() in CHEVRONS
+
+
+# (2.0.4 last review L2) languages written right to left, by their primary subtag: an app started in one lays out its
+# screens from the right (its back control in the top right corner, its pop edge the right one)
+RTL_LANGUAGES = frozenset({"ar", "he", "iw", "fa", "ur", "ps", "yi", "dv", "ckb", "sd", "ug"})
+
+
+def rtl_language(code: str | None) -> bool | None:
+    """True for a language written right to left ("ar", "ar-SA", "he_IL"), False for another, None when unknown."""
+    if not code or not code.strip():
+        return None
+    return code.strip().replace("_", "-").split("-")[0].lower() in RTL_LANGUAGES
+
+
 def _back_candidates(items: list[Element], screen: tuple[float, float], rtl: bool | None) -> list[Element]:
     """The elements own_back takes from: in the top-left corner, the top-right one (`rtl`), or either (None)."""
     across, down = OWN_BACK_LANDSCAPE if screen[0] > screen[1] else OWN_BACK_UPRIGHT

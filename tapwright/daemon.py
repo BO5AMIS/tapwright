@@ -10371,7 +10371,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # list) has in a top corner (several, all on the right: right to left); with no such evidence the left edge,
             # as 2.0.3. Never from the language of the words: on a list, a swipe from the wrong edge is a row's trailing
             # swipe, which may delete it
-            rtl = bool(ui.back_side(own_items or getattr(view, "items", None) or [], s.screen))
+            side = ui.back_side(own_items or getattr(view, "items", None) or [], s.screen)
+            # (last review L2) no back control in either corner: the language the app in front runs in breaks the tie
+            # when the service knows it (open_app's `language`); unknown, the left edge, as 2.0.3
+            rtl = bool(side if side is not None else self._language_rtl(view))
         if own is not None and (word := self._needs_person(own)) is not None:
             # (review RF M1) a control a touch on which would need a person's OK is never `back`'s to tap
             raise Refused("not_actionable", f"no_action: the control in the corner, {self._own_back_line(view, own)}, "
@@ -10460,7 +10463,16 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             mine = ui.own_back(view.items, s.screen)
             if mine is not None and await self._list_still_shows(view, mine):
                 return mine, "list", mine.center[0] > s.screen[0] / 2
-        return await self._own_back_in_picture()
+        # (last review L1) a lone chevron in the top right corner is back only on a right-to-left layout by evidence: a
+        # back control there in the read or the agent's list (else it is a "next" arrow: onboarding, a pager)
+        lists = [*(getattr(s, "front_items", None) or []), *(view.items if view.seen == self.control.generation else [])]
+        return await self._own_back_in_picture(layout=ui.back_side(lists, s.screen))
+
+    def _language_rtl(self, view) -> bool | None:
+        """(2.0.4 last review L2) Does the app in front run in a right-to-left language, as far as the service knows (the
+        `language` open_app started it in)? None when unknown: the phone's own Settings language isn't read."""
+        bundle = (getattr(view, "app", None) or (None, None))[1] or getattr(self.session, "opened_app", None)
+        return ui.rtl_language(self._language.get(bundle)) if bundle else None
 
     async def _list_still_shows(self, view, element: ui.Element) -> bool:
         """(2.0.4) Is the agent's last answer still the screen at this element: the front is what the answer showed (when both
@@ -10616,12 +10628,14 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return False
         return ImageChops.difference(a.crop(box), b.crop(box)).getextrema()[1] <= ALIKE_TOLERANCE
 
-    async def _own_back_in_picture(self) -> "tuple[ui.Element | None, str, bool | None]":
+    async def _own_back_in_picture(self, layout: bool | None = None) -> "tuple[ui.Element | None, str, bool | None]":
         """(2.0.4) A back control in the picture's text: the one line in the top corner (the right one on a right-to-left
         screen) that is "Back" or "رجوع" or "عودة", with or without a chevron, or only a chevron (ui.picture_back). Not the
         status bar's (the phone's own "return to the app" link), not while a notification banner is over the app, and not
         when two lines qualify. The control is an element of this answer only: no ref, a touch at the line's centre.
-        (None, "", right to left or None when the text said nothing of it)."""
+        (None, "", right to left or None when the text said nothing of it). (Last review L1) A chevron or arrow alone in
+        the top right corner counts only on a layout right to left by evidence: `layout` True (a back control there in a
+        list), or a back word in that corner of the picture; on a left-to-right screen `›`, `>`, `→` are never back."""
         if not self._ocr_possible():
             return None, "", None
         s = self.session
@@ -10649,6 +10663,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         # a chevron counts only pointing toward its corner's edge
         found = [(line, side) for line in seen
                  if (side := corner(line)) is not None and ui.picture_back(line.text, right=side)]
+        right_to_left = layout is True or any(side and not ui.chevron_only(line.text) for line, side in found)
+        found = [(line, side) for line, side in found if not (side and ui.chevron_only(line.text) and not right_to_left)]
         sides = {side for _, side in found}
         rtl = next(iter(sides)) if len(sides) == 1 else None
         if len(found) != 1:
