@@ -564,17 +564,18 @@ def test_H4_one_unlike_frame_in_the_gap_ends_the_run():
 
 def test_H4_the_carry_lets_go_after_a_banner_at_3_5_and_5_s_paces():
     """(review PF4 H4: the "seen earlier" note in every look for 90 s, the header never shown) the banner left; the
-    stream's frames witness the band still between reads; the carry ends and the header shows from about 8 s."""
+    stream's frames witness the band still between reads; the carry ends and the header shows from about 8 s. (PF4c:
+    the band returned to what it was before the sign: the promo was in the picture all along, unread until then)"""
     async def go(step):
         s = DrawnSession()
         d = make(s)
         stop, task = await started(d)
-        s.runner_text = [LINES[0], HEADER, *BELOW]
+        s.runner_text, s.unread = [LINES[0], HEADER, *BELOW], [PROMO]
         for _ in range(8):
             await d.run_tool("a", "look", NOSHOT)
-            await frames_between(d.hub, lambda x: later(d, x), STEP, lambda x: _screen(s.runner_text))
+            await frames_between(d.hub, lambda x: later(d, x), STEP, lambda x: _screen([*s.runner_text, *s.unread]))
         s.plate = BANNER_PLATE
-        s.runner_text = [LINES[0], *BANNER, PROMO, *BELOW]
+        s.runner_text, s.unread = [LINES[0], *BANNER, PROMO, *BELOW], []
         await d.run_tool("a", "look", NOSHOT)
         after = [LINES[0], HEADER, PROMO, *BELOW]
         await frames_between(d.hub, lambda x: later(d, x), step, lambda x: _screen(after))
@@ -619,3 +620,138 @@ def test_H4_a_banner_that_stays_is_never_listed_with_the_stream_between_slow_rea
         for plate in (None, BANNER_PLATE):
             out = asyncio.run(go(step, plate))
             assert not any(leak for leak, _ in out) and all(cut for _, cut in out[1:]), (step, plate, out)
+
+
+# ---- PF4c (PF4b's open point 1, the lead's decision): the carry lets go by stillness only after the band RETURNED ----
+
+def _slid(lines, dy):
+    return [ocr.Seen(line.text, (line.rect[0], line.rect[1] + dy, line.rect[2], line.rect[3]), line.score)
+            for line in lines]
+
+
+async def _slide_in_then_rest(step, frames=True, total=36.0):
+    """A banner slides in during the sign read (its lines 10 pt higher, mid-slide; no plate, no clock word), then rests
+    and stays. Looks every `step` s, the stream's frames between them; the first leak's time after the sign (None)."""
+    s = DrawnSession()
+    d = make(s)
+    stop, task = await started(d)
+    s.runner_text = [LINES[0], *BELOW]
+    for _ in range(3):
+        await d.run_tool("a", "look", NOSHOT)
+        await frames_between(d.hub, lambda x: later(d, x), STEP, lambda x: _screen(s.runner_text))
+    s.runner_text = [LINES[0], *_slid(BANNER, -10.0), *BELOW]
+    r = await d.run_tool("a", "look", NOSHOT)
+    assert not leaked(r["text"]), r["text"]
+    s.runner_text = [LINES[0], *BANNER, *BELOW]  # (at rest; it stays)
+    t, first = 0.0, None
+    while t <= total:
+        if frames:
+            await frames_between(d.hub, lambda x: later(d, x), step, lambda x: _screen(s.runner_text))
+        else:
+            later(d, step)
+        t += step
+        r = await d.run_tool("a", "look", NOSHOT)
+        if first is None and leaked(r["text"]):
+            first = t
+    await finish(stop, task)
+    return first
+
+
+def test_PF4c_a_banner_that_slid_in_during_the_sign_read_and_rests_stays_cut_past_30_s():
+    """(PF4b's open point 1) the band changed once (mid-slide to rest) and then held still: no return to the band from
+    before the sign, so no release by stillness, at 1.5, 3.5 and 5 s paces, the stream between reads or not."""
+    for step in (1.5, 3.5, 5.0):
+        for frames in (True, False):
+            assert asyncio.run(_slide_in_then_rest(step, frames)) is None, (step, frames)
+
+
+async def _banner_leaves(step, plate):
+    """The promo is in the picture all along, unread until a banner comes (so it came new with the banner: carried);
+    the banner leaves, the band is again what it was before the sign, the promo still read. Looks every `step` s with
+    the stream between them: when the carry first let go after the banner left (no "seen earlier" note), and the notes."""
+    s = DrawnSession()
+    d = make(s)
+    stop, task = await started(d)
+    s.runner_text, s.unread = [LINES[0], HEADER, *BELOW], [PROMO]
+    for _ in range(8):
+        await d.run_tool("a", "look", NOSHOT)
+        await frames_between(d.hub, lambda x: later(d, x), STEP, lambda x: _screen([*s.runner_text, *s.unread]))
+    s.plate = plate
+    s.runner_text, s.unread = [LINES[0], *BANNER, PROMO, *BELOW], []
+    r = await d.run_tool("a", "look", NOSHOT)
+    assert not leaked(r["text"]) and not shows(r, PROMO), r["text"]
+    after = [LINES[0], HEADER, PROMO, *BELOW]
+    await frames_between(d.hub, lambda x: later(d, x), step, lambda x: _screen(after))
+    s.plate, s.runner_text = None, after
+    t, notes, first = 0.0, [], None
+    while t <= 30.0:
+        r = await d.run_tool("a", "look", NOSHOT)
+        assert not leaked(r["text"]), r["text"]
+        notes.append(daemon_module.VEIL_KEPT in r["text"])
+        if first is None and not notes[-1]:
+            first = t
+        await frames_between(d.hub, lambda x: later(d, x), step, lambda x: _screen(after))
+        t += step
+    await finish(stop, task)
+    return first, notes
+
+
+def test_PF4c_a_banner_that_leaves_is_let_go_about_8_s_after_the_band_returned():
+    """The band is again what it was in the last picture before the sign, and holds still 8 s with no sign: the carry
+    lets go about 8 s after the band returned, at 1.5, 3.5 and 5 s paces, with the banner's plate or without (the promo
+    that came with the sign then waits its own 8 s, as F1's)."""
+    for step in (1.5, 3.5, 5.0):
+        for plate in (None, BANNER_PLATE):
+            first, notes = asyncio.run(_banner_leaves(step, plate))
+            assert first is not None and first <= AGE + step, (step, plate, first, notes)
+            assert not any(notes[-3:]), (step, plate, notes)
+
+
+def test_PF4c_a_band_that_changed_otherwise_after_the_sign_is_never_let_go_by_stillness():
+    """The app's promo turned with the banner (a line new to the band, drawn new too): the band never returns to what
+    it was before the sign; the carry waits for the clock's word or a whole tree read, however long it holds still."""
+    async def go(step):
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text = [LINES[0], HEADER, *BELOW]
+        for _ in range(8):
+            await d.run_tool("a", "look", NOSHOT)
+            await frames_between(d.hub, lambda x: later(d, x), STEP, lambda x: _screen(s.runner_text))
+        s.plate = BANNER_PLATE
+        s.runner_text = [LINES[0], *BANNER, PROMO, *BELOW]
+        await d.run_tool("a", "look", NOSHOT)
+        after = [LINES[0], HEADER, PROMO, *BELOW]
+        s.plate, s.runner_text = None, after
+        notes = []
+        for _ in range(int(30.0 / step) + 1):
+            await frames_between(d.hub, lambda x: later(d, x), step, lambda x: _screen(after))
+            r = await d.run_tool("a", "look", NOSHOT)
+            assert not leaked(r["text"]) and not shows(r, PROMO), (step, r["text"])
+            notes.append(daemon_module.VEIL_KEPT in r["text"])
+        await finish(stop, task)
+        assert all(notes), (step, notes)
+    for step in (1.5, 3.5, 5.0):
+        asyncio.run(go(step))
+
+
+def test_PF4c_no_picture_kept_before_the_sign_begins_no_run_whatever_the_band_does():
+    """No band kept from before the carry's first sign (the agent's first read of the app already carried a layer): the
+    band changing and then holding still begins no run; the carry waits for the clock's word or a whole tree read."""
+    from tapwright import veil as veillib
+    from tapwright.daemon import StillJudged
+    d = make(DrawnSession())
+    view = d.control.client("a")
+    screen = (400.0, 800.0)
+    d.session.screen = screen
+    reach = veillib.band(screen)
+    rest = veillib.points(drawn([*BANNER]), screen, reach)
+    slid = veillib.points(drawn(_slid(BANNER, -10.0)), screen, reach)
+    carry = StillJudged(rest, signed=True, loud=False)
+    view.band_pre = {SHOP: (True, None)}
+    view.band_still = {SHOP: (slid, None, d._own_now(), None)}
+    for _ in range(12):
+        later(d, STEP)
+        d._still_after(view, SHOP, [*BANNER], veillib.Veil(None, "carried", reach=reach, judged=carry))
+        assert view.band_still[SHOP][1] is None, view.band_still[SHOP]
+    assert view.band_pre[SHOP] == (True, None)

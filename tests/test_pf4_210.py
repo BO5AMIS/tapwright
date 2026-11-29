@@ -227,9 +227,11 @@ class DrawnSession(ShotSession):
     def __init__(self) -> None:
         super().__init__()
         self.plate = None
+        self.unread: list = []  # (PF4c) lines drawn that the read doesn't give: the app's own line the OCR missed
 
     async def read_text_and_picture(self, level="accurate", width=None):
-        self.runner_picture = drawn([line for line in self.runner_text if line.rect[1] >= 50], self.plate)
+        self.runner_picture = drawn([line for line in [*self.runner_text, *self.unread] if line.rect[1] >= 50],
+                                    self.plate)
         return await super().read_text_and_picture(level, width)
 
 
@@ -318,20 +320,22 @@ PROMO = ocr.Seen("Fresh deals daily", (20.0, 160.0, 200.0, 20.0), 1.0)  # (lower
 def test_F1_the_carry_lets_go_once_the_pictures_show_the_banner_left_with_no_clock_word():
     """(phone 2026-11-29 13:56-13:59: the band cut for minutes after the last banner; the clock's SpringBoard word never
     came) a promo line new to the band as a banner came was carried as the banner's; once it has held still 8 s it is
-    no layer's, the carry ends and the header shows again."""
+    no layer's, the carry ends and the header shows again. (PF4c, the lead's decision) only when the band RETURNED to
+    what it was before the sign: here the promo was in the picture all along, unread until the banner came. A promo
+    that turned with the banner (the band never returns) stays carried: test_pf4b_210's PF4c tests."""
     async def go():
         s = DrawnSession()
         d = make(s)
         stop, task = await started(d)
         t = 0.0
-        s.runner_text = [LINES[0], HEADER, *BELOW]
+        s.runner_text, s.unread = [LINES[0], HEADER, *BELOW], [PROMO]
         while t < AGE + 2 * STEP:  # (the header proven)
             r = await d.run_tool("a", "look", NOSHOT)
             later(d, STEP)
             t += STEP
         assert shows(r, HEADER)
-        s.plate = BANNER_PLATE  # (a banner over the header; the promo turns to a new line at the same moment)
-        s.runner_text = [LINES[0], *BANNER, PROMO, *BELOW]
+        s.plate = BANNER_PLATE  # (a banner over the header; the promo is read from the same moment)
+        s.runner_text, s.unread = [LINES[0], *BANNER, PROMO, *BELOW], []
         for _ in range(3):
             r = await d.run_tool("a", "look", NOSHOT)
             assert not leaked(r["text"]) and not shows(r, PROMO)

@@ -238,13 +238,15 @@ Picture first, round 1. Runner 15 as before.
     minutes, and came back with no banner at all: a promo turning in the band made "text appeared", the lines beside
     it that weren't proven yet were taken for the layer's, and each later look that showed them carried the cut again;
     only the clock's SpringBoard word let go, and it never came on that screen. Now the carry lets go of every line
-    once the band below the status bar changed after the last sign (the banner left) and then held still 8 s with
-    no sign (between reads more than 3 s apart, witnessed by the stream's frames as above), and of a line the app's
-    own whole tree read says at its place, the picture there unchanged since. No line is let go by its own
-    stillness: a band that never changed since the sign (a banner that stays, a call's card, a timer's banner at
-    rest) stays cut until the clock's SpringBoard word. A line let go is still cut until proven. A promo that turns
-    in the band keeps it from holding still: there the carry still waits for the clock's word or a whole tree read
-    (`look {"elements": "all"}`).
+    once the band below the status bar is again what it was in the last picture before the carry's first sign (the
+    banner left; compared at the stream thumbnail's coarseness, 3 points to a pixel) and then held still 8 s with no
+    sign (between reads more than 3 s apart, witnessed by the stream's frames as above), and of a line the app's own
+    whole tree read says at its place, the picture there unchanged since. No line is let go by its own stillness, and
+    no other change of the band counts: a band that never changed since the sign (a banner that stays, a call's
+    card, a timer's banner at rest), a banner that slid in during the read that found it and then rests, a banner
+    that grows, or the app's promo turning (with the banner or after it) stay cut until the clock's SpringBoard word,
+    a whole tree read showing the line, or `look {"elements": "all"}`; so does a carry with no picture kept from
+    before its sign. A line let go is still cut until proven.
   - A look (or an action's answer) on a slow app while SpringBoard is over it took 8-12 s: a 3.8 s tree read that
     SpringBoard answered, then the wait for the banner to pass. It now answers from the picture at once (the front
     route, the clock, a shot, the text and the front again: on the phone's numbers 1.5-2.8 s, not yet measured) when

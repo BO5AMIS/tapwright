@@ -13426,7 +13426,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         it was last seen so, and it isn't a detector's own line; else it begins anew (`signed` when the line is new to
         the band within STILL_SIGN s of a sign, or a detector holds it). A read judged on no capture ends every run of
         the app, a whole layer every run of every app (as the sightings, decision 1). The band below the status bar has
-        one run too: it begins anew at each read where it changed or a sign other than the carry was found."""
+        one run too: it begins anew at each read where it changed or a sign other than the carry was found, and while
+        the carry holds only at a read where it returned to the band before the carry's first sign (PF4c)."""
         if view is None or bundle is None:
             return
         for name in ("still_top", "band_still", "sign_at"):
@@ -13434,6 +13435,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 setattr(view, name, {})
         if found is not None and found.whole:
             view.still_top, view.band_still = {}, {}
+            # (PF4c) a whole layer is a sign: every app's band before it is kept as the band before a carry's sign
+            kept = getattr(view, "band_pre", None)
+            view.band_pre = {b: (True, p[1]) for b, p in kept.items()
+                             if isinstance(p, tuple) and len(p) == 2} if isinstance(kept, dict) else {}
             return
         judged = found.judged if found is not None else None
         if not isinstance(judged, StillJudged) or judged.top is None:
@@ -13501,24 +13506,42 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                                        for e in out[:OWN_KEEP])
         reach = veillib.band(screen)
         was = view.band_still.get(bundle)
-        # (PF4b, review PF4 H1, the lead's release rule) (picture, since, last): `since` None while the band hasn't
-        # changed since the last sign (a banner that stays, a call's card, a timer's banner at rest: no run begins); a
-        # read that finds it changed begins the run the carry's release waits on (OWN_AGE s still, no sign)
-        # (PF4b, H4: the 4th, the stream's witness of the band from this read to the next)
+        # (PF4c, the lead's decision) the band before the carry's first sign: while no sign, each read's band; at the
+        # first sign it is kept as it was (the last picture before the sign; None when there was none) until a read
+        # finds no sign again
+        thumb = veillib.band_thumb(judged.top, STATUS_BAR, reach)
+        pre = self._band_pre(view, bundle)
+        if not judged.signed:
+            view.band_pre[bundle] = (False, thumb)
+        elif not (isinstance(pre, tuple) and pre[0]):
+            view.band_pre[bundle] = (True, pre[1] if isinstance(pre, tuple) else None)
+        before_sign = view.band_pre[bundle][1]
+        # (PF4b, review PF4 H1; PF4c, the lead's release rule) (picture, since, last): `since` None while the carry
+        # holds and the band is not again what it was before the carry's first sign (a banner that stays, a call's
+        # card, a banner that slid in during the sign read and rests, the app's promo turning: no run begins); a read
+        # that finds the band RETURNED, with no sign but the carry, begins the run the carry's release waits on
+        # (OWN_AGE s still, no such sign). No picture before the sign kept: no run. (PF4b, H4: the 4th, the stream's
+        # witness of the band from this read to the next)
         watch = StillWatch((0.0, float(STATUS_BAR), float(screen[0]), reach - STATUS_BAR), now, pad=0.0)
+        goes_on = (isinstance(was, tuple) and was[1] is not None and self._band_holds(was, now)
+                   and veillib.band_alike(was[0], judged.top, STATUS_BAR, reach))
         if judged.loud:
             view.band_still[bundle] = (judged.top, None, now, watch)
-        elif isinstance(was, tuple) and was[1] is None:
-            changed = not veillib.band_alike(was[0], judged.top, STATUS_BAR, reach)
-            view.band_still[bundle] = (judged.top, now if changed else None, now, watch)
-        elif (isinstance(was, tuple) and self._band_holds(was, now)
-              and veillib.band_alike(was[0], judged.top, STATUS_BAR, reach)):
-            view.band_still[bundle] = (judged.top, was[1], now, watch)
-        elif not isinstance(was, tuple) and judged.signed:
-            # (carried with no record of the band: not known to have changed since the sign)
-            view.band_still[bundle] = (judged.top, None, now, watch)
+        elif judged.signed:
+            returned = veillib.band_returned(before_sign, thumb, ALIKE_TOLERANCE)
+            view.band_still[bundle] = (judged.top, (was[1] if goes_on else now) if returned else None, now, watch)
         else:
-            view.band_still[bundle] = (judged.top, now, now, watch)
+            view.band_still[bundle] = (judged.top, was[1] if goes_on else now, now, watch)
+
+    @staticmethod
+    def _band_pre(view, bundle: str) -> "tuple[bool, Image.Image | None] | None":
+        """(PF4c) This agent's band of `bundle` before the carry's first sign (ClientView.band_pre)."""
+        kept = getattr(view, "band_pre", None)
+        if not isinstance(kept, dict):
+            kept = {}
+            view.band_pre = kept
+        got = kept.get(bundle)
+        return got if isinstance(got, tuple) and len(got) == 2 else None
 
     @staticmethod
     def _band_holds(band: tuple, now: float) -> bool:
@@ -13962,10 +13985,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
           there.
         - A steady line is one whose own pixels prove it: none while a line that isn't holding still lies in the
           picture around its box (a banner's line drawn into a field's box changes it).
-        - (PF4b, H1, the lead's release rule) The carry lets go of no line by its own stillness. It lets go of every
-          line once the band below the status bar CHANGED after the last sign other than the carry (the layer left)
-          and then held still OWN_AGE s with no such sign (`band_ref`; a band unchanged since the sign begins no run:
-          a banner that stays, a call's card, a timer's banner at rest stay cut until the clock's SpringBoard word),
+        - (PF4b, H1; PF4c, the lead's release rule) The carry lets go of no line by its own stillness. It lets go of
+          every line once the band below the status bar RETURNED to what it was before the carry's first sign
+          (ClientView.band_pre, veil.band_returned: the layer left) and then held still OWN_AGE s with no sign other
+          than the carry (`band_ref`; any other change begins no run: a banner that stays, a call's card, one that
+          slid in during the sign read and rests, the app's promo turning stay cut until the clock's SpringBoard word),
           and of a line the app's own whole tree read says at its place (`tree`). Neither shows a line by itself: what
           is not proven stays cut.
           cut."""
@@ -14106,10 +14130,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # (a line of the last answer's layer still there, by its words anywhere in the band: mid-slide it sits lower)
             carried = [line for line in listed if veillib.in_band(line, screen)
                        and any(veillib.mark(line).digest == m.digest for m in before.veiled)]
-            # (PF4b, review PF4 H1, the lead's release rule) no line is let go by its own stillness. The carry lets go of
-            # all once the band below the status bar CHANGED after the last sign (the layer left) and then held still
-            # OWN_AGE s with no sign (band_ref: _still_after begins that run only at a change; a band unchanged since the
-            # sign, a banner that stays, never begins one); and of a line the app's own whole tree read says at its
+            # (PF4b, review PF4 H1; PF4c, the lead's release rule) no line is let go by its own stillness. The carry lets
+            # go of all once the band below the status bar RETURNED to what it was before the carry's first sign (the
+            # layer left) and then held still OWN_AGE s with no sign (band_ref: _still_after begins that run only at a
+            # return; any other change, a banner that stays or slid in and rests, never begins one); and of a line the
+            # app's own whole tree read says at its
             # place, the picture there unchanged since (`tree`, _tree_shown: the app's top proven)
             letgo = [line for line in carried if self._tree_proves(line, tree)]
             if band_rested:

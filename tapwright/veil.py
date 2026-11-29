@@ -535,6 +535,39 @@ def band_alike(a: "Image.Image | None", b: "Image.Image | None", top: float, rea
     return patch_alike(a.crop(box), b.crop(box))
 
 
+# (2.1.0 round PF4c, the lead's decision) the band's picture as the stream's thumbnail compares it (_alike_at, H4's
+# witness): BAND_THUMB points to a pixel (the phone's stream thumb is 1/8 of a 3x picture, 2.7 points to a pixel), and
+# two alike when no pixel differs by more than stream.ALIKE_TOLERANCE grey levels. The carry lets go by stillness only
+# once the band is again alike the band as it was before the carry's first sign (a RETURN), never at another change
+BAND_THUMB = 3
+
+
+def band_thumb(img: "Image.Image | None", top: float, reach: float) -> "Image.Image | None":
+    """(PF4c) The band of a points() picture below the status bar (`top`) down to `reach`, at BAND_THUMB points to a
+    pixel, grey. None: no picture, or a band that can't be cut."""
+    if img is None:
+        return None
+    try:
+        box = (0, int(top), img.width, min(img.height, int(round(reach))))
+        if box[3] <= box[1] or box[2] <= 0:
+            return None
+        band_img = img.crop(box)
+        return band_img.resize((max(1, band_img.width // BAND_THUMB), max(1, band_img.height // BAND_THUMB)), Image.BOX)
+    except Exception:  # noqa: BLE001 - a band that can't be read returns to nothing
+        return None
+
+
+def band_returned(was: "Image.Image | None", now: "Image.Image | None", tolerance: int) -> bool:
+    """(PF4c) Is the band (`now`, band_thumb) again what it was (`was`): the same size, no pixel more than `tolerance`
+    grey levels apart? False when either is missing."""
+    if was is None or now is None or was.size != now.size:
+        return False
+    try:
+        return ImageChops.difference(was, now).getextrema()[1] <= tolerance
+    except Exception:  # noqa: BLE001 - bands that can't be compared are unlike
+        return False
+
+
 def appeared(before: "Iterable[Mark]", before_below: "list[ocr.Seen]", now: "list[ocr.Seen]",
              same: "Callable[[ocr.Seen, ocr.Seen], bool]", before_shown: "Iterable[ocr.Seen]" = (),
              screen: "tuple[float, float] | None" = None) -> "list[ocr.Seen]":

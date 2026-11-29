@@ -140,6 +140,11 @@ class ClientView:
     still_top: dict = field(default_factory=dict)
     band_still: dict = field(default_factory=dict)
     sign_at: dict = field(default_factory=dict)
+    # (2.1.0 round PF4c, the lead's decision) bundle id -> (carrying, the band's thumbnail, veil.band_thumb): while no
+    # sign, the band at this agent's last read of that app; from the first sign of a carry on, the band as it was before
+    # it, kept unchanged (None: no picture before the sign kept) until a read finds no sign again. Pixels at 3 points
+    # to a pixel, never text
+    band_pre: dict = field(default_factory=dict)
     # (PF2d, the lead's decision 3) bundle id -> what the app's own elements said where, from this agent's whole tree reads
     # of that app ((normalised words, rect) pairs; the app's own text, as its element list is): a top line they say is proven
     tree_words: dict = field(default_factory=dict)
