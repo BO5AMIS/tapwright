@@ -921,7 +921,13 @@ def _seen_text(want: str, seen: "list[ocr.Seen]") -> bool:
     """Does a line read from the picture show this text (the same words, or them inside a longer line)? wait_for's
     fallback on a screen that doesn't answer accessibility reads."""
     w = ui.norm_text(want)  # (2.0.4) Arabic written one way on both sides
-    return bool(w) and any(w in ui.norm_text(s.text) for s in seen)
+    if not w:
+        return False
+    if any(w in ui.norm_text(s.text) for s in seen):
+        return True
+    # (2.0.4 part 3, review L1) alef maqsura and ya, ta marbuta and ha one only when nothing matched as written, one line
+    letters = ui.norm_letters(want)
+    return len([s for s in seen if letters in ui.norm_letters(s.text)]) == 1
 
 
 # (2.0, review R200v H2) a condition (wait_for, expect, a step's `if`) that a cut-short tree can't decide: an id or label
@@ -7109,6 +7115,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         want = ui.norm_text(text)
         alike = sorted((s for s in seen if ui.norm_text(s.text) == want),
                        key=lambda s: math.dist(s.center, point))
+        if not alike:  # (2.0.4 part 3, review L1: the letters folded only as a fallback, and only one line)
+            alike = ui.folding_letters(lambda: [s for s in seen if ui.norm_text(s.text) == ui.norm_text(text)])
         if alike and math.dist(alike[0].center, point) <= O_REF_STILL:
             return alike[0].center
         if alike:
@@ -7508,6 +7516,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             lines = [(s, text) for s, text in lines if not _said(s.text, known)
                      and (keys_top is None or s.rect[1] + s.rect[3] <= keys_top)]
         hits = [s for s, text in lines if text == want] or [s for s, text in lines if want in text]
+        if not hits:  # (2.0.4 part 3, review L1) alef maqsura and ya, ta marbuta and ha one: a fallback, and only one line
+            letters = ui.norm_letters(str(target.text))
+            folded = [(s, ui.norm_letters(s.text)) for s, _ in lines]
+            hits = ([s for s, text in folded if text == letters] or [s for s, text in folded if letters in text])
+            hits = hits if len(hits) == 1 else []
         if not hits:
             return None
         said = ui.shown(str(target.text))
