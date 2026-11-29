@@ -14262,6 +14262,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if over:
             box = (veillib.padded(witnessed, screen) if witnessed is not None and not veillib.whole_frame(witnessed, screen)
                    else None)
+            if box is not None and before is not None:
+                box = self._layer_bounded(box, listed, before)
             layer = veillib.Veil(box, "witness", reach=reach)
             inside = [line for line in listed if layer.covers(line.rect)]
             # (PF2b, review PF2 finding 6, run P) a gate's "over" of a few seconds ago whose region now holds only the
@@ -14444,6 +14446,33 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                                  line in carried_now or (in_plate(line) and id(line) not in steady_proven))))
         return veillib.Veil(None, why, by=by, reach=cut_to, spare=(*spare_typed, *(tuple(line.rect) for line in proven)),
                             signs=signs, held=held, judged=judged)
+
+    def _layer_bounded(self, box: "tuple[float, float, float, float]", listed: "list[ocr.Seen]",
+                       before: "PictureSeen") -> "tuple[float, float, float, float]":
+        """(2.1.0 round PF5, phone session 2 s2a3) A hit frame's layer box (veil.padded), bounded by the app seen through
+        it: a timer's banner answers the hit test as SpringBoard's [11, 11, 408, 490] while what it draws is a pill at
+        the top (phone: 9-98 pt; round K: the app answered the hit test at (383, 168), inside that frame), and the cut
+        to the frame's bottom hid the top 55 % of the app while it rang. A layer is one panel from its top, so a line of
+        the agent's last answer read again at its place below the band and inside the frame (_over_same: the same
+        words, within OVER_SAME points) shows the app there: the layer ends above the highest such line. The box then
+        reaches the band, or the bottom of the lowest line above that one that is not read again (it may be the
+        layer's), whichever is lower. No such line: the frame's box, as before (nothing shows the layer is shorter)."""
+        screen = self.session.screen
+        reach = veillib.band(screen)
+        x, top, w, h = box
+        bottom = top + h
+        if bottom <= reach:
+            return box
+        known = list((before.base if before.base is not None else before.lines).values())
+        inside = [line for line in listed if not veillib.in_band(line, screen) and line.center[1] <= bottom
+                  and x <= line.center[0] <= x + w]
+        again = [line for line in inside if any(self._over_same(old, line) for old in known)]
+        if not again:
+            return box
+        first = min(line.rect[1] for line in again)
+        unknown = [line for line in listed if line not in again and line.center[1] >= reach and line.rect[1] < first]
+        end = max([reach, *(line.rect[1] + line.rect[3] for line in unknown)])
+        return x, top, w, max(0.0, min(bottom, end) - top)
 
     def _veil_cut(self, view, listed: "list[ocr.Seen]", seen: "TextRead | list | None", before: "PictureSeen | None",
                   read: "PictureRead | None" = None, bundle: "str | None" = None) -> "tuple[list[ocr.Seen], VeilKept]":

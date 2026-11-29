@@ -633,6 +633,9 @@ def test_S9_the_picture_when_the_text_wasnt_read_is_painted_by_the_last_layer_to
         s = PictureSession()
         d, stop, task = await proven(s)
         s.clock_said = (session_module.BANNER_OVER, [11, 11, 378, 400])  # (a tall timer's banner)
+        # (PF5 scene: a layer that tall hides the app's lines under it; one read through it would show it shorter than
+        # its frame, daemon._layer_bounded)
+        s.runner_text = [LINES[0]]
         await d.run_tool("a", "look", NOSHOT)
         s.clock_said, s.banner_said = None, None  # (no witness now: the last answer's layer alone paints)
         feeder = FrameFeeder(d.hub).start(then=jpeg(picture(plate=True, plate_box=(8.0, 56.0, 384.0, 400.0))))

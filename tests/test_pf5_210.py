@@ -240,3 +240,80 @@ def test_2_a_banners_line_never_gains_age_from_an_earlier_sighting_of_its_place(
             n += 1
         await finish(stop, task)
     run(go)
+
+
+# ==== 3: a timer's banner (a pill at the top; its hit frame 490 pt tall) cut only the layer and the band (s2a3) ====
+
+# (round G/K: SpringBoard's `Other` [11, 11, 408, 490] on a 430 x 932 screen, at the fakes' 400 x 800 scale)
+TIMER_FRAME = [10.0, 10.0, 380.0, 420.0]
+PILL = [ocr.Seen("Pasta timer", (60.0, 30.0, 120.0, 18.0), 1.0), ocr.Seen("Stop", (300.0, 30.0, 40.0, 18.0), 1.0)]
+LOWER = [ocr.Seen("Order again", (24.0, 470.0, 120.0, 20.0), 1.0)]
+
+
+def test_3_a_timers_tall_hit_frame_over_an_app_seen_below_the_band_cuts_only_the_band():
+    """(s2a3 #13-#57) the clock's hit test said SpringBoard's frame [11, 11, 408, 490] is over the app (a timer
+    ringing); what it draws is a pill at the top. The app's lines below the band, read again at their places, show
+    the layer doesn't reach them: they are listed, and the cut is the band."""
+    async def go():
+        s = ShotSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text, s.runner_picture = [LINES[0], *BELOW, *LOWER], picture(plate=False)
+        await d.run_tool("a", "look", NOSHOT)
+        s.clock_said = (session_module.BANNER_OVER, TIMER_FRAME)
+        s.runner_text = [LINES[0], *PILL, *BELOW, *LOWER]
+        r = await d.run_tool("a", "look", NOSHOT)
+        view = d.control.client("a")
+        await finish(stop, task)
+        assert '"Groceries"' in r["text"] and '"Fruit"' in r["text"] and '"Bread"' in r["text"], r["text"]
+        assert "Pasta" not in r["text"] and '"Stop"' not in r["text"], r["text"]
+        assert view.picture.veil.reach <= 222, view.picture.veil
+    run(go)
+
+
+def test_3_the_layers_own_line_below_the_band_is_still_cut():
+    """(the guard) a layer that does reach below the band (its line at 300 pt, the app's lines there hidden): it ends
+    above the highest of the app's lines read again, and its own line above that is cut."""
+    async def go():
+        s = ShotSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text, s.runner_picture = [LINES[0], *BELOW, *LOWER], picture(plate=False)
+        await d.run_tool("a", "look", NOSHOT)
+        s.clock_said = (session_module.BANNER_OVER, TIMER_FRAME)
+        stop_line = ocr.Seen("Repeat Pasta", (40.0, 300.0, 200.0, 20.0), 1.0)
+        s.runner_text = [LINES[0], *PILL, stop_line, BELOW[2], *LOWER]  # (Groceries, Fruit under the layer)
+        r = await d.run_tool("a", "look", NOSHOT)
+        await finish(stop, task)
+        assert "Pasta" not in r["text"] and '"Bread"' in r["text"], r["text"]
+    run(go)
+
+
+def test_3_with_no_earlier_answer_the_frame_bounds_the_cut_as_before():
+    """(the guard) nothing shows the layer is shorter than its frame: cut to the frame's bottom."""
+    async def go():
+        s = ShotSession()
+        s.clock_said = (session_module.BANNER_OVER, TIMER_FRAME)
+        s.runner_text, s.runner_picture = [LINES[0], *PILL, *BELOW, *LOWER], picture(plate=False)
+        d = make(s)
+        stop, task = await started(d)
+        r = await d.run_tool("a", "look", NOSHOT)
+        await finish(stop, task)
+        assert "Pasta" not in r["text"] and '"Groceries"' not in r["text"] and '"Order again"' in r["text"], r["text"]
+    run(go)
+
+
+def test_3_every_look_while_it_rings_and_one_with_no_clock_word_keep_the_band_cut_only():
+    async def go():
+        s = ShotSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text, s.runner_picture = [LINES[0], *BELOW, *LOWER], picture(plate=False)
+        await d.run_tool("a", "look", NOSHOT)
+        s.runner_text = [LINES[0], *PILL, *BELOW, *LOWER]
+        for said in ((session_module.BANNER_OVER, TIMER_FRAME),) * 3 + (None,):
+            s.clock_said = said
+            r = await d.run_tool("a", "look", NOSHOT)
+            assert '"Groceries"' in r["text"] and "Pasta" not in r["text"] and '"Stop"' not in r["text"], (said, r)
+        await finish(stop, task)
+    run(go)
