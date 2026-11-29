@@ -220,30 +220,52 @@ Picture first, round 1. Runner 15 as before.
     with an unproven line within 40 pt was not proven, and any sign within 40 pt started it again, so a header beside
     a promo that turns every few seconds showed in 1 look of 10. Now a line that has held still 8 s is proven by
     itself whatever its neighbours do: the same words, its box within 4 pt, the picture 6 pt around its box alike, in
-    reads at most 3 s apart. A banner's second preview lies 4 pt under its sender's line, so it changes the sender's
-    pixels and the sender waits again; a line that came new to the band with a layer's sign (a banner's own lines)
-    keeps the group rule; a line that isn't holding still drawn into another's box (a banner's line over a field)
-    keeps that one from proving. A line that holds still since a read proved it, or that proves so, is in no region
-    of a detector that judges the picture (a plate, text that appeared, the carry): a promo's new lines beside a
-    header no longer cut the header. The hit test's layer, a kept one and Notification or Control Center cut it all
-    the same.
+    reads at most 3 s apart, or further apart while the live stream's own frames (no picture is asked for) showed its
+    place still: at least one frame per 1.5 s of the gap, each alike around its box; too few frames or one unlike
+    frame and it starts again, as before. Lines stacked as one block of text (left edges within 4 pt, less than
+    12 pt between their boxes: a banner's sender over its preview) hold still as one: a new or changed line in the
+    block starts every line of it again, so a second message under an unchanged sender restarts the sender too (a
+    line's box holds its letters' room above and below, so the new preview need not touch the sender's own
+    pixels). The header beside the promo stands at another left edge and proves alone. A line that came new to the
+    band with a layer's sign (a banner's own lines), a line the carry holds and a line inside a banner's plate keep
+    the group rule, also after a pause between reads; a line that isn't holding still drawn into another's box (a
+    banner's line over a field) keeps that one from proving. A line that holds still since a read proved it, or that
+    proves so, is in no region of text that appeared or of the carry: a promo's new lines beside a header no longer
+    cut the header. Inside a banner's plate only a line proven since it began holding still stays shown: holding
+    still alone never lifts a line out of a plate. The hit test's layer, a kept one and Notification or Control
+    Center cut it all the same. The age rule's assumption stands: no banner rests 8 s unchanged.
   - The carry lets go once the pictures show the banner left (finding 1). After the last banner the top stayed cut for
     minutes, and came back with no banner at all: a promo turning in the band made "text appeared", the lines beside
     it that weren't proven yet were taken for the layer's, and each later look that showed them carried the cut again;
-    only the clock's SpringBoard word let go, and it never came on that screen. Now a carried line lets go once it has
-    held still 8 s (no banner rests so), and every carried line once the band below the status bar has held still
-    8 s with no sign but the carry. A line let go is still cut until proven; nothing shows by the release alone.
+    only the clock's SpringBoard word let go, and it never came on that screen. Now the carry lets go of every line
+    once the band below the status bar changed after the last sign (the banner left) and then held still 8 s with
+    no sign (between reads more than 3 s apart, witnessed by the stream's frames as above), and of a line the app's
+    own whole tree read says at its place, the picture there unchanged since. No line is let go by its own
+    stillness: a band that never changed since the sign (a banner that stays, a call's card, a timer's banner at
+    rest) stays cut until the clock's SpringBoard word. A line let go is still cut until proven. A promo that turns
+    in the band keeps it from holding still: there the carry still waits for the clock's word or a whole tree read
+    (`look {"elements": "all"}`).
   - A look (or an action's answer) on a slow app while SpringBoard is over it took 8-12 s: a 3.8 s tree read that
-    SpringBoard answered, then the wait for the banner to pass. It now answers from the picture at once (about 0.5 s)
-    when something shows a banner there: the hit test at the status bar's clock gives a frame (Notification or Control
-    Center's whole screen lists nothing), a touch's hit test said "over" with a frame in the last 8 s, or the phone's own
-    shot (about 50 ms) shows a banner's plate. The top band is cut with its note, and the agent's record says the system
-    is over the app. A banner that comes while the text is read answers so too when that picture shows its plate. With
-    nothing that shows a banner (an alert, a sheet) the tree is read as before and no text is read for it.
+    SpringBoard answered, then the wait for the banner to pass. It now answers from the picture at once (the front
+    route, the clock, a shot, the text and the front again: on the phone's numbers 1.5-2.8 s, not yet measured) when
+    something shows a banner there: the hit test at the status bar's clock gives a frame (Notification or Control
+    Center's whole screen lists nothing), a touch's hit test said "over" with a frame in the last 2 s, or the phone's
+    own shot (about 50 ms) shows a banner's plate; and only when every line below the top band is one your last
+    answer from the picture of the app listed at the same place (within 4 pt, the same words). A banner shows that a
+    banner is there, not that only a banner is: anything else below the band (an expanded notification, Notification
+    Center's cards, an alert's buttons), or no such answer before, and the tree is read as before (an alert gets its
+    `Alert:` line, another app's screen is withheld). The top band is cut with its note, and the agent's record says
+    the system is over the app. A banner that comes while the text is read answers so too when that picture shows
+    its plate, under the same limit. With nothing that shows a banner (an alert, a sheet) the tree is read as before
+    and no text is read for it.
   - A read that finds a notification banner over the app waits for it 8 s at most by the clock, the tree read's wait
     and the front question's after it together. Each round of those waits asks the phone (a tree read, the process
     list), and only the sleeps between were counted: a swipe from the top edge that opened the App Switcher answered
-    after 46.5 s (26 s and 16.7 s of "8 s" waits).
+    after 46.5 s (26 s and 16.7 s of "8 s" waits). The bound is 8 s and one round: the round under way when the time
+    is up still ends (on the phone's numbers about 8 s plus 1.4-4.7 s).
+  - What the still tracker keeps between answers holds no text of a line: its sets name lines by a keyed digest of
+    the words (this process's random key) and the box, the whole of it is dropped once the read is judged, and a
+    detector's own line keeps no picture of its place.
 
 ## 2.0.4
 
