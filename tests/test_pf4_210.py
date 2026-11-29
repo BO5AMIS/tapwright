@@ -86,3 +86,99 @@ def test_the_front_questions_banner_wait_ends_by_the_clock_and_counts_the_reads_
     half = _Over(0.0, waited=0.15)
     took, _, _ = run(lambda: go(half))
     assert 0.1 <= took < 0.15 + 0.1, took
+
+
+# ---- finding 2: a look during a banner answers from the picture at once ----
+
+from test_daemon import finish, make, started  # noqa: E402
+from test_picture_first_210 import LINES, SHOP, PictureSession  # noqa: E402
+from test_veil_210 import BANNER, BELOW, jpeg, picture  # noqa: E402
+from test_veil_210b import NOSHOT, leaked  # noqa: E402
+
+
+class ShotSession(PictureSession):
+    """The runner's own shot (route version 11, Session.screen_picture) is the screen as runner_picture has it."""
+
+    async def screen_picture(self, width=None):
+        self._record("shot")
+        img = self.runner_picture if self.runner_picture is not None else picture()
+        if width:
+            img = img.resize((int(width), max(1, int(img.height * int(width) / img.width))))
+        return jpeg(img)
+
+
+def banner_over(s, plate=True) -> None:
+    s.front_now = Front(FRONT_OVER, SHOP)
+    s.runner_picture = picture(plate=plate)
+    s.runner_text = [LINES[0], *BANNER, *BELOW]
+
+
+def test_F2_a_look_while_a_banner_is_over_the_app_answers_from_the_picture_with_no_tree_read():
+    """(phone 2026-11-29, t5 #18 #19 #22 #33: 8-12 s) the front route said SpringBoard over the app: the look made a 3.8 s
+    tree read SpringBoard answered and waited for the banner to pass. The banner's plate is in the picture: the answer
+    comes from it, the band cut, nothing of the banner's words anywhere."""
+    async def go():
+        s = ShotSession()
+        banner_over(s)
+        d = make(s)
+        stop, task = await started(d)
+        began = time.monotonic()
+        r = await d.run_tool("a", "look", NOSHOT)
+        took = time.monotonic() - began
+        assert s.tree_reads() == 0 and s.text_levels, s.calls  # (the picture, no tree read)
+        assert not leaked(r["text"]) and '"Groceries"' in r["text"]  # (the app's text below the band is listed)
+        assert daemon_module.VEIL_TOP in r["text"] and took < 1.0
+        view = d.control.client("a")
+        assert view.seen_front.kind == FRONT_OVER  # (a touch near the top waits for it)
+        assert not any("Someone" in line.text or "station" in line.text for line in view.picture.lines.values())
+        await finish(stop, task)
+    run(go)
+
+
+def test_F2_a_banner_that_comes_while_the_text_is_read_answers_from_the_picture_too():
+    async def go():
+        s = ShotSession()
+        s.runner_picture = picture(plate=True)
+        s.runner_text = [LINES[0], *BANNER, *BELOW]
+        plain = s.read_text_and_picture
+
+        async def read(level="accurate", width=None):
+            got = await plain(level, width)
+            s.front_now = Front(FRONT_OVER, SHOP)  # (it came as the text was read)
+            return got
+        s.read_text_and_picture = read
+        d = make(s)
+        stop, task = await started(d)
+        r = await d.run_tool("a", "look", NOSHOT)
+        assert s.tree_reads() == 0 and not leaked(r["text"]) and '"Groceries"' in r["text"]
+        await finish(stop, task)
+    run(go)
+
+
+def test_F2_notification_centers_whole_frame_answers_at_once_with_nothing_listed():
+    async def go():
+        s = ShotSession()
+        banner_over(s, plate=False)
+        s.clock_said = (session_module.BANNER_OVER, [0, 0, 400, 800])
+        d = make(s)
+        stop, task = await started(d)
+        r = await d.run_tool("a", "look", NOSHOT)
+        assert s.tree_reads() == 0 and not leaked(r["text"]) and "Groceries" not in r["text"]
+        assert daemon_module.VEIL_WHOLE in r["text"]
+        await finish(stop, task)
+    run(go)
+
+
+def test_F2_with_nothing_that_shows_a_banner_the_tree_is_read_as_before():
+    """(an alert, a sheet: its `Alert:` line comes from the tree) no plate, no frame from the clock or a touch's hit."""
+    async def go():
+        s = ShotSession()
+        banner_over(s, plate=False)
+        s.clock_said = (session_module.BANNER_CLEAR, [0, 0, 400, 54])
+        d = make(s)
+        stop, task = await started(d)
+        r = await d.run_tool("a", "look", NOSHOT)
+        assert s.tree_reads() >= 1 and 'e1 button "Groceries"' in r["text"] and not leaked(r["text"])
+        assert s.text_levels == []  # (nothing of the screen's text read for it)
+        await finish(stop, task)
+    run(go)

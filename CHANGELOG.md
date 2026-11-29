@@ -216,6 +216,13 @@ Picture first, round 1. Runner 15 as before.
   An app that reads fast again by then: a point of `type_text`, `toggle` or `scroll` reads its elements (cheap now) and
   acts on the one under it. A fast app's actions are as before.
 - Round PF4 (the first phone session's findings):
+  - A look (or an action's answer) on a slow app while SpringBoard is over it took 8-12 s: a 3.8 s tree read that
+    SpringBoard answered, then the wait for the banner to pass. It now answers from the picture at once (about 0.5 s)
+    when something shows a banner there: the hit test at the status bar's clock gives a frame (Notification or Control
+    Center's whole screen lists nothing), a touch's hit test said "over" with a frame in the last 8 s, or the phone's own
+    shot (about 50 ms) shows a banner's plate. The top band is cut with its note, and the agent's record says the system
+    is over the app. A banner that comes while the text is read answers so too when that picture shows its plate. With
+    nothing that shows a banner (an alert, a sheet) the tree is read as before and no text is read for it.
   - A read that finds a notification banner over the app waits for it 8 s at most by the clock, the tree read's wait
     and the front question's after it together. Each round of those waits asks the phone (a tree read, the process
     list), and only the sleeps between were counted: a swipe from the top edge that opened the App Switcher answered

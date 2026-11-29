@@ -12803,6 +12803,39 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return None
         return veillib.Veil(found.box, "plate", reach=veillib.band(self.session.screen))
 
+    def _banner_evidence(self, picture: "bytes | None", clock: "tuple[str, list | None] | None") -> bool:
+        """(2.1.0 round PF4, finding 2) With SpringBoard over the app, does this read show what is over it: the clock's
+        "over" with a frame (a timer's, a call's banner; Notification or Control Center's whole screen, which cuts
+        everything), the hit test's "over" with a frame of the last seconds (_witness), or a banner's plate where a
+        banner starts in the very picture the text was read from? Then a picture answer can cut it. Anything else (an
+        alert, a sheet, a frame-less word) is the tree's to read."""
+        if isinstance(clock, tuple) and len(clock) == 2 and clock[0] == session_module.BANNER_OVER and clock[1]:
+            return True
+        over, frame = self._witness()
+        if over and frame is not None:
+            return True
+        if picture is None:
+            return False
+        found = veillib.plate(self._veil_image(picture), self.session.screen)
+        return found is not None and found.at_banner
+
+    async def _banner_shows(self, clock: "tuple[str, list | None] | None") -> bool:
+        """(PF4, finding 2) Inside a picture answer's turn, with SpringBoard over the app: does the clock's word or the
+        hit test show a banner, else the phone's own shot (about 50 ms) show a banner's plate? Asked before any text is
+        read: with nothing that shows one, the tree answers as before and nothing of the screen's text was read."""
+        if self._banner_evidence(None, clock):
+            return True
+        try:
+            asked = self.hub.mono()
+            shot = await self._phone_picture(self._veil_width(), queued=False)
+            if self.unlocked_since(asked):
+                raise Refused("busy", UNLOCK_BUSY)
+        except (ConnectionLost, Refused):
+            raise
+        except Exception:  # noqa: BLE001 - no picture: nothing shows a banner, the tree answers
+            return False
+        return self._banner_evidence(shot, None)
+
     def _fast_veil(self, view) -> "veillib.Veil | None":
         """(PF2d, the lead's decision 8) The layer painted on a picture no text was judged for (a fast app's answer, read
         from its tree), while a layer signal stands: the hit test's "over" of the last seconds (a gate's or the clock's,
@@ -12999,8 +13032,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         async def turn():
             self._mark_read(view)
             before = await self._front_state_now()
-            if (before is None or before.kind != session_module.FRONT_APP or not before.app or before.guessed
-                    or before.app == SPRINGBOARD):
+            # (2.1.0 round PF4, finding 2) SpringBoard over the app (a banner, or something else of the system): a
+            # picture answer only when the hit test or the picture shows a banner there (_banner_evidence, asked before
+            # any text is read); else the tree, as before (an alert's `Alert:` line comes from it)
+            over = (before is not None and before.kind == session_module.FRONT_OVER and bool(before.app)
+                    and before.app != SPRINGBOARD and not before.guessed)
+            if not over and (before is None or before.kind != session_module.FRONT_APP or not before.app
+                             or before.guessed or before.app == SPRINGBOARD):
                 return None
             if not probed:
                 if not s.speed.known(before.app):
@@ -13009,6 +13047,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     return "fast"
                 if self._late_for(before.app) is not None:
                     return "late"
+            early = await self._clock_word(before.app) if over else None
+            if over and not await self._banner_shows(early):
+                return None
             asked = self.hub.mono()
             limit = session_module.OCR_LIMIT.set(PICTURE_LIMIT)
             try:
@@ -13019,6 +13060,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 # picture's top band is blacked out
                 if self.unlocked_since(asked):
                     raise Refused("busy", UNLOCK_BUSY) from None
+                if over:
+                    return None  # (PF4: nothing judged what is over the app: never its picture alone)
                 return PictureRead(before, TextRead.of([]), True)
             except (ConnectionLost, Refused):
                 raise
@@ -13030,8 +13073,23 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 session_module.OCR_LIMIT.reset(limit)
             if self.unlocked_since(asked):  # (M1: an unlock's keypad is never read)
                 raise Refused("busy", UNLOCK_BUSY)
-            clock = await self._clock_word(before.app)
+            clock = early if over else await self._clock_word(before.app)
             after = await self._front_state_now()
+            came = (after is not None and after.kind == session_module.FRONT_OVER and after.app == before.app)
+            if over or came:
+                # (PF4, finding 2: looks during a banner took 8-12 s, a 3.8 s tree read that SpringBoard answered and the
+                # wait for the banner to pass) a banner over the app, or one that came while this was read: the answer
+                # comes from this picture at once, the top band cut as under the hit test's "over" (its frame when the
+                # clock gave one; Notification or Control Center's whole frame: nothing listed), the record that the
+                # system is over the app (a touch near the top waits for it). Nothing shows a banner: the tree, as before
+                if (after is None or after.app != before.app or after.kind not in (session_module.FRONT_APP,
+                                                                                  session_module.FRONT_OVER)
+                        or (not over and not self._banner_evidence(picture, clock))):
+                    return None
+                said = clock if isinstance(clock, tuple) and clock and clock[0] == session_module.BANNER_OVER else (
+                    session_module.BANNER_OVER, None)
+                return PictureRead(session_module.Front(session_module.FRONT_OVER, before.app),
+                                   TextRead.of(seen, picture, said), False)
             agreed = self._front_agreed(before, after, before.app)
             if agreed is None or agreed.kind != session_module.FRONT_APP or agreed.app != before.app:
                 return None
