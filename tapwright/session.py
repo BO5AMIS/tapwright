@@ -138,6 +138,8 @@ OCR_WAIT = 8.0  # seconds the runner's OCR may take (Vision's accurate level: ab
 # ref's check) send English and Arabic (Session._read_text)
 DEFAULT_OCR_LANGUAGES = "en-US,ar-SA"
 OCR_LANGUAGES = os.environ.get("TAPWRIGHT_OCR_LANGUAGES", DEFAULT_OCR_LANGUAGES).strip()
+# (CodeRabbit, PR #31 follow-up) the user set the languages, even to the default's own value: never dropped, never left out
+OCR_LANGUAGES_SET = "TAPWRIGHT_OCR_LANGUAGES" in os.environ
 TIERS = ("full", "shallow", "root")
 _TIER_RANK = {"root": 0, "shallow": 1, "full": 2}  # (2.0.3) how much of the tree a read got
 # (review R200v M4) the languages Vision's fast level reads (Latin script; Apple's fast revision lists English, French,
@@ -2060,7 +2062,9 @@ class Session:
         if level not in ("fast", "accurate"):
             raise ValueError(f"level must be fast or accurate, not {level!r}")
         languages = ",".join(p.strip() for p in OCR_LANGUAGES.split(",") if p.strip())
-        by_default = languages == DEFAULT_OCR_LANGUAGES  # (2.0.4) not the user's choice: a phone that can't read it falls back
+        # (2.0.4) not the user's choice: a phone that can't read it falls back (CodeRabbit, PR #31: by whether the variable
+        # was set, not by its value)
+        by_default = not OCR_LANGUAGES_SET and languages == DEFAULT_OCR_LANGUAGES
         if by_default and level == "fast":
             languages = ""  # (part 3, review M2: the default never makes a poll an accurate read; Latin, as 2.0.3)
         if level == "fast" and not fast_reads(languages):

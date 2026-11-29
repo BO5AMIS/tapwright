@@ -80,7 +80,10 @@ def test_a_secure_fields_bullets_are_the_proof_and_a_return_key_needs_none():
             return out
         s.type_text = type_then_dots
         r = await d.run_tool("a", "type_text", {"text": "hunter2", "screenshot": False})
-        assert r["text"].startswith("Typed 7 characters") and daemon_module.TYPED_FORMATTED in r["text"]
+        # (CodeRabbit, PR #31 follow-up) the keyboard was known, so no picture before the keys: dots prove nothing (a
+        # password line may have been there already); the answer says the keys went and the field may hide them
+        assert r["text"].startswith("Sent 7 characters") and "format or hide" in r["text"]
+        assert "type again" not in r["text"]
         s.runner_text = [ocr.Seen("Results", (20.0, 100.0, 100.0, 20.0), 1.0)]  # a submitted search leaves its page
         r = await d.run_tool("a", "type_text", {"text": "cats", "submit": True, "screenshot": False})
         assert r["text"].startswith("Typed 4 characters and pressed return")
@@ -204,8 +207,11 @@ def test_with_no_picture_before_a_full_stop_is_no_password_dot():
     screen after them proves nothing; a line of the password's dots still does, and the text showing anywhere."""
     assert daemon_module.typed_shows("hunter2", None, [seen("Price 19.99", 300)]) == ""
     assert daemon_module.typed_shows("hunter2", None, [seen("...", 300)]) == ""  # (a menu's dots)
-    assert daemon_module.typed_shows("hunter2", None, [seen("Password", 300), seen("•••••••", 340)]) == "formatted"
-    assert daemon_module.typed_shows("hunter2", None, [seen(". . . . . . .", 340)]) == "formatted"
+    # (CodeRabbit, PR #31 follow-up) with no picture before, dots are no proof: a password line may have been there already
+    assert daemon_module.typed_shows("hunter2", None, [seen("Password", 300), seen("•••••••", 340)]) == ""
+    assert daemon_module.typed_shows("hunter2", None, [seen(". . . . . . .", 340)]) == ""
+    assert daemon_module.typed_shows("hunter2", [seen("Password", 300)],
+                                     [seen("Password", 300), seen("•••••••", 340)]) == "formatted"  # (with a before: proof)
     assert daemon_module.typed_shows("dogs", None, [seen("Search dogs", 100)]) == "as typed"
     assert daemon_module.typed_shows("4242424242424242", None, [seen("4242 4242 4242 4242", 300)]) == "formatted"
 

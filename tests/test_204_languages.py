@@ -66,6 +66,23 @@ def test_a_phone_that_cant_read_a_default_language_is_read_without_languages(sta
     assert runner.paths("/wda/tw/ocr")[-1] == "/wda/tw/ocr?level=accurate&languages=en-US,ar-SA"
 
 
+def test_languages_the_user_set_to_the_defaults_own_value_are_never_dropped(state, monkeypatch):
+    """(CodeRabbit, PR #31 follow-up) TAPWRIGHT_OCR_LANGUAGES set by the user, even to "en-US,ar-SA": no read without
+    them, a fast read keeps them (and so is read at the level that can), a failed read is not tried again without them."""
+    monkeypatch.setattr(session_module, "OCR_LANGUAGES", session_module.DEFAULT_OCR_LANGUAGES)
+    monkeypatch.setattr(session_module, "OCR_LANGUAGES_SET", True)
+    runner = PickyRunner()
+    runner.ocr_value = LINES
+    s = Session(runner)
+    asyncio.run(s.ensure())
+    with pytest.raises(DeviceError):
+        asyncio.run(s.read_text("accurate"))
+    assert runner.paths("/wda/tw/ocr") == ["/wda/tw/ocr?level=accurate&languages=en-US,ar-SA"]
+    runner.picky = False
+    asyncio.run(s.read_text("fast"))
+    assert "languages=en-US,ar-SA" in runner.paths("/wda/tw/ocr")[-1]
+
+
 class ShotFailRunner(V9Runner):
     """A runner whose OCR read fails for another reason (the shot failed)."""
 

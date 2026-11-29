@@ -510,6 +510,29 @@ def test_a_target_that_moved_during_the_wait_is_read_again_and_never_touched_whe
     run(go)
 
 
+def test_a_target_that_moved_after_the_list_was_read_and_settled_before_the_wait_is_read_again():
+    """(CodeRabbit, PR #31 follow-up) The button moved after the look's read and stood still again before the touch's
+    wait began: the wait says still at once, but the picture there is unlike the one the list was read on. Read again;
+    the touch never goes to the old centre."""
+    async def go():
+        d, s = _steady_daemon()
+        d.hub.publish(_picture(200))
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        d.hub.publish(_picture(200, band=(560, 700, 30)))  # (the button's place drawn over: it moved)
+        s.tree = [button("e1", "Done", rect=(100, 300, 200, 44))]
+
+        async def steady(rect):
+            return True  # (still at once: it had settled before the wait)
+        d._target_steady = steady
+        s.calls.clear()
+        with pytest.raises(Refused) as e:
+            await d.run_tool("a", "tap", {"target": {"ref": "e1"}, "look": False})
+        assert e.value.code == "stale" and s.tap_points == [] and "refresh" in s.calls
+        await finish(stop, task)
+    run(go)
+
+
 def test_a_target_steady_at_once_is_not_read_again():
     async def go():
         d, s = _steady_daemon()

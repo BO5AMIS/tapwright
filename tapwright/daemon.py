@@ -878,7 +878,6 @@ _KEY_ROWS = ("qwertyuiop", "asdfghjkl", "zxcvbnm", "qwertzuiop", "azertyuiop", "
 _KEY_WORDS = frozenset({"space", "return", "go", "search", "done", "next", "send", "join", "123", "abc", "مسافة"})
 _BULLETS = "•●∙·*⚫"
 _SECURE_DOTS = _BULLETS + "."  # (part 3, M1: Vision reads a password's dots as full stops too)
-_DOTS_UNSEEN_BEFORE = 4  # (CodeRabbit, PR #31) with no picture before the keys, a line of dots this long at least ("..." is a menu)
 
 
 def _bare(text: str) -> str:
@@ -910,8 +909,8 @@ def typed_shows(text: str, before: "list[ocr.Seen] | None", after: "list[ocr.See
     it, in the screen's words (Arabic folded): "as typed"? (Part 3, review M1) Else "formatted": with spaces and
     punctuation left out on both sides (a card number regrouped, a phone number in brackets), or, for a secure field, more
     dots than before (bullets, or Vision's full stops). "" when neither. `before` None: the picture before the keys wasn't
-    read: the text showing anywhere is enough, but dots are counted only as a line of nothing else, at least as many as the
-    keys (CodeRabbit, PR #31: with no picture before, a price's full stop is no password's dot)."""
+    read: the text showing anywhere is enough, but dots count for nothing (CodeRabbit, PR #31: with no picture before, a
+    price's full stop, a menu's dots or a password line already there are no sign that the keys reached a field)."""
     want = ui.norm_text(text)
     if not want:
         return "as typed"
@@ -924,9 +923,9 @@ def typed_shows(text: str, before: "list[ocr.Seen] | None", after: "list[ocr.See
         bare = _bare(text)
         if bare and any(count(after, part, _bare) for part in {bare, bare[-8:]}):
             return "formatted"
-        runs = (line.text.replace(" ", "") for line in after)
-        least = max(len(text), _DOTS_UNSEEN_BEFORE)
-        return "formatted" if any(len(r) >= least and all(c in _SECURE_DOTS for c in r) for r in runs) else ""
+        # (CodeRabbit, PR #31, follow-up) dots prove nothing without a picture before the keys: a line of dots already
+        # there (a saved password) would pass for keys that reached no field; unverified, never "formatted"
+        return ""
     if any(count(after, part) > count(before, part) for part in {want, want[-8:]}):
         return "as typed"
     bare = _bare(text)
@@ -4925,7 +4924,12 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     seen_before = self.hub.latest
                     steady = await self._target_steady(rect)
                     box["moving"] = steady is False
-                    if steady is False or (steady and self.hub.latest is not seen_before):
+                    # (CodeRabbit, PR #31 follow-up) still now, but moved since the list was read (it settled before the
+                    # wait began): the picture the list was read on, against the newest, around the target
+                    read_frame, latest = getattr(view, "read_frame", None), self.hub.latest
+                    moved_since_read = (steady is True and read_frame is not None and latest is not None
+                                        and self._alike_at(read_frame, latest, rect, TARGET_STILL_PAD) is False)
+                    if steady is False or moved_since_read or (steady and self.hub.latest is not seen_before):
                         # (CodeRabbit, PR #31) the picture moved there while the touch waited: the list it was aimed
                         # with is from before. Read again; the touch goes only where that read still has the target
                         await self._aimed_again(view, use, rect)  # (its app in front is checked below, as every read's)
