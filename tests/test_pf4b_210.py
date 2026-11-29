@@ -448,3 +448,39 @@ def test_H2_a_header_with_another_left_edge_beside_a_turning_promo_still_proves_
         await finish(stop, task)
         assert seen_at and seen_at[0] <= AGE + STEP, seen_at
     run(go)
+
+
+# ---- M2: what the still tracker is handed keeps no text, and nothing of it outlives the read ----
+
+def test_M2_the_judged_sets_name_lines_by_a_keyed_digest_never_their_text():
+    d = make(DrawnSession())
+    lines = [LINES[0], *BANNER, *BELOW]
+    pic = jpeg(drawn([line for line in lines if line.rect[1] >= 50], BANNER_PLATE))
+    got = d._veil(d._picture_lines(lines), pic)
+    judged = got.judged
+    groups = [judged.owned, judged.new, judged.proven, judged.marked]
+    assert judged.owned and judged.marked
+    for group in groups:
+        for key in group:
+            assert isinstance(key, tuple) and isinstance(key[0], bytes) and len(key) == 2, key
+    words = {line.text for line in BANNER}
+    assert not any(w in repr(groups) for w in words)
+
+
+def test_M2_the_answers_kept_layer_holds_nothing_of_the_judging():
+    async def go():
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text = [LINES[0], *BELOW]
+        await d.run_tool("a", "look", NOSHOT)
+        later(d, STEP)
+        s.plate = BANNER_PLATE
+        s.runner_text = [LINES[0], *BANNER, *BELOW]
+        await d.run_tool("a", "look", NOSHOT)
+        view = d.control.client("a")
+        await finish(stop, task)
+        assert view.picture.veil is not None and view.picture.veil.judged is None
+        runs = view.still_top[SHOP]
+        assert all(e.patch is None for e in runs if e.signed and 50 < e.mark.rect[1] < 130), runs
+    run(go)

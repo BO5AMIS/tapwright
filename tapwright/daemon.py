@@ -730,7 +730,7 @@ class StillLine:
     moved, the picture around it changed, more than STILL_GAP s since), when it is a detector's own line, when the hit
     test's layer or a kept one lies over it, and every run of every app at a whole layer."""
     mark: "veillib.Mark"
-    patch: "Image.Image"
+    patch: "Image.Image | None"  # (PF4b, M2: None for a detector's own line)
     since: float
     last: float
     signed: bool = False
@@ -757,23 +757,34 @@ class StillLine:
                                    readings=tuple((d, t, ok) for d, (t, ok) in others.items())[:OWN_SPELLINGS])
 
 
+LineKey = "tuple[bytes, tuple[float, float, float, float]]"
+
+
+def line_key(line: "ocr.Seen") -> "tuple[bytes, tuple[float, float, float, float]]":
+    """(2.1.0 round PF4b, review PF4 M2, the lead's decision) A line as the still tracker's sets name it: the keyed
+    digest of its normalised words (veil.digest: this process's random key) and its box. Never its text."""
+    return veillib.digest(ui.norm_text(line.text)), tuple(float(v) for v in line.rect)  # type: ignore[return-value]
+
+
 @dataclasses.dataclass(frozen=True, eq=False)
 class StillJudged:
     """(PF4) What a read's judging (_veil) leaves for the still tracker (_still_after): the top of its picture at one
     pixel per point (veil.points), the lines a detector holds as its own (`owned`: the appeared lines, a plate's,
     those under the hit test's or a kept layer: their runs end; a carried line's goes on), the lines new to the band
     since the last answer (`new`), the lines proven, the marks of the carried lines the carry let go (`released`),
-    whether a sign of a layer was found (`signed`) and one other than the carry (`loud`: it breaks the band's run)."""
+    whether a sign of a layer was found (`signed`) and one other than the carry (`loud`: it breaks the band's run).
+    (PF4b, review PF4 M2) The lines are named by line_key() (a keyed digest and the box), never by their text; and
+    the answer drops the whole of it once _still_after used it (_judged_used): nothing of it is kept between answers."""
     top: "Image.Image | None"
-    owned: "tuple[ocr.Seen, ...]" = ()
-    new: "tuple[ocr.Seen, ...]" = ()
-    proven: "tuple[ocr.Seen, ...]" = ()
+    owned: "frozenset[LineKey]" = frozenset()
+    new: "frozenset[LineKey]" = frozenset()
+    proven: "frozenset[LineKey]" = frozenset()
     released: "tuple[veillib.Mark, ...]" = ()
     signed: bool = False
     loud: bool = False
     # (PF4b, review PF4 H1) the lines a run begins `signed` on whatever the gap since the last read: carried ones and
     # those inside a plate (the layer's own)
-    marked: "tuple[ocr.Seen, ...]" = ()
+    marked: "frozenset[LineKey]" = frozenset()
 
 
 @dataclasses.dataclass(frozen=True)
@@ -13350,7 +13361,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         # line, and the end of one where it doesn't
         self._own_after(view, bundle, lines, found, before, judged=picture is not None)
         self._still_after(view, bundle, lines, found)
-        return found
+        return self._judged_used(found)
 
     def _still_inputs(self, view, bundle: "str | None") -> dict:
         """(PF4) What _veil judges stillness by, of this agent's reads of `bundle`: its runs of top lines and the band's
@@ -13389,10 +13400,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if judged.signed:
             view.sign_at[bundle] = now
         last_sign = view.sign_at.get(bundle)
-        owned = {id(line) for line in judged.owned}
-        new = {id(line) for line in judged.new}
-        proven = {id(line) for line in judged.proven}
-        marked = {id(line) for line in judged.marked}
+        keys = {id(line): line_key(line) for line in listed}  # (PF4b, M2: the judged sets name lines by key)
+        owned = {i for i, k in keys.items() if k in judged.owned}
+        new = {i for i, k in keys.items() if k in judged.new}
+        proven = {i for i, k in keys.items() if k in judged.proven}
+        marked = {i for i, k in keys.items() if k in judged.marked}
         old = view.still_top.get(bundle, ())
         used: "set[int]" = set()
         out: "list[StillLine]" = []
@@ -13421,7 +13433,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 used.add(id(prior))
             signed = (id(line) in owned or id(line) in marked or (prior is not None and prior.signed)
                       or (id(line) in new and last_sign is not None and now - last_sign <= veillib.STILL_SIGN))
-            out.append(StillLine(m, picture, now, now, signed, id(line) in proven and id(line) not in owned))
+            # (PF4b, review PF4 M2) a detector's own line keeps no picture: its run ends at the next read anyway
+            out.append(StillLine(m, None if id(line) in owned else picture, now, now, signed,
+                                 id(line) in proven and id(line) not in owned))
             pairs.append((line, out[-1]))
         # (PF4b, review PF4 H2, the lead's decision) a block of stacked lines holds still as one: a new or changed line
         # in it (a run begun now, or a reading first seen now) restarts every run of the block, proof included
@@ -14052,12 +14066,12 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         why = regions[0][0] if regions else veillib.UNPROVEN
         # (a carried line's run goes on; the other detectors' lines begin anew. PF4b, H1: a run on a carried line or a
         # line inside a plate begins `signed`, so a pause between reads never makes the layer's own line unsigned)
-        judged = StillJudged(top, tuple(line for line in listed if veillib.in_band(line, screen) and owned(line)
-                                        and line not in carried_now),
-                             tuple(fresh), tuple(proven), released, bool(regions),
+        judged = StillJudged(top, frozenset(line_key(line) for line in listed if veillib.in_band(line, screen)
+                                            and owned(line) and line not in carried_now),
+                             frozenset(map(line_key, fresh)), frozenset(map(line_key, proven)), released, bool(regions),
                              any(kind != "carried" for kind, _, _ in regions),
-                             tuple(line for line in listed if veillib.in_band(line, screen)
-                                   and (line in carried_now or (in_plate(line) and id(line) not in steady_proven))))
+                             frozenset(line_key(line) for line in listed if veillib.in_band(line, screen) and (
+                                 line in carried_now or (in_plate(line) and id(line) not in steady_proven))))
         return veillib.Veil(None, why, by=by, reach=cut_to, spare=(*spare_typed, *(tuple(line.rect) for line in proven)),
                             signs=signs, held=held, judged=judged)
 
@@ -14085,13 +14099,16 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # one with no capture only unlearns)
             self._own_after(view, bundle, listed, found, before, judged=picture is not None)
             self._still_after(view, bundle, listed, found)
+        released = tuple(getattr(found.judged, "released", ()))
+        found = self._judged_used(found)  # (PF4b, M2: used; nothing of it is kept past this read)
         self._shown_veil(found)
         trace.note("veil", {"why": found.why, "cut": len(hidden), "reach": round(found.reach), "whole": found.whole})
         if found.whole or unread:
             if before is None:
                 return shown, VeilKept((), found, (), {}, len(hidden))
             base = before.base if before.base is not None else before.lines
-            return shown, VeilKept(before.band, found, before.veiled, base, len(hidden), before.veil_at)
+            return shown, VeilKept(before.band, found, before.veiled, base, len(hidden),
+                                   before.veil_at)
         if found.signal:
             # (the layer's own lines: those inside a detector's region that weren't the app's before it; the app's title
             # under a banner is never carried as the banner's, so it shows again once the banner left)
@@ -14114,11 +14131,17 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if carried and before is not None:
                 veiled = veillib.joined(veiled, before.veiled)
             # (PF4, finding 1) the lines the carry let go are no layer's any more
-            gone = {m.digest for m in getattr(found.judged, "released", ())}
+            gone = {m.digest for m in released}
             veiled = tuple(m for m in veiled if m.digest not in gone)
             return shown, VeilKept(band, found, veiled, None, len(hidden), at)
-        return shown, VeilKept(veillib.marks(line for line in listed if veillib.in_band(line, screen)), found, (), None,
-                               len(hidden))
+        return shown, VeilKept(veillib.marks(line for line in listed if veillib.in_band(line, screen)),
+                               found, (), None, len(hidden))
+
+    @staticmethod
+    def _judged_used(found: "veillib.Veil") -> "veillib.Veil":
+        """(2.1.0 round PF4b, review PF4 M2) The layer as kept past this read: without what its judging found
+        (Veil.judged: the band's picture, the lines' keys), which the still tracker has used by now."""
+        return dataclasses.replace(found, judged=None) if found.judged is not None else found
 
     @staticmethod
     def _shown_veil(found: "veillib.Veil | None", capture: "bytes | None" = None) -> None:
