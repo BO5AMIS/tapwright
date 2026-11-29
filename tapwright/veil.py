@@ -93,8 +93,8 @@ MISREAD_MIN = 6
 # (2.1.0 round PF4, findings 1 and 3) a line that holds still: the same words, its box within STILL_BOX points each way,
 # and the picture around its box (STILL_PAD points around it, at one pixel per point) alike within STILL_TOLERANCE grey
 # levels, in reads at most STILL_GAP s apart. A banner's line over it, or a neighbour line within STILL_PAD that
-# changed, changes those pixels. (A banner's sender sits about 4 pt over its preview: a second preview under it changes
-# its patch.)
+# changed, changes those pixels. (PF4b, review PF4 H2: not always a second preview under a banner's sender, whose ink
+# may lie outside the sender's patch; the block rule below judges that case)
 STILL_PAD = 6.0
 STILL_BOX = 4.0
 STILL_TOLERANCE = 24
@@ -102,6 +102,12 @@ STILL_GAP = 3.0
 # seconds: a line that first held still within this long of a layer's sign, while new to the band, came with that layer
 # (a banner's own lines): the group rule judges it, never its stillness alone
 STILL_SIGN = 1.0
+# (2.1.0 round PF4b, review PF4 H2, the lead's decision) lines stacked as one block of text (a banner's sender over its
+# preview): their left edges within STACK_EDGE points and the gap between their boxes under STACK_GAP points. They hold
+# still as one: a new, changed or gone line in the block restarts every run in it (a line's box holds its ascenders'
+# and descenders' room, so a second preview under an unchanged sender need not touch the sender's own pixels)
+STACK_EDGE = 4.0
+STACK_GAP = 12.0
 
 # a key for this process only: a Mark's digest can't be looked up against a list of likely words elsewhere
 _KEY = os.urandom(16)
@@ -485,6 +491,30 @@ def patch_alike(a: "Image.Image | None", b: "Image.Image | None") -> bool:
 def same_box(a: "tuple[float, float, float, float]", b: "tuple[float, float, float, float]") -> bool:
     """(PF4) One box read twice: each of its x, y, width and height within STILL_BOX points."""
     return all(abs(p - q) <= STILL_BOX for p, q in zip(a, b))
+
+
+def stacked(a: "tuple[float, float, float, float]", b: "tuple[float, float, float, float]") -> bool:
+    """(PF4b, H2) Are two boxes lines of one block: left edges within STACK_EDGE, the gap between them under STACK_GAP?"""
+    if abs(a[0] - b[0]) > STACK_EDGE:
+        return False
+    gap = max(a[1], b[1]) - min(a[1] + a[3], b[1] + b[3])
+    return gap < STACK_GAP
+
+
+def blocks(rects: "list[tuple[float, float, float, float]]") -> "list[int]":
+    """(PF4b, H2) The block of each box (an index; boxes stacked with each other, at any remove, share one)."""
+    group = list(range(len(rects)))
+
+    def root(i: int) -> int:
+        while group[i] != i:
+            group[i] = group[group[i]]
+            i = group[i]
+        return i
+    for i in range(len(rects)):
+        for j in range(i + 1, len(rects)):
+            if stacked(rects[i], rects[j]):
+                group[root(i)] = root(j)
+    return [root(i) for i in range(len(rects))]
 
 
 def band_alike(a: "Image.Image | None", b: "Image.Image | None", top: float, reach: float) -> bool:

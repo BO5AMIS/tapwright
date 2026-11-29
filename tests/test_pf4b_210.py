@@ -390,3 +390,61 @@ def test_H1_a_carried_line_the_apps_own_tree_says_at_its_place_is_let_go():
     got = d._veil(lines, pic, before, tree=said)
     assert got.why != "carried" and not got.covers(promo.rect), got
     assert veillib.mark(promo).digest in {m.digest for m in got.judged.released}
+
+
+# ---- H2: lines stacked as one block hold still as one ----
+
+def test_H2_stacked_lines_are_one_block_by_their_left_edge_and_gap():
+    from tapwright import veil as veillib
+    sender, preview = (64.0, 62.0, 180.0, 18.0), (66.0, 91.0, 240.0, 18.0)  # (left edges 2 pt apart, gap 11 pt)
+    assert veillib.stacked(sender, preview)
+    assert not veillib.stacked(sender, (69.0, 84.0, 240.0, 18.0))  # (left edges 5 pt apart)
+    assert not veillib.stacked(sender, (64.0, 92.0, 240.0, 18.0))  # (a gap of 12 pt)
+    assert veillib.blocks([sender, preview, (64.0, 112.0, 100.0, 16.0), (18.0, 90.0, 200.0, 28.0)])[:3] == [
+        veillib.blocks([sender, preview, (64.0, 112.0, 100.0, 16.0), (18.0, 90.0, 200.0, 28.0)])[0]] * 3
+    got = veillib.blocks([sender, (18.0, 90.0, 200.0, 28.0)])
+    assert got[0] != got[1]
+
+
+def test_H2_a_changed_line_restarts_the_runs_of_its_whole_block():
+    """A second preview under an unchanged sender whose own pixels it doesn't touch (ink inside the boxes): the sender's
+    run begins again at the change."""
+    async def go():
+        s = InkedSession()
+        d = make(s)
+        stop, task = await started(d)
+        first = ocr.Seen("Meet at the station at six", (64.0, 84.0, 260.0, 18.0), 1.0)
+        second = ocr.Seen("Bring the blue bag along", (64.0, 84.0, 240.0, 18.0), 1.0)
+        for n in range(4):
+            s.runner_text = [LINES[0], SENDER, first if n < 3 else second, *BELOW]
+            await d.run_tool("a", "look", NOSHOT)
+            if n < 3:
+                later(d, STEP)
+        runs = d.control.client("a").still_top[SHOP]
+        now = d._own_now()
+        await finish(stop, task)
+        sender = [e for e in runs if abs(e.mark.rect[1] - SENDER.rect[1]) < 2]
+        assert sender and sender[0].since == now, (sender, now)
+    run(go)
+
+
+def test_H2_a_header_with_another_left_edge_beside_a_turning_promo_still_proves_alone():
+    """(finding 3 survives) the phone's header at x 76, the promo's lines at x 18: no block; the promo 8 pt under it."""
+    async def go():
+        s = InkedSession()
+        d = make(s)
+        stop, task = await started(d)
+        header = ocr.Seen("Home address", (76.0, 66.0, 120.0, 16.0), 1.0)
+        slides = [ocr.Seen(text, (18.0, 90.0, 200.0, 28.0), 1.0) for text in ("Deals you love", "New flavors here")]
+        t, seen_at = 0.0, []
+        while t <= 2 * AGE:
+            s.runner_text = [LINES[0], header, slides[int(t // 3) % 2], *BELOW]
+            r = await d.run_tool("a", "look", NOSHOT)
+            assert not any(f'"{x.text}"' in r["text"] for x in slides), r["text"]
+            if f'"{header.text}"' in r["text"]:
+                seen_at.append(t)
+            later(d, STEP)
+            t += STEP
+        await finish(stop, task)
+        assert seen_at and seen_at[0] <= AGE + STEP, seen_at
+    run(go)

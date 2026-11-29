@@ -13396,6 +13396,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         old = view.still_top.get(bundle, ())
         used: "set[int]" = set()
         out: "list[StillLine]" = []
+        pairs: "list[tuple[ocr.Seen, StillLine]]" = []
         for line in listed:
             if not veillib.in_band(line, screen):
                 continue
@@ -13407,6 +13408,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 used.add(id(run))
                 run = run.read_as(m, now)
                 out.append(dataclasses.replace(run, last=now, proven=run.proven or id(line) in proven))
+                pairs.append((line, out[-1]))
                 continue
             picture = veillib.patch(judged.top, tuple(line.rect))
             if picture is None:
@@ -13420,6 +13422,20 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             signed = (id(line) in owned or id(line) in marked or (prior is not None and prior.signed)
                       or (id(line) in new and last_sign is not None and now - last_sign <= veillib.STILL_SIGN))
             out.append(StillLine(m, picture, now, now, signed, id(line) in proven and id(line) not in owned))
+            pairs.append((line, out[-1]))
+        # (PF4b, review PF4 H2, the lead's decision) a block of stacked lines holds still as one: a new or changed line
+        # in it (a run begun now, or a reading first seen now) restarts every run of the block, proof included
+        groups = veillib.blocks([tuple(line.rect) for line, _ in pairs])
+        fresh_blocks = {g for g, (_, e) in zip(groups, pairs) if e.since >= now}
+        if fresh_blocks:
+            for g, (line, e) in zip(groups, pairs):
+                if g in fresh_blocks and e.since < now:
+                    picture = veillib.patch(judged.top, tuple(line.rect))
+                    if picture is None:
+                        continue
+                    renewed = StillLine(dataclasses.replace(e.mark, rect=tuple(line.rect)), picture, now, now,
+                                        e.signed, False)
+                    out[out.index(e)] = renewed
         view.still_top[bundle] = tuple(out[:OWN_KEEP])
         reach = veillib.band(screen)
         was = view.band_still.get(bundle)
@@ -13804,24 +13820,28 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         words, the box within STILL_BOX points, the picture STILL_PAD points around the box alike, reads at most
         STILL_GAP s apart; each reading of a line one letter otherwise holds still from its own first sighting).
         - Proof alone (finding 3): a line that has held still OWN_AGE s and did not come new with a layer's sign is
-          proven by itself, whatever its neighbours within APPEARED_NEAR do. The group rule was there because a second
-          banner brings a new preview under its sender's unchanged line: that preview lies within STILL_PAD of the
-          sender (about 4 pt), so it changes the sender's own pixels and ends its run; a header beside a turning promo
-          keeps its pixels. A line that came new to the band within STILL_SIGN s of a sign, or was a detector's own
-          line (a banner's own lines, `signed`; a run begun anew while the line stayed keeps it), keeps the group rule.
-          The age rule's assumption is the same one: no banner rests OWN_AGE s unchanged.
+          proven by itself, whatever its neighbours within APPEARED_NEAR do, (PF4b, review PF4 H2, the lead's decision)
+          but not alone in its block: lines stacked as one block of text (veil.blocks: left edges within STACK_EDGE, a
+          gap under STACK_GAP) hold still as one, by the block's youngest run, and a new or changed line in it restarts
+          every run of the block (_still_after). A banner's second preview under its sender's unchanged line restarts
+          the sender (a line's box holds its ascenders' room: the new preview need not touch the sender's pixels); a
+          header beside a turning promo with another left edge keeps its run. A line that came new to the band within
+          STILL_SIGN s of a sign, a detector's own line, and (PF4b, H1) a carried line or one inside a plate begin
+          their runs `signed` and keep the group rule. The age rule's assumption is the same one: no banner rests
+          OWN_AGE s unchanged.
         - A layer over a line changes the pixels around it. So a line that holds still since a read proved it, or that
-          proves alone, is not inside the region of a detector that judges the picture (a plate, appeared lines, the
-          carry): such a region found beside it (a promo's new lines next to a header) neither cuts it nor ends its
-          run. The hit test's layer, a kept one and a whole layer cut it all the same: a layer never lets go while the
-          phone says it is there. (This is the lead's "a detector that fires on a band the picture shows unchanged
-          since a proven-own read is no new layer", judged line by line: a whole-band comparison would take a promo's
-          turn for a change, and a fake's blank picture for no change.)
+          proves alone, is not inside the appeared or the carried region (a promo's new lines next to a header neither
+          cut it nor end its run); (PF4b, H1) inside a plate only a line proven since its run began is. The hit test's
+          layer, a kept one and a whole layer cut it all the same: a layer never lets go while the phone says it is
+          there.
         - A steady line is one whose own pixels prove it: none while a line that isn't holding still lies in the
           picture around its box (a banner's line drawn into a field's box changes it).
-        - The carry lets go (finding 1) of a line that has held still OWN_AGE s (no banner rests so; a carried line's
-          run goes on while it is carried), and of every line once the band below the status bar has held still
-          OWN_AGE s with no sign but the carry (`band_ref`). Neither shows a line by itself: what is not proven stays
+        - (PF4b, H1, the lead's release rule) The carry lets go of no line by its own stillness. It lets go of every
+          line once the band below the status bar CHANGED after the last sign other than the carry (the layer left)
+          and then held still OWN_AGE s with no such sign (`band_ref`; a band unchanged since the sign begins no run:
+          a banner that stays, a call's card, a timer's banner at rest stay cut until the clock's SpringBoard word),
+          and of a line the app's own whole tree read says at its place (`tree`). Neither shows a line by itself: what
+          is not proven stays cut.
           cut."""
         screen = self.session.screen
         reach = veillib.band(screen)
@@ -13850,10 +13870,28 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         # (proven since the run began, or holding still OWN_AGE s with no sign at its coming: no picture detector's).
         # (PF4b, review PF4 H1, the lead's decision) stillness by age lifts a line out of the appeared and carried regions
         # only, never out of a plate found in this picture: there only a line proven since its run began stays steady
+        # (PF4b, review PF4 H2, the lead's decision) lines stacked as one block (veil.blocks: left edges within
+        # STACK_EDGE, a gap under STACK_GAP) hold still as one: a line is steady only while every line of its block
+        # holds still, by the block's youngest run, and none of them came with a sign
+        in_band_now = [line for line in listed if veillib.in_band(line, screen)]
+        block_of = dict(zip((id(line) for line in in_band_now), veillib.blocks([tuple(line.rect) for line in in_band_now])))
+        block_since: "dict[int, float]" = {}
+        block_off: "set[int]" = set()  # (a line of it not holding still, or one that came with a sign)
+        for line in in_band_now:
+            b = block_of[id(line)]
+            if id(line) not in held_by or held_by[id(line)].signed:
+                block_off.add(b)
+            else:
+                block_since[b] = max(block_since.get(b, readings[id(line)][0]), readings[id(line)][0])
+
+        def block_still(line: "ocr.Seen") -> bool:
+            b = block_of.get(id(line))
+            return b is not None and b not in block_off
+
         steady_proven = {id(line) for line in listed if id(line) in held_by and not overlapped(line)
-                         and readings[id(line)][1]}
+                         and readings[id(line)][1] and block_still(line)}
         steady = steady_proven | {id(line) for line in listed if id(line) in held_by and not overlapped(line)
-                                  and not held_by[id(line)].signed and now - readings[id(line)][0] >= OWN_AGE}
+                                  and block_still(line) and now - block_since[block_of[id(line)]] >= OWN_AGE}
         band_rested = (top is not None and isinstance(band_ref, tuple) and band_ref[1] is not None
                        and now - band_ref[1] >= OWN_AGE and now - band_ref[2] <= veillib.STILL_GAP
                        and veillib.band_alike(band_ref[0], top, STATUS_BAR, reach))
