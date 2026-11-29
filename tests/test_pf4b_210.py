@@ -1,0 +1,328 @@
+"""2.1.0 round PF4b: Fable's review of PF4 (H1-H4, M2). Fable's probes first (R1-R4, as written), then the tests of
+the lead's decisions. Every banner word is made up; no real app is named."""
+import asyncio
+
+from PIL import Image, ImageDraw
+
+from test_daemon import finish, make, started
+from test_picture_first_210 import LINES, SHOP
+from test_pf4_210 import (AGE, BANNER_PLATE, DrawnSession, HEADER, STEP, ShotSession, drawn, later,  # noqa: F401
+                          shows)
+from test_slow_readable_203 import state  # noqa: F401 - the fixture
+from test_veil_210 import BANNER, BELOW, jpeg, picture
+from test_veil_210b import NOSHOT, leaked
+
+from tapwright import daemon as daemon_module
+from tapwright import ocr
+from tapwright import session as session_module
+from tapwright.session import Front, FRONT_OVER
+
+
+def run(go):
+    return asyncio.run(go())
+
+
+async def looks(d, s, seconds, step=STEP, out=None, tag=""):
+    """Looks every `step` s for `seconds`; returns the time of the first leak (None: none)."""
+    t = 0.0
+    first = None
+    while t <= seconds:
+        r = await d.run_tool("a", "look", NOSHOT)
+        if out is not None:
+            out.append((tag, round(t, 1), leaked(r["text"]), daemon_module.VEIL_KEPT in r["text"]))
+        if first is None and leaked(r["text"]):
+            first = t
+        later(d, step)
+        t += step
+    return first
+
+
+# ---- R1: a carried line forgets that it came with a sign once two reads lie more than STILL_GAP apart ----
+
+def test_R1_a_banner_that_stays_is_never_listed_after_the_agent_paused_5_s():
+    """A banner comes between two looks (its lines appear: a sign; no plate in the picture: a weak one), the agent
+    thinks for 5 s, then looks every 1.5 s. The banner stays (persistent style, or renewed). No clock word, as on the
+    phone's slow app. Before PF4 its lines were carried for as long as they were read."""
+    async def go():
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text = [LINES[0], *BELOW]
+        await d.run_tool("a", "look", NOSHOT)
+        later(d, STEP)
+        s.runner_text = [LINES[0], *BANNER, *BELOW]
+        r = await d.run_tool("a", "look", NOSHOT)
+        assert not leaked(r["text"]) and daemon_module.VEIL_APPEARED in r["text"], r["text"]
+        later(d, 5.0)  # (the agent thinks)
+        log = []
+        first = await looks(d, s, 3 * AGE, out=log)
+        await finish(stop, task)
+        assert first is None, (first, log)
+    run(go)
+
+
+def test_R1b_the_same_banner_with_looks_every_1_5_s_and_no_pause():
+    async def go():
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text = [LINES[0], *BELOW]
+        await d.run_tool("a", "look", NOSHOT)
+        later(d, STEP)
+        s.runner_text = [LINES[0], *BANNER, *BELOW]
+        log = []
+        first = await looks(d, s, 4 * AGE, out=log)
+        await finish(stop, task)
+        assert first is None, (first, log)
+    run(go)
+
+
+def test_R1c_a_banner_whose_plate_shows_in_every_picture_is_never_listed_pauses_or_not():
+    async def go():
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text = [LINES[0], *BELOW]
+        await d.run_tool("a", "look", NOSHOT)
+        later(d, STEP)
+        s.plate = BANNER_PLATE
+        s.runner_text = [LINES[0], *BANNER, *BELOW]
+        for pause in (0.0, 5.0, 0.0, 9.0, 0.0):
+            later(d, pause)
+            assert await looks(d, s, 2 * AGE) is None, pause
+        await finish(stop, task)
+    run(go)
+
+
+# ---- R2: the group rule's own case with glyphs as a font draws them (ink a few points inside the line's box) ----
+
+def inked(lines, inset=3.0) -> Image.Image:
+    """As test_pf4_210.drawn, the ink `inset` points inside each box's top and bottom: a line's box as the phone's
+    OCR gives it holds the ascenders' and descenders' room, not ink to its edge."""
+    img = Image.new("L", (400, 800), 255)
+    draw = ImageDraw.Draw(img)
+    for line in lines:
+        x, y, w, h = line.rect
+        code = sum(ord(c) * (i + 1) for i, c in enumerate(line.text))
+        for k in range(int(w)):
+            if (k * 7 + code) % 5 < 2:
+                draw.line([x + k, y + inset, x + k, y + h - inset], fill=(code % 120) + 20)
+    return img
+
+
+class InkedSession(ShotSession):
+    async def read_text_and_picture(self, level="accurate", width=None):
+        self.runner_picture = inked([line for line in self.runner_text if line.rect[1] >= 50])
+        return await super().read_text_and_picture(level, width)
+
+
+SENDER = ocr.Seen("Someone Private", (64.0, 62.0, 180.0, 18.0), 1.0)
+
+
+def test_R2_a_second_preview_under_an_unchanged_sender_with_ink_inside_the_boxes():
+    """test_pf4_210's guard, unchanged but for the ink: the preview's box is 4 pt under the sender's, its ink 3 pt
+    inside its box (7 pt under the sender's box: outside STILL_PAD). The second message renews the banner at 6 s."""
+    async def go():
+        s = InkedSession()
+        d = make(s)
+        stop, task = await started(d)
+        first = ocr.Seen("Meet at the station at six", (64.0, 84.0, 260.0, 18.0), 1.0)
+        second = ocr.Seen("Bring the blue bag along", (64.0, 84.0, 240.0, 18.0), 1.0)
+        t = 0.0
+        seen = []
+        while t <= 6.0 + AGE - STEP:
+            s.runner_text = [LINES[0], SENDER, first if t < 6.0 else second, *BELOW]
+            r = await d.run_tool("a", "look", NOSHOT)
+            seen.append((t, leaked(r["text"]), "Bring" in r["text"]))
+            later(d, STEP)
+            t += STEP
+        await finish(stop, task)
+        assert not any(a or b for _, a, b in seen), seen
+    run(go)
+
+
+def test_R2b_the_same_with_the_previews_box_7_pt_under_the_senders_and_ink_to_the_edge():
+    """A banner whose lines stand 7 pt apart (a subtitle's pitch): nothing of the preview lies in the sender's pad."""
+    async def go():
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        first = ocr.Seen("Meet at the station at six", (64.0, 87.0, 260.0, 18.0), 1.0)
+        second = ocr.Seen("Bring the blue bag along", (64.0, 87.0, 240.0, 18.0), 1.0)
+        t = 0.0
+        seen = []
+        while t <= 6.0 + AGE - STEP:
+            s.runner_text = [LINES[0], SENDER, first if t < 6.0 else second, *BELOW]
+            r = await d.run_tool("a", "look", NOSHOT)
+            seen.append((t, leaked(r["text"]), "Bring" in r["text"]))
+            later(d, STEP)
+            t += STEP
+        await finish(stop, task)
+        assert not any(a or b for _, a, b in seen), seen
+    run(go)
+
+
+# ---- R3: finding 2's fast path lists what is below the band of a picture taken with SpringBoard over the app ----
+
+PRIVATE = ocr.Seen("Your code is 481 902", (40.0, 300.0, 300.0, 20.0), 1.0)
+REPLY = ocr.Seen("Reply to Someone", (40.0, 420.0, 200.0, 20.0), 1.0)
+
+
+def test_R3_a_system_layer_larger_than_a_banner_is_not_listed_by_the_fast_path():
+    """SpringBoard over the app (the front route), a banner's plate at the top of the picture, no clock word (the slow
+    app's case on the phone). What is over the app reaches below the band (an expanded notification: the owner pulled
+    the banner down; Notification Center's list scrolled up under a card at the top). Before PF4 no picture was read
+    in this state at all."""
+    async def go():
+        s = ShotSession()
+        s.front_now = Front(FRONT_OVER, SHOP)
+        s.runner_picture = picture(plate=True)
+        s.runner_text = [LINES[0], *BANNER, PRIVATE, REPLY]
+        d = make(s)
+        stop, task = await started(d)
+        r = await d.run_tool("a", "look", NOSHOT)
+        await finish(stop, task)
+        assert "481" not in r["text"] and "Reply to" not in r["text"], r["text"]
+    run(go)
+
+
+def test_R3b_the_same_when_the_layer_came_while_the_text_was_read():
+    async def go():
+        s = ShotSession()
+        s.runner_picture = picture(plate=True)
+        s.runner_text = [LINES[0], *BANNER, PRIVATE, REPLY]
+        plain = s.read_text_and_picture
+
+        async def read(level="accurate", width=None):
+            got = await plain(level, width)
+            s.front_now = Front(FRONT_OVER, SHOP)
+            return got
+        s.read_text_and_picture = read
+        d = make(s)
+        stop, task = await started(d)
+        r = await d.run_tool("a", "look", NOSHOT)
+        await finish(stop, task)
+        assert "481" not in r["text"] and "Reply to" not in r["text"], r["text"]
+    run(go)
+
+
+def test_R3c_a_stale_hit_frame_is_evidence_for_whatever_is_over_the_app_now():
+    """A touch's gate saw a banner 7 s ago (its frame kept as banner_said). Now SpringBoard is over the app with
+    something else (no plate in the picture, no clock word): the fast path answers from the picture all the same."""
+    async def go():
+        import time
+        s = ShotSession()
+        s.front_now = Front(FRONT_OVER, SHOP)
+        s.runner_picture = picture(plate=False)
+        s.runner_text = [LINES[0], PRIVATE, REPLY]
+        s.banner_said = (session_module.BANNER_OVER, time.monotonic() - 7.0, [8, 56, 384, 73])
+        d = make(s)
+        stop, task = await started(d)
+        r = await d.run_tool("a", "look", NOSHOT)
+        await finish(stop, task)
+        assert "481" not in r["text"] and "Reply to" not in r["text"], r["text"]
+    run(go)
+
+
+# ---- R4: what the still tracker keeps between answers ----
+
+def test_R4_nothing_kept_between_answers_holds_a_banners_text():
+    """veil.py's promise: "Nothing here keeps a line's text: what is remembered between answers is a keyed digest of
+    it, its length and its place"."""
+    async def go():
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text = [LINES[0], *BELOW]
+        await d.run_tool("a", "look", NOSHOT)
+        later(d, STEP)
+        s.plate = BANNER_PLATE
+        s.runner_text = [LINES[0], *BANNER, *BELOW]
+        await d.run_tool("a", "look", NOSHOT)
+        view = d.control.client("a")
+        kept = view.picture.veil
+        texts = [line.text for group in ("owned", "new", "proven") for line in getattr(kept.judged, group, ())]
+        await finish(stop, task)
+        assert not any(leaked(t) for t in texts), texts
+    run(go)
+
+
+# ==== the lead's decisions (PF4b) ====
+
+# ---- H3: under SpringBoard-over, a picture answer only from lines the agent's last answer listed there ----
+
+def _over_after_a_look(s, d):
+    """The agent looked at the app (no banner); the next look finds SpringBoard over it with a banner's plate."""
+    async def go():
+        s.runner_text, s.runner_picture = [LINES[0], *BELOW], picture(plate=False)
+        await d.run_tool("a", "look", NOSHOT)
+        s.front_now = Front(FRONT_OVER, SHOP)
+        s.runner_picture = picture(plate=True)
+    return go()
+
+
+def test_H3_a_line_below_the_band_the_last_answer_did_not_list_sends_the_look_to_the_tree():
+    """An earlier picture answer of the app exists, the banner's plate shows, but a line below the band is new (an
+    expanded notification's message): the tree answers, nothing of that line is listed."""
+    async def go():
+        s = ShotSession()
+        d = make(s)
+        stop, task = await started(d)
+        await _over_after_a_look(s, d)
+        trees = s.tree_reads()
+        s.runner_text = [LINES[0], *BANNER, *BELOW, PRIVATE]
+        r = await d.run_tool("a", "look", NOSHOT)
+        await finish(stop, task)
+        assert "481" not in r["text"] and not leaked(r["text"]), r["text"]
+        assert s.tree_reads() > trees, s.calls
+    run(go)
+
+
+def test_H3_a_line_below_the_band_that_moved_more_than_4_pt_sends_the_look_to_the_tree():
+    async def go():
+        s = ShotSession()
+        d = make(s)
+        stop, task = await started(d)
+        await _over_after_a_look(s, d)
+        trees = s.tree_reads()
+        moved = [ocr.Seen(line.text, (line.rect[0], line.rect[1] + 6.0, line.rect[2], line.rect[3]), 1.0)
+                 for line in BELOW]
+        s.runner_text = [LINES[0], *BANNER, *moved]
+        await d.run_tool("a", "look", NOSHOT)
+        await finish(stop, task)
+        assert s.tree_reads() > trees, s.calls
+    run(go)
+
+
+def test_H3_the_same_lines_below_the_band_answer_from_the_picture():
+    """(the guard: finding 2's fast path stays for a banner over the screen the agent saw)"""
+    async def go():
+        s = ShotSession()
+        d = make(s)
+        stop, task = await started(d)
+        await _over_after_a_look(s, d)
+        trees = s.tree_reads()
+        s.runner_text = [LINES[0], *BANNER, *BELOW]
+        r = await d.run_tool("a", "look", NOSHOT)
+        await finish(stop, task)
+        assert s.tree_reads() == trees and not leaked(r["text"]) and '"Groceries"' in r["text"], r["text"]
+    run(go)
+
+
+def test_H3_a_hit_frame_3_s_old_is_no_evidence_of_a_banner_now():
+    """A touch's gate saw a banner 3 s ago (within the 8 s a cut stands, past the 2 s the fast path takes it for).
+    SpringBoard is over the app, no plate, no clock word: the tree answers."""
+    async def go():
+        import time
+        s = ShotSession()
+        d = make(s)
+        stop, task = await started(d)
+        await _over_after_a_look(s, d)
+        s.runner_picture = picture(plate=False)
+        s.runner_text = [LINES[0], *BELOW]
+        s.banner_said = (session_module.BANNER_OVER, time.monotonic() - 3.0, [8, 56, 384, 73])
+        trees = s.tree_reads()
+        await d.run_tool("a", "look", NOSHOT)
+        await finish(stop, task)
+        assert s.tree_reads() > trees, s.calls
+    run(go)

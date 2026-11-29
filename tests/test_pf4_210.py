@@ -117,13 +117,16 @@ def test_F2_a_look_while_a_banner_is_over_the_app_answers_from_the_picture_with_
     comes from it, the band cut, nothing of the banner's words anywhere."""
     async def go():
         s = ShotSession()
-        banner_over(s)
+        s.runner_text = [LINES[0], *BELOW]
         d = make(s)
         stop, task = await started(d)
+        await d.run_tool("a", "look", NOSHOT)  # (PF4b, review PF4 H3: the app's screen as the agent saw it before)
+        texts = len(s.text_levels)
+        banner_over(s)
         began = time.monotonic()
         r = await d.run_tool("a", "look", NOSHOT)
         took = time.monotonic() - began
-        assert s.tree_reads() == 0 and s.text_levels, s.calls  # (the picture, no tree read)
+        assert s.tree_reads() == 0 and len(s.text_levels) > texts, s.calls  # (the picture, no tree read)
         assert not leaked(r["text"]) and '"Groceries"' in r["text"]  # (the app's text below the band is listed)
         assert daemon_module.VEIL_TOP in r["text"] and took < 1.0
         view = d.control.client("a")
@@ -144,9 +147,12 @@ def test_F2_a_banner_that_comes_while_the_text_is_read_answers_from_the_picture_
             got = await plain(level, width)
             s.front_now = Front(FRONT_OVER, SHOP)  # (it came as the text was read)
             return got
-        s.read_text_and_picture = read
         d = make(s)
         stop, task = await started(d)
+        s.runner_text, s.runner_picture = [LINES[0], *BELOW], picture(plate=False)
+        await d.run_tool("a", "look", NOSHOT)  # (PF4b, review PF4 H3: the app's screen as the agent saw it before)
+        s.runner_text, s.runner_picture = [LINES[0], *BANNER, *BELOW], picture(plate=True)
+        s.read_text_and_picture = read
         r = await d.run_tool("a", "look", NOSHOT)
         assert s.tree_reads() == 0 and not leaked(r["text"]) and '"Groceries"' in r["text"]
         await finish(stop, task)

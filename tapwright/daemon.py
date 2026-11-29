@@ -147,6 +147,12 @@ PICTURE_LOOKS = frozenset({"look"})
 HINT_PICTURE_POINT = "This screen was answered from its picture, so what is at that point wasn't read as an element."
 # (2.1.0) a picture line that moved less than this many points between two answers is the same line, its o ref kept
 PICTURE_SAME = 12.0
+# (2.1.0 round PF4b, review PF4 H3, the lead's decision) with SpringBoard over the app, a picture answer only when every
+# line below the band is one the agent's last picture answer of the app listed at the same place: its centre within
+# OVER_SAME points each way, the same words. Anything else there (an expanded notification, Notification Center's cards,
+# an alert): the tree answers as before. And a touch's hit frame is evidence of a banner only this many seconds old
+OVER_SAME = 4.0
+OVER_EVIDENCE_FOR = 2.0
 # (2.1.0 round PF2) a system layer over the app in its picture (veil.py): its text is never listed, touched by text or kept
 VEIL_TOP = ("a notification or a system panel covers the top of the screen, so the text there is not shown (no sender, "
             "no content), nor matched by text, and the picture has it blacked out; wait a few seconds, then look again. "
@@ -12864,13 +12870,41 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         alert, a sheet, a frame-less word) is the tree's to read."""
         if isinstance(clock, tuple) and len(clock) == 2 and clock[0] == session_module.BANNER_OVER and clock[1]:
             return True
-        over, frame = self._witness()
+        # (PF4b, review PF4 H3) a touch's hit frame is evidence of what is over the app now only for OVER_EVIDENCE_FOR s
+        over, frame = self._witness(OVER_EVIDENCE_FOR)
         if over and frame is not None:
             return True
         if picture is None:
             return False
         found = veillib.plate(self._veil_image(picture), self.session.screen)
         return found is not None and found.at_banner
+
+    def _over_known(self, view, bundle: str, seen: "list[ocr.Seen]",
+                    clock: "tuple[str, list | None] | None") -> bool:
+        """(2.1.0 round PF4b, review PF4 H3, the lead's decision) With SpringBoard over the app, may this read answer from
+        its picture? The evidence shows that a banner is there, not that only a banner is: so only when every line below
+        the band (its centre at or under it) is one the agent's last picture answer of `bundle` listed at the same place
+        (OVER_SAME points, the same words). No such answer, or any other line there (an expanded notification, Notification
+        Center's cards, an alert's buttons): False, the tree answers as before. The clock's own word that SpringBoard's
+        whole screen is there lists nothing at all (the answer is cut whole): True."""
+        screen = self.session.screen
+        if (isinstance(clock, tuple) and len(clock) == 2 and clock[0] == session_module.BANNER_OVER
+                and veillib.whole_frame(clock[1], screen)):
+            return True
+        last = next((p for p in (getattr(view, "picture", None), getattr(view, "picture_before", None))
+                     if isinstance(p, PictureSeen) and p.bundle == bundle), None)
+        if last is None:
+            return False
+        known = [(ui.norm_text(line.text), line.center) for line in last.lines.values()]
+        reach = veillib.band(screen)
+        for line in self._picture_lines(list(seen)):
+            if line.center[1] < reach:
+                continue  # (the band: cut whole under "over")
+            words = ui.norm_text(line.text)
+            if not any(words == w and abs(line.center[0] - c[0]) <= OVER_SAME and abs(line.center[1] - c[1]) <= OVER_SAME
+                       for w, c in known):
+                return False
+        return True
 
     async def _banner_shows(self, clock: "tuple[str, list | None] | None") -> bool:
         """(PF4, finding 2) Inside a picture answer's turn, with SpringBoard over the app: does the clock's word or the
@@ -13139,6 +13173,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                                                                                   session_module.FRONT_OVER)
                         or (not over and not self._banner_evidence(picture, clock))):
                     return None
+                if not self._over_known(view, before.app, seen, clock):
+                    return None  # (PF4b, review PF4 H3: something below the band the agent wasn't shown: the tree's)
                 said = clock if isinstance(clock, tuple) and clock and clock[0] == session_module.BANNER_OVER else (
                     session_module.BANNER_OVER, None)
                 return PictureRead(session_module.Front(session_module.FRONT_OVER, before.app),
@@ -13655,12 +13691,12 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         except Exception:  # noqa: BLE001 - a picture that can't be read shows no plate
             return None
 
-    def _witness(self) -> "tuple[bool, list | None]":
+    def _witness(self, within: float = veillib.WITNESS_FOR) -> "tuple[bool, list | None]":
         """Did the hit test (a touch's gate, Session.banner_at; or a picture turn's clock question) last say a layer is
-        over the app, less than veil.WITNESS_FOR ago? (said, the hit's frame or None.)"""
+        over the app, less than `within` s (veil.WITNESS_FOR: for a cut) ago? (said, the hit's frame or None.)"""
         said = getattr(self.session, "banner_said", None)
         if not (isinstance(said, tuple) and len(said) >= 2 and said[0] == session_module.BANNER_OVER
-                and time.monotonic() - said[1] < veillib.WITNESS_FOR):
+                and time.monotonic() - said[1] < within):
             return False, None
         frame = said[2] if len(said) > 2 and isinstance(said[2], (list, tuple)) else None
         return True, frame
