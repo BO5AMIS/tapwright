@@ -259,13 +259,16 @@ def test_text_that_appears_in_the_top_band_between_two_looks_with_no_action_is_c
         assert "Someone" not in r["text"] and "station" not in r["text"], r["text"]
         assert daemon_module.VEIL_APPEARED in r["text"] and '"Fruit"' in r["text"]  # (PF2d, L13: said as seen)
         r = await d.run_tool("a", "look", {"screenshot": False})  # (still there: still cut, carried)
-        assert "Someone" not in r["text"] and daemon_module.VEIL_TOP in r["text"]
+        # (PF2f, review PF2e L7: a carried layer says so, its own note)
+        assert "Someone" not in r["text"] and daemon_module.VEIL_KEPT in r["text"]
         s.runner_text = [LINES[0], TITLE, *BELOW]  # it went
         r = await d.run_tool("a", "look", {"screenshot": False})
         # (PF2d, the lead's decision 1: the layer covered the title's place, so it is unproven again: seen anew here)
         assert '"Groceries" @150,60' not in r["text"] and daemon_module.VEIL_TOP not in r["text"]
+        assert daemon_module.VEIL_KEPT not in r["text"]
         r = await d.run_tool("a", "look", {"screenshot": False})  # (6 s later, at the same place: proven again)
         assert '"Groceries" @150,60' in r["text"] and daemon_module.VEIL_TOP not in r["text"]
+        assert daemon_module.VEIL_KEPT not in r["text"]
         await finish(stop, task)
     run(go)
 
@@ -284,7 +287,7 @@ def test_a_layer_found_by_mistake_shows_the_apps_text_once_seen_with_no_signal_a
         r = await d.run_tool("a", "look", {"screenshot": False})
         assert '"Groceries" @150,60' not in r["text"] and daemon_module.VEIL_APPEARED in r["text"]  # (fail closed)
         r = await d.run_tool("a", "look", {"screenshot": False})
-        assert '"Groceries" @150,60' not in r["text"] and daemon_module.VEIL_TOP in r["text"]  # (carried)
+        assert '"Groceries" @150,60' not in r["text"] and daemon_module.VEIL_KEPT in r["text"]  # (carried: PF2f, L7)
         monkeypatch.setattr(daemon_module, "VEIL_CARRY", 0.0)
         r = await d.run_tool("a", "look", {"screenshot": False})
         assert '"Groceries" @150,60' not in r["text"]  # (PF2d, decision 5: no clock word, the carry stands)
@@ -293,6 +296,7 @@ def test_a_layer_found_by_mistake_shows_the_apps_text_once_seen_with_no_signal_a
             s.banner_answer = answer
             r = await d.run_tool("a", "look", {"screenshot": False})
         assert '"Groceries" @150,60' in r["text"] and daemon_module.VEIL_TOP not in r["text"]
+        assert daemon_module.VEIL_KEPT not in r["text"]
         assert s.banner_asks == []
         await finish(stop, task)
     run(go)
@@ -309,7 +313,7 @@ def test_a_carried_layer_is_not_asked_about_before_its_time(quick_bonus):
         await d.run_tool("a", "look", {"screenshot": False})
         s.banner_answer = "clear"
         r = await d.run_tool("a", "look", {"screenshot": False})
-        assert s.banner_asks == [] and "Someone" not in r["text"] and daemon_module.VEIL_TOP in r["text"]
+        assert s.banner_asks == [] and "Someone" not in r["text"] and daemon_module.VEIL_KEPT in r["text"]  # (PF2f, L7)
         await finish(stop, task)
     run(go)
 

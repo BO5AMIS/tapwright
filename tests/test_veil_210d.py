@@ -584,7 +584,7 @@ def test_a_clock_point_that_is_the_apps_own_is_not_asked_again():
         s = PictureSession()
         d = make(s)
         stop, task = await started(d)
-        s.runner_text = list(APP)
+        s.runner_text = list(APP[1:])  # (PF2f: its status bar hidden, so no status bar time is read)
         plain = s.clock_layer
 
         async def apps_point():

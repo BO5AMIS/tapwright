@@ -285,9 +285,13 @@ def test_the_typing_line_is_the_text_or_ends_with_it():
         return ocr.Seen(text, at, 1.0)
     assert line(seen("milk"), [(FIELD, "milk")])
     assert line(seen("Milk"), [(FIELD, "milk")])
-    assert line(seen("eggs milk"), [(FIELD, "milk")])  # (added to what the field held: replace false)
+    assert line(seen("eggs milk"), [(FIELD, "milk", True)])  # (added to what the field held: replace false)
+    # (PF2f, review PF2e L6) with replace the field was cleared: a line that only ends with the text is not the typing's
+    assert not line(seen("eggs milk"), [(FIELD, "milk")]) and not line(seen("eggs milk"), [(FIELD, "milk", False)])
     assert not line(seen("milk delivered"), [(FIELD, "milk")])
     assert line(seen("481"), [(FIELD, "481")]) and not line(seen("Your code is 481 207"), [(FIELD, "481")])
+    assert not line(seen("Your code is 481"), [(FIELD, "481")])  # (PF2f, L6: replace: only the text itself)
+    assert line(seen("Your code is 481"), [(FIELD, "481", True)])  # (appended: ends with it, as before)
     assert line(seen("2"), [(FIELD, "2")])
     for short in ("2", "a", "07"):
         assert not line(seen(f"Your code is 481 2{short}"), [(FIELD, short)])  # (under 3: only equal)

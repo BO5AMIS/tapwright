@@ -364,7 +364,7 @@ def test_typing_into_another_app_explains_nothing_and_an_answer_forgets_the_typi
         await picture_view(s, d)
         await d.run_tool("a", "type_text", {"target": {"ref": "o1"}, "text": "milk", "replace": False, "look": False})
         view = d.control.client("a")
-        assert d._typed_now(view, SHOP) == [(FIELD, "milk")] and d._typed_now(view, OTHER) == []
+        assert d._typed_now(view, SHOP) == [(FIELD, "milk", True)] and d._typed_now(view, OTHER) == []
         await picture_view(s, d)  # (a picture answer: forgotten, review PF3b O07)
         assert view.typed_in == []
         await d.run_tool("a", "type_text", {"target": {"ref": "o1"}, "text": "eggs", "replace": False, "look": False})
@@ -374,7 +374,7 @@ def test_typing_into_another_app_explains_nothing_and_an_answer_forgets_the_typi
         assert view.typed_in == []
         for n in range(6):
             d._typed_into(view, FIELD, f"word{n}", SHOP)
-        assert [t for _, t, _ in view.typed_in] == ["word2", "word3", "word4", "word5"]
+        assert [t for _, t, *_ in view.typed_in] == ["word2", "word3", "word4", "word5"]
         await finish(stop, task)
     run(go)
 
@@ -760,7 +760,7 @@ def test_the_tapped_lines_box_is_the_typing_box_when_no_frame_is_known():
         await d.run_tool("a", "type_text", {"target": {"ref": "o1"}, "text": "milkshake", "replace": False,
                                             "look": False})
         view = d.control.client("a")
-        assert d._typed_now(view, SHOP) == [(FIELD, "milkshake")]
+        assert d._typed_now(view, SHOP) == [(FIELD, "milkshake", True)]
         await finish(stop, task)
     run(go)
 

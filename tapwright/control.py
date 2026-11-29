@@ -123,6 +123,9 @@ class ClientView:
     # (PF2d, the lead's decision 3) bundle id -> what the app's own elements said where, from this agent's whole tree reads
     # of that app ((normalised words, rect) pairs; the app's own text, as its element list is): a top line they say is proven
     tree_words: dict = field(default_factory=dict)
+    # (2.1.0 round PF2f, review PF2e finding 3) bundle id -> the screen generation its tree_words were read at: any action
+    # since drops them (the words are of that screen only)
+    tree_gen: dict = field(default_factory=dict)
     # (2.1.0 round PF3) typing aimed by a slow app's picture, until its answer reads the picture (daemon.PictureTyped)
     typed_check: object | None = None
     # (2.1.0 round PF3b, review PF3 finding 6) the boxes (points) of the fields this agent's typing went into since its last
