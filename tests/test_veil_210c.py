@@ -633,9 +633,6 @@ def test_S9_the_picture_when_the_text_wasnt_read_is_painted_by_the_last_layer_to
         s = PictureSession()
         d, stop, task = await proven(s)
         s.clock_said = (session_module.BANNER_OVER, [11, 11, 378, 400])  # (a tall timer's banner)
-        # (PF5 scene: a layer that tall hides the app's lines under it; one read through it would show it shorter than
-        # its frame, daemon._layer_bounded)
-        s.runner_text = [LINES[0]]
         await d.run_tool("a", "look", NOSHOT)
         s.clock_said, s.banner_said = None, None  # (no witness now: the last answer's layer alone paints)
         feeder = FrameFeeder(d.hub).start(then=jpeg(picture(plate=True, plate_box=(8.0, 56.0, 384.0, 400.0))))
@@ -644,6 +641,31 @@ def test_S9_the_picture_when_the_text_wasnt_read_is_painted_by_the_last_layer_to
         r = await d.run_tool("a", "look", {})
         img = grey(r)
         assert all(px(img, 200, y) < 30 for y in (100, 215, 300, 400)) and px(img, 200, 600) > 225
+        await feeder.stop()
+        await finish(stop, task)
+    run(go)
+
+
+def test_S9b_the_answer_that_reads_the_app_under_a_timer_cuts_only_to_it_the_held_layer_keeps_the_frame():
+    """(2.1.0 PF5, PF5b H1) S9's first look reads the app's lines again at their places inside the timer's tall frame:
+    that answer lists them and cuts only above them (daemon._layer_bounded); the layer it keeps for later answers is
+    the whole padded frame (PF2d decision 7), so a look whose text isn't read and gets no clock word paints it all."""
+    async def go():
+        s = PictureSession()
+        d, stop, task = await proven(s)
+        s.clock_said = (session_module.BANNER_OVER, [11, 11, 378, 400])
+        r = await d.run_tool("a", "look", NOSHOT)
+        view = d.control.client("a")
+        assert '"Groceries"' in r["text"] and '"Fruit"' in r["text"] and '"Bread"' in r["text"], r["text"]
+        assert view.picture.veil.reach <= 240, view.picture.veil  # (Groceries' top: the cut ends above the app)
+        assert view.picture.veil.held >= 411 + veil.PLATE_PAD, view.picture.veil  # (the frame's bottom, padded)
+        s.clock_said, s.banner_said = None, None
+        feeder = FrameFeeder(d.hub).start(then=jpeg(picture(plate=True, plate_box=(8.0, 56.0, 384.0, 400.0))))
+        await asyncio.sleep(0.05)
+        s.runner_text = session_module.Unanswered("no answer")
+        r = await d.run_tool("a", "look", {})
+        img = grey(r)
+        assert all(px(img, 200, y) < 30 for y in (100, 240, 300, 400, 420)) and px(img, 200, 600) > 225
         await feeder.stop()
         await finish(stop, task)
     run(go)

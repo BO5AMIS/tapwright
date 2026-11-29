@@ -14276,6 +14276,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if over:
             box = (veillib.padded(witnessed, screen) if witnessed is not None and not veillib.whole_frame(witnessed, screen)
                    else None)
+            # (2.1.0 PF5b, review PF5 H1) the layer kept for later answers (held) is the whole padded frame: only this
+            # answer's region is bounded by the app seen through it (_layer_bounded); a later answer with no clock word
+            # can't see the layer's height, so it cuts down to the frame's bottom until the clock's next word
+            frame_bottom = box[1] + box[3] if box is not None else 0.0
             if box is not None and before is not None:
                 box = self._layer_bounded(box, listed, before)
             layer = veillib.Veil(box, "witness", reach=reach)
@@ -14288,7 +14292,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if not stale:
                 regions.append(("witness", box[1], box[1] + box[3]) if box is not None else ("witness", 0.0, reach))
                 if box is not None:
-                    held = box[1] + box[3]  # (PF2e, decision 4: any hit frame's layer is kept, not only a tall one)
+                    held = frame_bottom  # (PF2e, decision 4: any hit frame's layer is kept, not only a tall one)
         if floor > reach:
             # (2.1.0 round PF5) a picture answer under SpringBoard-over (_over_unknown asked nothing of a line across the
             # band's edge): the band reaches down to the bottom of such a line, cut whole as the layer's region
