@@ -127,7 +127,8 @@ def test_D_a_tap_in_the_top_band_while_a_banner_arrives(plate):
         d, stop, task = await opened(s)
         s.runner_text, s.runner_picture = banner_screen(plate)
         r = await d.run_tool("a", "tap", {"target": {"x": 200, "y": 215}, **NOSHOT})
-        assert not leaked(r["text"]) and not leaked(texts(d)) and daemon_module.VEIL_TOP in r["text"]
+        assert not leaked(r["text"]) and not leaked(texts(d))
+        assert (daemon_module.VEIL_TOP if plate else daemon_module.VEIL_APPEARED) in r["text"]  # (PF2d, L13)
         assert '"Groceries" @24,240' in texts(d) or "Groceries" in r["text"] or "o3" not in r["text"]
         await finish(stop, task)
     run(go)
@@ -142,7 +143,7 @@ def test_E_a_look_after_a_look_false_action_compares_with_the_last_picture_answe
         assert view.picture is None and view.picture_before is not None  # (M6 for ids; the marks kept, PF2b)
         s.runner_text = [LINES[0], *BANNER, *BELOW]  # (no plate in the capture: the "appeared" rule decides)
         r = await d.run_tool("a", "look", NOSHOT)
-        assert not leaked(r["text"]) and daemon_module.VEIL_TOP in r["text"]
+        assert not leaked(r["text"]) and daemon_module.VEIL_APPEARED in r["text"]
         await finish(stop, task)
     run(go)
 
@@ -193,7 +194,7 @@ def test_L_a_banner_read_mid_slide_is_carried_by_its_words_inside_the_layer():
         up = [ocr.Seen(b.text, (b.rect[0], b.rect[1] - 20, *b.rect[2:]), 1.0) for b in BANNER]
         s.runner_text = [LINES[0], *up, *BELOW]
         r = await d.run_tool("a", "tap", {"target": {"x": 200, "y": 600}, **NOSHOT})
-        assert not leaked(r["text"]) and daemon_module.VEIL_TOP in r["text"]
+        assert not leaked(r["text"]) and daemon_module.VEIL_APPEARED in r["text"]
         s.runner_text = [LINES[0], *BANNER, *BELOW]  # (it sits now; the next touch is in the top band)
         r = await d.run_tool("a", "tap", {"target": {"x": 380, "y": 215}, **NOSHOT})
         assert not leaked(r["text"]) and not leaked(texts(d))
@@ -473,14 +474,18 @@ def test_G2_a_rotating_promo_never_reads_as_a_layer():
     run(go)
 
 
-def test_N_after_a_banner_left_the_apps_own_title_shows_at_once():
+def test_N_after_a_banner_left_the_apps_own_title_is_seen_anew():
+    """(PF2d, the lead's decision 1: the layer covered the title's place, so the title is unproven again; before PF2d it
+    showed at once.) Seen anew when the banner left, proven by the next answer 6 s later."""
     async def go():
         s = PictureSession()
         d, stop, task = await opened(s)
         s.runner_text = [LINES[0], *BANNER, *BELOW]  # (it covers the title)
         r = await d.run_tool("a", "look", NOSHOT)
-        assert not leaked(r["text"]) and daemon_module.VEIL_TOP in r["text"]
+        assert not leaked(r["text"]) and daemon_module.VEIL_APPEARED in r["text"]
         s.runner_text = [LINES[0], TITLE, *BELOW]  # (it left)
+        r = await d.run_tool("a", "look", NOSHOT)
+        assert '"Fresh Market"' not in r["text"] and daemon_module.VEIL_TOP not in r["text"]
         r = await d.run_tool("a", "look", NOSHOT)
         assert '"Fresh Market"' in r["text"] and daemon_module.VEIL_TOP not in r["text"]
         await finish(stop, task)
@@ -522,7 +527,7 @@ def test_Q_landscape_a_new_line_cuts_its_own_box_in_a_band_of_fixed_points():
         d, stop, task = await opened(s, [play, ocr.Seen("Score 10", (30.0, 100.0, 80.0, 20.0), 1.0), menu])
         s.runner_text = [play, ocr.Seen("Total 250", (30.0, 30.0, 80.0, 20.0), 1.0), menu]
         r = await d.run_tool("a", "look", NOSHOT)
-        assert '"Play"' in r["text"] and "Total" not in r["text"] and daemon_module.VEIL_TOP in r["text"]
+        assert '"Play"' in r["text"] and "Total" not in r["text"] and daemon_module.VEIL_APPEARED in r["text"]
         assert veil.band(s.screen) == veil.TOP_BAND_LANDSCAPE
         await finish(stop, task)
     run(go)
@@ -773,10 +778,17 @@ def test_a_carried_layers_words_elsewhere_on_the_screen_dont_carry_it():
         d, stop, task = await opened(s)
         s.runner_text = [LINES[0], *BANNER, *BELOW]
         r = await d.run_tool("a", "look", NOSHOT)
-        assert daemon_module.VEIL_TOP in r["text"]
+        assert daemon_module.VEIL_APPEARED in r["text"]
         quoted = ocr.Seen(SENDER.text, (24.0, 500.0, 180.0, 18.0), 1.0)  # (the same words in the app, far below)
         s.runner_text = [LINES[0], TITLE, *BELOW, quoted]
+        r = await d.run_tool("a", "look", NOSHOT)
+        # (PF2d, the lead's decision 1: the title's place was under the layer, so it is seen anew: no layer, not yet shown)
+        assert daemon_module.VEIL_TOP not in r["text"] and '"Fresh Market"' not in r["text"]
         r = await d.run_tool("a", "look", NOSHOT)
         assert daemon_module.VEIL_TOP not in r["text"] and '"Fresh Market"' in r["text"]
         await finish(stop, task)
     run(go)
+
+
+# (2.1.0 round PF2d) each agent call 6 s after the one before, as far as the top's proof by sightings goes (conftest.paced)
+pytestmark = pytest.mark.usefixtures("paced")

@@ -637,3 +637,7 @@ def test_an_app_that_reads_fast_now_reads_its_tree_for_a_point_on_its_old_pictur
         assert "screen_picture" not in s.calls and s.tree_reads() > before
         await finish(stop, task)
     run(go)
+
+
+# (2.1.0 round PF2d) each agent call 6 s after the one before, as far as the top's proof by sightings goes (conftest.paced)
+pytestmark = pytest.mark.usefixtures("paced")

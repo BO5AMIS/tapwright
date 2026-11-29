@@ -101,6 +101,7 @@ def test_a_line_seen_at_another_place_or_by_another_agent_proves_nothing(monkeyp
         r = await d.run_tool("a", "look", NOSHOT)  # (back at its place: the moved line's words, carried)
         assert "Fresh Market" not in r["text"]
         monkeypatch.setattr(daemon_module, "VEIL_CARRY", 0.0)
+        s.clock_said = (session_module.BANNER_CLEAR, None)  # (PF2d, decision 5: the carry lets go on the clock's clear)
         await d.run_tool("a", "look", NOSHOT)
         r = await d.run_tool("a", "look", NOSHOT)  # (a's first look proves it)
         assert '"Fresh Market"' in r["text"]
@@ -119,6 +120,7 @@ def test_an_answer_with_a_layer_signal_proves_none_of_its_lines(monkeypatch):
         r = await d.run_tool("a", "look", NOSHOT)
         assert "Fresh Market" not in r["text"]  # (seen only under a signal, and carried: not proven)
         monkeypatch.setattr(daemon_module, "VEIL_CARRY", 0.0)
+        s.clock_said = (session_module.BANNER_CLEAR, None)  # (PF2d, decision 5: the carry lets go on the clock's clear)
         r = await d.run_tool("a", "look", NOSHOT)
         assert "Fresh Market" not in r["text"]  # (the answer before had a signal: it proves nothing)
         r = await d.run_tool("a", "look", NOSHOT)
@@ -150,6 +152,7 @@ def test_with_no_capture_nothing_is_proven():
 
 
 def test_own_marks_keep_no_text_and_are_bounded(monkeypatch):
+    """(PF2d) per app (review PF2c L12), sightings with no text, the newest OWN_KEEP."""
     monkeypatch.setattr(daemon_module, "OWN_KEEP", 3)
     d = make(PictureSession())
 
@@ -157,11 +160,14 @@ def test_own_marks_keep_no_text_and_are_bounded(monkeypatch):
         own_top = None
     view = View()
     lines = [ocr.Seen(f"line {n}", (20.0, 60.0 + 20 * n, 100.0, 18.0), 1.0) for n in range(5)]
-    d._own_learn(view, SHOP, lines)
-    bundle, marks = view.own_top
-    assert bundle == SHOP and len(marks) == 3 and all(isinstance(m, veil.Mark) for m in marks)
-    assert "line" not in repr(marks)
-    assert d._own_marks(view, "com.other") == ()
+    d._own_after(view, SHOP, lines, veil.Veil(None, veil.UNPROVEN), None)
+    kept = view.own_top[SHOP]
+    assert len(kept) == 3 and all(isinstance(own, daemon_module.OwnLine) and isinstance(own.mark, veil.Mark)
+                                  for own in kept)
+    assert "line" not in repr(view.own_top)
+    assert d._own_marks(view, SHOP) == ()  # (seen once just now: none proven yet)
+    d._own_skew += daemon_module.OWN_AGE
+    assert len(d._own_marks(view, SHOP)) == 3 and d._own_marks(view, "com.other") == ()
 
 
 # ---- finding 1: a touch explains only its target's box ----
@@ -331,6 +337,7 @@ def test_a_fast_apps_cut_short_look_proves_its_top_by_its_own_earlier_answer():
     seen = daemon_module.TextRead.of(list(APP), jpeg(picture()))
     first = d._ocr_lines(view, {"text": "Elements: none."}, "root", seen, "", 0)
     assert "Fresh Market" not in first["text"] and daemon_module.VEIL_UNPROVEN in first["text"]
+    d._own_skew += daemon_module.OWN_AGE  # (PF2d: 6 s later)
     again = d._ocr_lines(view, {"text": "Elements: none."}, "root", seen, "", 0)
     assert '"Fresh Market"' in again["text"]
 
@@ -376,10 +383,13 @@ def test_S13_S7_no_hit_question_goes_into_the_app_and_a_late_title_becomes_the_a
         d, stop, task = await proven(s, [LINES[0], *BELOW])  # (the title not drawn yet)
         s.runner_text = [LINES[0], TITLE, ocr.Seen("Deliver to Home", (140.0, 84.0, 120.0, 16.0), 1.0), *BELOW]
         r = await d.run_tool("a", "look", NOSHOT)  # (appeared while the rest stayed: a layer signal)
-        assert "Fresh Market" not in r["text"] and daemon_module.VEIL_TOP in r["text"]
+        assert "Fresh Market" not in r["text"] and daemon_module.VEIL_APPEARED in r["text"]  # (PF2d, L13)
         r = await d.run_tool("a", "look", NOSHOT)  # (carried, VEIL_CARRY s from its finding)
         assert "Fresh Market" not in r["text"]
         monkeypatch.setattr(daemon_module, "VEIL_CARRY", 0.0)  # (8 s later, no detector seeing it again)
+        r = await d.run_tool("a", "look", NOSHOT)
+        assert "Fresh Market" not in r["text"]  # (PF2d, decision 5: no clock word, the carry stands)
+        s.clock_said = (session_module.BANNER_CLEAR, None)  # (the clock: SpringBoard's own status bar)
         r = await d.run_tool("a", "look", NOSHOT)  # (no signal now: this answer proves it)
         r = await d.run_tool("a", "look", NOSHOT)
         assert '"Fresh Market"' in r["text"] and '"Deliver to Home"' in r["text"]
@@ -448,7 +458,7 @@ def test_S19b_a_whole_layers_answer_keeps_the_comparison():
         s.clock_said = None
         s.runner_text = [LINES[0], *BANNER, *BELOW]
         r = await d.run_tool("a", "look", NOSHOT)
-        assert not leaked(r["text"]) and daemon_module.VEIL_TOP in r["text"]  # (appeared, against the kept lines)
+        assert not leaked(r["text"]) and daemon_module.VEIL_APPEARED in r["text"]  # (appeared, against the kept lines)
         await finish(stop, task)
     run(go)
 
@@ -607,6 +617,9 @@ def test_S20_wait_for_gone_cant_be_told_under_a_cut():
         assert await d._presence([], target, "text", "Fresh Market", True, 2.0) is None
         s.banner_said = None
         s.runner_text = list(APP)
+        # (PF2d, the lead's decision 1: the witness covered the title's place, so it is seen anew: cut, can't be told)
+        assert await d._presence([], target, "text", "Fresh Market", True, 2.0) is None
+        d._own_skew += daemon_module.OWN_AGE  # (6 s later, the second poll proves it: decision 4)
         assert await d._presence([], target, "text", "Fresh Market", True, 2.0) is True
         s.runner_text = [LINES[0], *BELOW]
         assert await d._presence([], target, "text", "Fresh Market", True, 2.0) is False
@@ -900,7 +913,11 @@ def test_a_touched_line_with_a_new_unexplained_line_near_it_proves_nothing():
     found = d._veil([SENDER, near, *BELOW], jpeg(picture()), before, [tuple(TITLE.rect)])
     assert found.covers(SENDER.rect) and found.covers(near.rect)
     alone = d._veil([SENDER, *BELOW], jpeg(picture()), before, [tuple(TITLE.rect)])
-    assert not alone.covers(SENDER.rect)  # (alone in the touched title's box: the touch explains it)
+    # (PF2d, the lead's decision 2, review PF2c T2: alone in the touched title's box but far wider than the title was:
+    # not in its place, so the touch explains nothing)
+    assert alone.covers(SENDER.rect)
+    changed = ocr.Seen("Fresh Markets", (150.0, 60.0, 106.0, 22.0), 1.0)  # (the title's own words changed in place)
+    assert not d._veil([changed, *BELOW], jpeg(picture()), before, [tuple(TITLE.rect)]).covers(changed.rect)
 
 
 def test_a_witness_whose_region_holds_the_layers_own_line_stands():
@@ -968,3 +985,7 @@ def test_a_title_read_a_letter_otherwise_is_no_new_line():
         assert daemon_module.VEIL_TOP not in r["text"] and daemon_module.VEIL_UNPROVEN in r["text"]
         await finish(stop, task)
     run(go)
+
+
+# (2.1.0 round PF2d) each agent call 6 s after the one before, as far as the top's proof by sightings goes (conftest.paced)
+pytestmark = pytest.mark.usefixtures("paced")

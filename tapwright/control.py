@@ -115,10 +115,14 @@ class ClientView:
     # answer (text inside one is explained: per agent, never another's touch, review PF2 L9)
     picture_before: object | None = None
     acted: list = field(default_factory=list)
-    # (2.1.0 round PF2c) (bundle id, marks): the lines of the top band seen in this agent's answers of that app that had no
-    # system layer signal (veil.Mark: a keyed digest, a length and a place; never the text). A line of the band is shown
-    # only when one of them proves it the app's own (the same line at the same place), or the agent's own action explains it
-    own_top: tuple | None = None
+    # (2.1.0 round PF2c; PF2d) bundle id -> the sightings of top-band lines in this agent's reads of that app with no system
+    # layer signal (daemon.OwnLine: a veil.Mark, a keyed digest, a length and a place, never the text; when first seen; and
+    # whether a later sighting proved it). A line of the band is shown only when proven the app's own: seen again at the
+    # same place OWN_AGE s or more after its first sighting, said there by the app's own tree, or explained by a touch
+    own_top: dict = field(default_factory=dict)
+    # (PF2d, the lead's decision 3) bundle id -> what the app's own elements said where, from this agent's whole tree reads
+    # of that app ((normalised words, rect) pairs; the app's own text, as its element list is): a top line they say is proven
+    tree_words: dict = field(default_factory=dict)
     # (2.1.0 round PF3) typing aimed by a slow app's picture, until its answer reads the picture (daemon.PictureTyped)
     typed_check: object | None = None
     # (2.1.0 round PF3b, review PF3 finding 6) the boxes (points) of the fields this agent's typing went into since its last

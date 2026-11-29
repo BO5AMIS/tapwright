@@ -1411,6 +1411,8 @@ class Session:
         self.last_point = None
         self.over_frame: "list | None" = None  # (PF2b) the frame of the hit that said "over" last (portrait points)
         self.banner_said: "tuple[str, float, list | None] | None" = None  # (2.1.0 PF2) banner_at's latest verdict, when
+        # (PF2d) the last clock question found the app's own point there (its status bar hidden), or a slow "nothing"
+        self.clock_app_point = False
         self.last_compact = None
         self.last_source = None
 
@@ -2520,10 +2522,18 @@ class Session:
         if kind == "nothing":
             if slow_nothing(value if isinstance(value, float) else None, took):
                 self._hold("clock", HIT_WITNESS)  # (round M: any slow "nothing" holds the runner, whatever the verdict)
+                self.clock_app_point = True  # (PF2d, review PF2c finding 7: the app answered there, not SpringBoard)
                 return None  # (the runner waits on the app: no word)
             return BANNER_OVER, None
         if kind != "answer":
             return None
+        raw = value.get("value") if isinstance(value, dict) else None
+        hit = ui.hit_of(raw)
+        if (hit is not None and isinstance(raw, dict) and raw.get("identity") == "verified"
+                and hit.bundle not in (SPRINGBOARD, IN_CALL)):
+            # (PF2d, review PF2c finding 7) an app's own element at the clock's point: its status bar is hidden (a video,
+            # a camera, a game); the daemon asks there no more for a while
+            self.clock_app_point = True
         said, frame = self._witness_of(value, where)
         if said == BANNER_OVER:
             pw, ph = min(self.screen), max(self.screen)

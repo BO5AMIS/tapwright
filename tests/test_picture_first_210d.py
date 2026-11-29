@@ -1066,3 +1066,7 @@ def test_a_switchs_state_is_said_only_when_both_readings_agree():
     assert "couldn't be read" in seen.verdict(None)
     seen = daemon_module.SwitchSeen(PILL, False, True, True, 'e1 switch "Groceries"', proven=True)
     assert seen.verdict(True) == 'Toggled e1 switch "Groceries": now true (read from the picture).'
+
+
+# (2.1.0 round PF2d) each agent call 6 s after the one before, as far as the top's proof by sightings goes (conftest.paced)
+pytestmark = pytest.mark.usefixtures("paced")

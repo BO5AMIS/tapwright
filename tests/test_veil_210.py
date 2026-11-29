@@ -257,11 +257,14 @@ def test_text_that_appears_in_the_top_band_between_two_looks_with_no_action_is_c
         s.runner_text = [LINES[0], *BANNER, *BELOW]  # a banner came over the title; the route still names the app
         r = await d.run_tool("a", "look", {"screenshot": False})
         assert "Someone" not in r["text"] and "station" not in r["text"], r["text"]
-        assert daemon_module.VEIL_TOP in r["text"] and '"Fruit"' in r["text"]
+        assert daemon_module.VEIL_APPEARED in r["text"] and '"Fruit"' in r["text"]  # (PF2d, L13: said as seen)
         r = await d.run_tool("a", "look", {"screenshot": False})  # (still there: still cut, carried)
         assert "Someone" not in r["text"] and daemon_module.VEIL_TOP in r["text"]
         s.runner_text = [LINES[0], TITLE, *BELOW]  # it went
         r = await d.run_tool("a", "look", {"screenshot": False})
+        # (PF2d, the lead's decision 1: the layer covered the title's place, so it is unproven again: seen anew here)
+        assert '"Groceries" @150,60' not in r["text"] and daemon_module.VEIL_TOP not in r["text"]
+        r = await d.run_tool("a", "look", {"screenshot": False})  # (6 s later, at the same place: proven again)
         assert '"Groceries" @150,60' in r["text"] and daemon_module.VEIL_TOP not in r["text"]
         await finish(stop, task)
     run(go)
@@ -279,10 +282,13 @@ def test_a_layer_found_by_mistake_shows_the_apps_text_once_seen_with_no_signal_a
         await d.run_tool("a", "look", {"screenshot": False})
         s.runner_text = [LINES[0], TITLE, *BELOW]  # the app's own title drawn late
         r = await d.run_tool("a", "look", {"screenshot": False})
-        assert '"Groceries" @150,60' not in r["text"] and daemon_module.VEIL_TOP in r["text"]  # (fail closed)
+        assert '"Groceries" @150,60' not in r["text"] and daemon_module.VEIL_APPEARED in r["text"]  # (fail closed)
         r = await d.run_tool("a", "look", {"screenshot": False})
         assert '"Groceries" @150,60' not in r["text"] and daemon_module.VEIL_TOP in r["text"]  # (carried)
         monkeypatch.setattr(daemon_module, "VEIL_CARRY", 0.0)
+        r = await d.run_tool("a", "look", {"screenshot": False})
+        assert '"Groceries" @150,60' not in r["text"]  # (PF2d, decision 5: no clock word, the carry stands)
+        s.clock_said = (session_module.BANNER_CLEAR, None)  # (the clock: SpringBoard's own status bar answers)
         for answer in ("unasked", "slow", "unsure", "clear"):
             s.banner_answer = answer
             r = await d.run_tool("a", "look", {"screenshot": False})
@@ -321,7 +327,7 @@ def test_a_banner_that_appears_during_an_action_is_cut_from_its_answer(quick_bon
         r = await d.run_tool("a", "tap", {"target": {"x": 200, "y": 600}, "screenshot": False})
         assert "Someone" not in r["text"] and "station" not in r["text"], r["text"]
         assert not any(line.startswith("+ ") for line in r["text"].splitlines())
-        assert daemon_module.VEIL_TOP in r["text"]
+        assert daemon_module.VEIL_APPEARED in r["text"]  # (PF2d, review PF2c L13: said as what was seen)
         assert "- o1" not in r["text"]  # (the title is under the banner, not gone)
         assert "Someone" not in texts(d)
         await finish(stop, task)
@@ -457,6 +463,7 @@ def test_back_by_picture_never_takes_a_layers_word_for_the_apps_back_button():
         found, _, _ = await d._own_back_in_picture()
         assert found is None  # (PF2c: not proven the app's own yet)
         await d.run_tool("a", "look", {"screenshot": False})  # (seen with no layer signal: the app's)
+        d._own_skew += daemon_module.OWN_AGE  # (PF2d: 6 s later, seen again at the same place: proven)
         found, _, _ = await d._own_back_in_picture()
         assert found is not None  # (no layer: the app's own back control)
         over(s)
@@ -465,3 +472,7 @@ def test_back_by_picture_never_takes_a_layers_word_for_the_apps_back_button():
         daemon_module._CALLER.reset(token)
         await finish(stop, task)
     run(go)
+
+
+# (2.1.0 round PF2d) each agent call 6 s after the one before, as far as the top's proof by sightings goes (conftest.paced)
+pytestmark = pytest.mark.usefixtures("paced")

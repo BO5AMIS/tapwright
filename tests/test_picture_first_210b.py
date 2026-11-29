@@ -935,3 +935,7 @@ def test_a_misread_letter_keeps_the_lines_ref_and_a_new_screen_with_fewer_lines_
         assert daemon_module.PICTURE_EMPTY in r["text"].splitlines() and "- o1" not in r["text"]
         await finish(stop, task)
     run(go)
+
+
+# (2.1.0 round PF2d) each agent call 6 s after the one before, as far as the top's proof by sightings goes (conftest.paced)
+pytestmark = pytest.mark.usefixtures("paced")

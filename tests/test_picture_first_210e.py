@@ -326,7 +326,7 @@ def test_a_text_views_frame_lets_no_banner_line_into_the_answer():
         s.type_text = type_text
         r = await d.run_tool("a", "type_text", {"text": "milk", "screenshot": False})
         assert '"milk"' in r["text"] and "481" not in r["text"] and '"Bank"' not in r["text"]
-        assert "notification" in r["text"]
+        assert daemon_module.VEIL_APPEARED in r["text"]  # (PF2d, review PF2c L13: the appeared lines' note)
         got = await call(d, "tap", {"target": {"text": "Your code is 481 207"}, "dry_run": True})
         assert got[0] == "not_found"
         await finish(stop, task)
@@ -1184,3 +1184,7 @@ def test_a_whole_row_switch_is_judged_at_its_control():
         assert got[0] == "ok" and got[1].splitlines()[0].endswith("now true (read from the picture).") and s.switch is True
         await finish(stop, task)
     run(go)
+
+
+# (2.1.0 round PF2d) each agent call 6 s after the one before, as far as the top's proof by sightings goes (conftest.paced)
+pytestmark = pytest.mark.usefixtures("paced")

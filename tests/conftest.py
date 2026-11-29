@@ -99,3 +99,19 @@ def _no_reuse_pause(monkeypatch):
     between asks is a real second on the phone and none in a test."""
     from tapwright import device
     monkeypatch.setattr(device, "REUSE_GAP", 0.0)
+
+
+@pytest.fixture
+def paced(monkeypatch):
+    """(2.1.0 round PF2d) Each agent call comes daemon.OWN_AGE seconds (6) after the one before, as far as the top's proof
+    by sightings goes (Daemon._own_skew stands for the time): files whose subject is something else (typing, toggles, back,
+    the o refs) take a top line seen by one call as proven by the next, as before the age rule. The age rule's own tests
+    (test_veil_210d.py) don't use it."""
+    from tapwright import daemon as daemon_module
+    real = daemon_module.Daemon.run_tool
+
+    async def run_tool(self, *args, **kwargs):
+        if daemon_module._CALLER.get() is None:  # (an agent's own call: a run's steps are not paced)
+            self._own_skew += daemon_module.OWN_AGE
+        return await real(self, *args, **kwargs)
+    monkeypatch.setattr(daemon_module.Daemon, "run_tool", run_tool)

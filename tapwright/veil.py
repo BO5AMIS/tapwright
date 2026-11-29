@@ -3,11 +3,12 @@ a call's banner, Notification Center, Control Center or the lock screen's style 
 message's sender and preview) and never reaches an answer, and the picture an answer sends has it blacked out (the
 guide's rule: no private content of other apps; and no words of another app's in the agent's context to follow).
 
-(PF2c, the lead's rule, stated once) Text in the top band of a picture answer (the status bar to TOP_BAND points;
-TOP_BAND_LANDSCAPE in landscape) is shown only when it is proven the app's own: the same line at the same place in an
-earlier answer of this app that had no layer signal, or a line inside a box the agent's own action explains (the field it
-typed into, the target its touch aimed at). Everything else in the band is cut, and painted black in the picture sent.
-The detectors below only ever add cuts (and an answer with a layer signal proves none of its lines):
+(PF2c, the lead's rule, stated once; PF2d) Text in the top band of a picture answer (the status bar to TOP_BAND points;
+TOP_BAND_LANDSCAPE in landscape) is shown only when it is proven the app's own: the app's own tree says it there, or it
+was seen at the same place in a read of this app with no layer signal at least daemon.OWN_AGE s before, or the agent's
+touch aimed at its box and it stands in place on a screen that stayed (stayed(), in_place()), or it is the agent's typing.
+Everything else in the band is cut, and painted black in the picture sent. The detectors below only ever add cuts (and a
+read with a layer signal proves none of its lines, and unlearns those its region covers):
 
 - the hit test at the status bar's clock, asked once in a call (Session.clock_layer): SpringBoard's whole screen there
   is Notification Center or Control Center; a banner's or a call's frame there is a layer's region;
@@ -110,6 +111,11 @@ class Veil:
     by: "tuple[Mark, ...]" = ()
     reach: float = TOP_BAND
     spare: "tuple[tuple[float, float, float, float], ...]" = ()
+    # (PF2d) the rows (top, bottom in points) where a detector found a layer: a line of the app's own top lying there is
+    # unproven again (the lead's decision 1); `held`: the bottom of a layer known from a hit's frame (a timer's 490 pt
+    # banner), kept as a cut while the clock gives no word (decision 7, review PF2c finding 5); 0: none
+    signs: "tuple[tuple[float, float], ...]" = ()
+    held: float = 0.0
 
     @property
     def signal(self) -> bool:
@@ -386,13 +392,8 @@ def appeared(before: "Iterable[Mark]", before_below: "list[ocr.Seen]", now: "lis
     nothing unexplained."""
     known = tuple(before)
     shown = [line for line in before_shown if in_band(line, screen)]
-    below_now = [line for line in now if not in_band(line, screen)]
-    if before_below:
-        kept = sum(1 for old in before_below if any(same(old, line) for line in below_now))
-        if kept * 2 < len(before_below):
-            return []  # (another screen, or most of it moved: the agent's move explains its top)
-    elif below_now:
-        return []
+    if not stayed(before_below, now, same, screen):
+        return []  # (another screen, or most of it moved: the agent's move explains its top)
     new = [line for line in now if in_band(line, screen) and not matches(line, known)
            and not any(same(old, line) for old in shown)]
     # (a line in the place of one before is excused only when no other new line sits beside it: a banner brings two
@@ -400,6 +401,17 @@ def appeared(before: "Iterable[Mark]", before_below: "list[ocr.Seen]", now: "lis
     plain = [line for line in new if not in_place(line, known)]
     return [line for line in new if line in plain
             or any(abs(other.center[1] - line.center[1]) <= APPEARED_NEAR for other in plain)]
+
+
+def stayed(before_below: "list[ocr.Seen]", now: "list[ocr.Seen]", same: "Callable[[ocr.Seen, ocr.Seen], bool]",
+           screen: "tuple[float, float] | None" = None) -> bool:
+    """(PF2d) Did the screen stay: most of the lines below the band before (`before_below`) still there now (`same` says
+    whether two lines are one), or none before and none now? A new screen, or one most of which moved, did not."""
+    below_now = [line for line in now if not in_band(line, screen)]
+    if before_below:
+        kept = sum(1 for old in before_below if any(same(old, line) for line in below_now))
+        return kept * 2 >= len(before_below)
+    return not below_now
 
 
 def box_of(lines: "list[ocr.Seen]", screen: "tuple[float, float]") -> "tuple[float, float, float, float]":

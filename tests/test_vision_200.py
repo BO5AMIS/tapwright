@@ -544,3 +544,7 @@ def test_the_frozen_app_seam_answers_nothing_yet_and_is_asked_first():
         assert e.value.code == "not_answering" and asked == ["swipe"]
         await finish(stop, task)
     run(go)
+
+
+# (2.1.0 round PF2d) each agent call 6 s after the one before, as far as the top's proof by sightings goes (conftest.paced)
+pytestmark = pytest.mark.usefixtures("paced")

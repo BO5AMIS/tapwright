@@ -6,6 +6,7 @@ check's age counts from before its read), and the no-quiet rule on the Unanswere
 import asyncio
 import time
 
+import pytest
 from test_banner_hit_203 import _looked
 from test_daemon import finish
 from test_round_i_203 import hit_of
@@ -256,3 +257,7 @@ def test_a_held_clock_question_that_gets_no_answer_on_the_line_sets_no_quiet():
         assert getattr(s, "_hit_quiet_until", 0.0) <= time.monotonic()
         assert len(s.device.asked) == 1
     run(go)
+
+
+# (2.1.0 round PF2d) each agent call 6 s after the one before, as far as the top's proof by sightings goes (conftest.paced)
+pytestmark = pytest.mark.usefixtures("paced")

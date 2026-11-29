@@ -189,3 +189,7 @@ def test_a_swipe_that_left_the_picture_as_it_was_says_the_screen_didnt_change(lo
         await feeder.stop()
         await finish(stop, task)
     run(go)
+
+
+# (2.1.0 round PF2d) each agent call 6 s after the one before, as far as the top's proof by sightings goes (conftest.paced)
+pytestmark = pytest.mark.usefixtures("paced")

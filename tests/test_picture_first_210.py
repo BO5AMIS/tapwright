@@ -621,3 +621,7 @@ def test_ocr_false_reads_the_tree_and_personal_mode_wants_no_read_of_an_app_it_w
             daemon_module._GIVEN.reset(token)
         await finish(stop, task)
     run(go)
+
+
+# (2.1.0 round PF2d) each agent call 6 s after the one before, as far as the top's proof by sightings goes (conftest.paced)
+pytestmark = pytest.mark.usefixtures("paced")

@@ -284,6 +284,7 @@ def test_a_links_expect_on_a_root_tree_is_not_checked(no_pc_ocr):
         assert daemon_module.unread(e.value)
         s.runner_text = list(FEED)  # a text is looked for in the picture there, as wait_for does
         await d.run_tool("a", "look", {"screenshot": False})  # (2.1.0 round PF2c: the feed's text is all in the top band; the first look proves it the app's own)
+        d._own_skew += daemon_module.OWN_AGE  # (PF2d: the expect's poll comes 6 s after the look: proven)
         token = daemon_module._CALLER.set("a")  # (the call's agent, as run_tool sets it)
         try:
             assert await d._expect_after_link(view, None, {"text": "For You", "timeout": 1}, []) is None
@@ -934,3 +935,7 @@ def test_the_lean_read_can_be_turned_off(state, monkeypatch):
     s = Session(runner)
     asyncio.run(s.refresh())
     assert runner.paths("/wda/tw/tree") == ["/wda/tw/tree?budget=3000&path=xctest"]
+
+
+# (2.1.0 round PF2d) each agent call 6 s after the one before, as far as the top's proof by sightings goes (conftest.paced)
+pytestmark = pytest.mark.usefixtures("paced")
