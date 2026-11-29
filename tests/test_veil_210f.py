@@ -153,7 +153,9 @@ def test_S2_reads_that_ask_nothing_never_renew_the_mark():
         assert s.clock_asks == 1  # (none while it stands)
         d._clock_hidden[SHOP] = time.monotonic() - 0.1  # (its 300 s over)
         await d.run_tool("a", "look", NOSHOT)
-        assert s.clock_asks == 2 and SHOP not in d._clock_hidden or d._clock_hidden[SHOP] < time.monotonic()
+        # (CodeRabbit, PR #32: each on its own: a new question was asked, and the mark is gone or still expired)
+        assert s.clock_asks == 2
+        assert SHOP not in d._clock_hidden or d._clock_hidden[SHOP] < time.monotonic()
         await finish(stop, task)
     run(go)
 
@@ -361,19 +363,20 @@ def test_S5_a_banner_line_ending_with_the_typed_text_on_a_screen_that_didnt_stay
                   ocr.Seen("A sign-in was asked for", (30.0, 84.0, 250.0, 18.0), 1.0),
                   ocr.Seen("Your code is 481", (30.0, 106.0, 250.0, 18.0), 1.0)]
         plain = s.type_text
+        typed = []
 
         async def type_text(t, *a, **k):
             done = await plain(t, *a, **k)
+            typed.append(t)
             base = [x for x in s.runner_text if x.rect[1] < 200 or x in KEYS] + [
                 ocr.Seen("Recent searches", (24.0, 260.0, 160.0, 20.0), 1.0),
                 ocr.Seen("bread", (24.0, 300.0, 60.0, 20.0), 1.0)]  # (the search screen opened)
             s.runner_text = [*base, *banner]
             return done
         s.type_text = type_text
-        try:
-            r = await d.run_tool("a", "type_text", {"target": {"ref": ref}, "text": "481", "screenshot": False})
-        except Refused as e:  # (a refusal types nothing: nothing of the banner either)
-            r = {"text": str(e)}
+        r = await d.run_tool("a", "type_text", {"target": {"ref": ref}, "text": "481", "screenshot": False})
+        # (CodeRabbit, PR #32) the keys went (the banner came with them), so the answer after them is what is judged
+        assert typed == ["481"], typed
         assert "Your code" not in r["text"] and "Bank" not in r["text"] and "sign-in" not in r["text"], r["text"]
         await finish(stop, task)
     run(go)
