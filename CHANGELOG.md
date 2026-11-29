@@ -282,6 +282,27 @@ Picture first, round 1. Runner 15 as before.
   - What the still tracker keeps between answers holds no text of a line: its sets name lines by a keyed digest of
     the words (this process's random key) and the box, the whole of it is dropped once the read is judged, and a
     detector's own line keeps no picture of its place.
+- Round PF5 (the second phone session's findings and the release review):
+  - A look under a banner answers from the picture again (it took 5.6-12.9 s on the tree). The screen below the band
+    is compared with your last answer by one rule both ways: every line there read again within 4 pt with the same
+    words (a letter read otherwise counts), and nothing there it didn't list. A line lying across the band's edge,
+    which the phone's text reading has in some reads and not in others, is cut with the band and asked nothing. And
+    after an answer the tree made (its text listed as `o` refs), the next look under the same banner compares with
+    those lines, so one slow look no longer makes every look after it slow. Still read from the tree: the first look
+    of the app, or a screen that changed below the band while the banner shows.
+  - A still header shows once it held still 8 s even when the phone's text reading drops one of its lines now and
+    then: a line missing from up to two reads in a row, its picture unchanged there, keeps its age, and it no longer
+    counts as text that appeared when it is read again. Missing longer, or its place changed, and it starts again.
+  - A timer's banner (a pill at the top, but its hit frame 490 pt tall) no longer hides the top half of the app: where
+    your last answer's lines are read again inside that frame, the layer ends above them and only the band is cut.
+    With no such line, the whole frame is cut as before.
+  - With `TAPWRIGHT_TRACE=1`, each look writes a trace line: whether the picture or the tree answered, the top band's
+    cut (why, how many lines, how far down, whole or not), and for a look under SpringBoard that went to the tree,
+    which check sent it there. Never a line's text.
+  - Release review: a read cut at a limit under 1 s (the 0.7 s first read, the 0.5 s read after a picture answer) no
+    longer counts as cut in the app's speed record: it says nothing of the 1 s rule. So an app that reads in 0.5-1 s
+    turns fast again at its first whole read. A picture answer's `o` refs belong to the screen as it was before its
+    read: a person's or another agent's action meanwhile makes them stale.
 
 ### Also in 2.1.0: the fixes first built as 2.0.4 (never released on their own)
 
