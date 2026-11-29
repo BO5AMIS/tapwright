@@ -23,6 +23,7 @@ def test_a_filled_field_is_not_found_by_its_placeholder():
 
 def test_l5_a_spinner_beside_a_still_target_is_no_wait_and_no_note():
     import asyncio
+    import time
 
     from test_204b import DONE_RECT, _picture, _steady_daemon
 
@@ -75,3 +76,110 @@ def test_l6_back_doesnt_take_the_button_from_a_cut_answer():
         await feeder.stop()
         await finish(stop, task)
     run(go)
+
+
+# ---- the lead (phone 2026-11-29 07:02): a point tap on a still screen counts toward the touch connection's doubt ----
+
+def _doubt_daemon():
+    from test_daemon import make
+    from test_hands import make as make_hands
+    d = make()
+    hands, wire, _ = make_hands()
+    d.session.hands = hands
+    return d, hands, wire
+
+
+def test_point_taps_on_a_still_screen_that_change_nothing_reopen_the_connection_and_a_drag_proves_nothing():
+    import asyncio
+    import time
+
+    from test_hands import H, W
+
+    from tapwright import daemon as daemon_module
+    from tapwright.daemon import Settled
+    from tapwright.hands import DOUBT_AFTER
+    unchanged, landed = Settled(0.8, False, False, True), Settled(0.4, True, False, True)
+
+    async def go():
+        d, hands, wire = _doubt_daemon()
+        notes = []
+        for n in range(DOUBT_AFTER):
+            await hands.tap(W / 2, H / 2)
+            played = (time.monotonic(), hands.connection)
+            point = ui.Target(x=100.0 + 40 * n, y=300.0)  # (taps that change nothing, each at another point)
+            notes.append(await d._judge_hands("tap", played[0] - 1, unchanged, point, played, still_before=True))
+            if n == 0:  # (a drag that moves the screen between them: no proof of the taps' connection)
+                await hands.tap(W / 2, H / 2)
+                played = (time.monotonic(), hands.connection)
+                assert await d._judge_hands("drag", played[0] - 1, landed, None, played) is None
+        assert notes == [None] * (DOUBT_AFTER - 1) + [daemon_module.NOTE_HANDS_REOPENED]
+        assert wire.closed == 1
+    asyncio.run(go())
+
+
+def test_a_point_tap_on_a_moving_screen_or_one_that_changed_says_nothing():
+    import asyncio
+    import time
+
+    from test_hands import H, W
+
+    from tapwright.daemon import Settled
+    from tapwright.hands import DOUBT_AFTER
+    unchanged, landed, stalled = Settled(0.8, False, False, True), Settled(0.4, True, False, True), Settled(1.0, True, False)
+
+    async def go():
+        d, hands, wire = _doubt_daemon()
+        for n in range(DOUBT_AFTER + 1):
+            await hands.tap(W / 2, H / 2)
+            played = (time.monotonic(), hands.connection)
+            point = ui.Target(x=100.0 + 40 * n, y=300.0)
+            assert await d._judge_hands("tap", played[0] - 1, unchanged, point, played) is None  # (moving before it)
+            for done in (landed, stalled):  # (still before; after it a change, or no certain word)
+                assert await d._judge_hands("tap", played[0] - 1, done, point, played, still_before=True) is None
+        assert hands._unchanged == 0 and wire.closed == 0
+    asyncio.run(go())
+
+
+def test_a_point_tap_through_the_tool_is_judged_when_the_screen_stood_still_before_it():
+    import asyncio
+    import time
+
+    from test_204b import _picture
+    from test_daemon import finish, make, started
+
+    class Judge:
+        def __init__(self):
+            self.heard = []
+
+        async def judged(self, changed, key=None, connection=None):
+            self.heard.append((changed, key))
+            return None
+
+    async def go():
+        d = make(settle_first_frame=0.3)  # (a frame comes every 30 ms: the first after the tap is waited for)
+        stop, task = await started(d)
+        judge = d.session.hands = Judge()
+        picture = _picture(200)
+        feeding = asyncio.Event()
+
+        async def feed():  # (the same picture: a still screen before and after the tap)
+            while not feeding.is_set():
+                d.hub.publish(picture)
+                await asyncio.sleep(0.03)
+        feeder = asyncio.create_task(feed())
+        await d.run_tool("a", "look", {"screenshot": False})
+        await asyncio.sleep(0.5)
+        tap = d.session.tap
+
+        async def by_hands(*args, **kwargs):  # (the hands played it: the session says when)
+            import time
+            out = await tap(*args, **kwargs)
+            d.session.hands_at, d.session.hands_connection = time.monotonic(), None
+            return out
+        d.session.tap = by_hands
+        await d.run_tool("a", "tap", {"target": {"x": 200, "y": 400}, "screenshot": False})
+        assert judge.heard == [(False, ("tap", "point", 200, 400))]
+        feeding.set()
+        await feeder
+        await finish(stop, task)
+    asyncio.run(go())

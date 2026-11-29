@@ -4920,6 +4920,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             box["back"] = getattr(getattr(s, "last_tree", None), "back", None)  # what `back` would press, before the touch
             box["title_before"] = _title_of(getattr(s, "last_tree", None))  # the title the screen showed before the touch
             box["began"] = time.monotonic()  # the note's "within N s" counts from here, not from the call's return
+            # (2.0.4 part 3, the lead, phone 2026-11-29 07:02) a point tap on a screen that stood still before it: one
+            # that changes nothing (still after it too) counts toward the touch connection's doubt (_judge_hands)
+            box["still_before"] = (not dry and name in HANDS_EXPECTED and isinstance(spot, tuple)
+                                   and _PICTURE_AIM.get() is None and self._still_before_point())
             if name in DELIVERED_TOOLS and not dry:
                 box["hint"] = self._delivered_hint(args)  # what the touch was aimed at, as the list had it
             # (2.0.3) until when "nothing changed" isn't believed yet: a touch at an element that acts (EXPECT_CHANGE_WAIT)
@@ -5224,8 +5228,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 done = done._replace(changed=True, still=False)
         trace.settled()
         if session_module.TRACE:
-            self.log(f"trace {name} settle {done.seconds:.2f} s, changed={done.changed}")
-        if (doubt := await self._judge_hands(name, box.get("began"), done, target, box.get("hands"))) is not None:
+            # (2.0.4 part 3) `still`: changed=True with still=False is the settle's "can't tell" (a stall, no frames, the
+            # cap), not a change seen; the answer's words come from the read after it (phone 2026-11-29 07:03:00)
+            self.log(f"trace {name} settle {done.seconds:.2f} s, changed={done.changed}, still={done.still}")
+        if (doubt := await self._judge_hands(name, box.get("began"), done, target, box.get("hands"),
+                                             still_before=bool(box.get("still_before")))) is not None:
             notes = [*notes, doubt]
         if done.capped:
             notes = [*notes, NOTE_CAPPED.format(cap=settle)]
@@ -7402,8 +7409,17 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 return False
             await asyncio.sleep(LOCK_PRESS_POLL)
 
+    def _still_before_point(self) -> bool:
+        """(2.0.4 part 3) Did the screen stand still just before a point tap, as the settle's still window has it
+        (_proven_still)? A picture that can't be compared proves nothing."""
+        try:
+            return self._proven_still(noted=False)
+        except Exception:  # noqa: BLE001
+            return False
+
     async def _judge_hands(self, name: str, began: float | None, done: Settled, target: "ui.Target | None" = None,
-                           played: "tuple[float | None, int | None] | None" = None) -> str | None:
+                           played: "tuple[float | None, int | None] | None" = None,
+                           still_before: bool = False) -> str | None:
         """After the settle of a touchscreen gesture the hands played (`played`: Session.hands_at and
         Session.hands_connection as this action left them while it held its turn; the time is from this call): tell
         the hands whether the touch landed (Hands.judged), and give the note for the answer when they doubt their
@@ -7420,12 +7436,22 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         never stands still (a spinner, a video) it would prove a connection that reaches nothing with every touch.
         Not landed: the frames stood unchanged, the stream is the phone's own (a stalled AirPlay mirror repeats its
         last picture) and the touch is no toggle (the tree, not the stream, says whether a switch flipped). Anything
-        else says nothing, either way."""
+        else says nothing, either way.
+
+        (2.0.4 part 3, the lead) A tap at a point the agent chose counts against the connection when the screen stood
+        still before it (`still_before`) and after it: the phone, 2026-11-29 07:02, a driver's mix of element taps and
+        one point tap on a still screen never added up to the doubt while taps stopped landing and drags still moved."""
         hands = getattr(self.session, "hands", None)
         at, connection = played if played is not None else (None, None)
         if name not in HANDS_GESTURES or hands is None or began is None or at is None or at < began:
             return None
         aimed = target is not None and (target.point is None or _PICTURE_AIM.get() is not None)
+        if name in HANDS_EXPECTED and target is not None and not aimed and still_before:
+            # (part 3) only "changed nothing", frames still after it too; one after which the screen changed, or on a
+            # moving screen (a canvas's own animation may be what changed), still says nothing, either way
+            if done.changed or not done.still or self._fed_by_video():
+                return None
+            aimed = True
         if name not in HANDS_EXPECTED or target is None or not aimed:
             return None
         if done.changed and done.still:
