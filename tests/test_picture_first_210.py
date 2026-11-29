@@ -560,14 +560,15 @@ def test_the_sessions_short_read_keeps_nothing_a_calls_read_keeps():
     assert runner.paths("/wda/tw/tree") == ["/wda/tw/tree?budget=500&path=direct&attrs=lean"]
     runner.trees = [{"token": "t9", "tree": _app(SHOP, "Shop"), "tier": "root", "truncated": True}]
     got = asyncio.run(s.bonus_tree(SHOP, 500, 1.0))
-    assert got.source is None and "cut short" in got.why and s.speed.row(SHOP) == [True, False]
+    # (PF5, release review M2: a cut at the 0.5 s budget is no CUT: it says nothing of the 1 s rule)
+    assert got.source is None and "cut short" in got.why and s.speed.row(SHOP) == [True]
     # (PF1b, review PF1 M8) the front first: another app in front (or none named) is never read
     fronts[0] = ("com.example.other", 2)
     got = asyncio.run(s.bonus_tree(SHOP, 500, 1.0))
     assert got.source is None and "another app in front" in got.why and len(runner.paths("/wda/tw/tree")) == 2
     fronts[0] = None
     assert asyncio.run(s.bonus_tree(SHOP, 500, 1.0)).why.startswith("another app in front")
-    assert len(runner.paths("/wda/tw/tree")) == 2 and s.speed.row(SHOP) == [True, False]
+    assert len(runner.paths("/wda/tw/tree")) == 2 and s.speed.row(SHOP) == [True]
     # a root that names no app is not taken for the one asked about
     fronts[0] = (SHOP, 1)
     runner.trees = [{"token": "t9", "tree": _app("", "Shop"), "tier": "full", "truncated": False}]
@@ -576,7 +577,7 @@ def test_the_sessions_short_read_keeps_nothing_a_calls_read_keeps():
     # another app's tree (a banner's) is dropped and teaches nothing
     runner.trees = [{"token": "t9", "tree": _app("com.example.other", "Other"), "tier": "full", "truncated": False}]
     got = asyncio.run(s.bonus_tree(SHOP, 500, 1.0))
-    assert got.source is None and "another app's tree" in got.why and s.speed.row(SHOP) == [True, False]
+    assert got.source is None and "another app's tree" in got.why and s.speed.row(SHOP) == [True]
     assert s.speed.row("com.example.other") == []
     s.sid = None
     assert asyncio.run(s.bonus_tree(SHOP, 500, 1.0)).why == "no session"  # (never starts one)

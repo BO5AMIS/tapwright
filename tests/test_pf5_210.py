@@ -371,3 +371,43 @@ def test_4_each_look_writes_its_answer_its_cut_and_the_failed_check(tmp_path):
 def test_4_with_the_trace_off_nothing_is_written(tmp_path):
     path = _traced_looks(tmp_path, on=False)
     assert not path.exists()
+
+
+# ==== 5: release review M2: a read cut at a budget under 1 s (the probe, the short read) is no CUT ====
+
+from tapwright.session import AppSpeed  # noqa: E402
+
+
+def test_5_a_mid_speed_app_is_learned_fast_by_a_whole_read_after_short_cut_ones():
+    """(the review's R1, now the other way) an app that reads whole in 0.6 s, its 0.7 s probe cut right after a launch
+    and every 0.5 s short read cut: those say nothing of the 1 s rule; one whole 0.6 s read makes it fast."""
+    speed = AppSpeed()
+    speed.note("app", False, 700.0, budget_ms=700)  # (the probe, cut)
+    assert speed.known("app") and not speed.fast("app") and speed.kinds("app") == []  # (known: no probe again)
+    speed.note("app", False, 520.0, budget_ms=500)  # (the short read, cut)
+    assert speed.kinds("app") == [] and not speed.fast("app")
+    speed.note("app", True, 600.0, normal=True, budget_ms=3000)  # (an {id} target's read: whole within 1 s)
+    assert speed.fast("app") and speed.kinds("app") == ["f"]
+    speed.note("app", False, 520.0, budget_ms=500)  # (the next short read, cut again: still fast)
+    assert speed.fast("app") and speed.kinds("app") == ["f"]
+    speed.note("app", True, 450.0, budget_ms=500)  # (a whole short read counts)
+    assert speed.kinds("app") == ["f", "f"]
+
+
+def test_5_a_cut_at_a_budget_of_1_s_or_more_still_counts():
+    speed = AppSpeed()
+    speed.note("app", False, 1500.0, budget_ms=1500)
+    assert speed.kinds("app") == ["c"] and not speed.fast("app")
+    speed.note("app", True, 300.0)
+    speed.note("app", False, 3000.0, normal=True, budget_ms=3000)
+    assert speed.kinds("app") == ["c", "f", "c"] and speed.proven_slow("app") and not speed.fast("app")
+    speed.note("app", False, None)  # (no budget known: as before)
+    assert speed.kinds("app") == ["f", "c", "c"]
+
+
+def test_5_a_short_cut_is_not_saved_and_a_new_service_probes_again(tmp_path):
+    path = tmp_path / "speed.json"
+    speed = AppSpeed(path=path)
+    speed.note("app", False, 700.0, budget_ms=700)
+    speed.save()
+    assert not AppSpeed(path=path).known("app")

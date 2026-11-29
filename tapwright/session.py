@@ -674,16 +674,29 @@ class AppSpeed:
         self.path, self.clock = path, clock
         self._rows: dict[str, collections.deque[str]] = {}
         self._cut_at: dict[str, float] = {}  # (PF2b) when a normal-budget read of the app was last cut
+        # (2.1.0 round PF5, release review M2) apps whose only word is a read cut at a budget under within_ms (the
+        # probe's): known (no probe again), not fast, nothing kept in the row; not saved
+        self._short: set[str] = set()
         self._saved_at = float("-inf")
         self._dirty = False
         if path is not None:
             self._load()
 
-    def note(self, bundle: str | None, whole: bool, took_ms: float | None, normal: bool = False) -> None:
+    def note(self, bundle: str | None, whole: bool, took_ms: float | None, normal: bool = False,
+             budget_ms: float | None = None) -> None:
         """A tree read of `bundle` came back (`whole`: its tier was full) after `took_ms` (None: not timed: slow).
-        `normal` (PF2b): it had the normal budget (not the probe's, not the short read's)."""
+        `normal` (PF2b): it had the normal budget (not the probe's, not the short read's). `budget_ms` (PF5, release
+        review M2): the budget the read was given, when known: a read cut at a budget under `within_ms` (the 0.5 s
+        short read, the 0.7 s probe) says nothing of whether the app reads whole within `within_ms`, so it is not kept
+        as CUT (only reads given at least that long count); it makes the app known (the probe isn't made again) while
+        nothing else is kept of it. A whole read counts at any budget."""
         if not bundle:
             return
+        if not whole and budget_ms is not None and budget_ms < self.within_ms:
+            if not self._rows.get(bundle):
+                self._short.add(bundle)
+            return
+        self._short.discard(bundle)
         row = self._rows.setdefault(bundle, collections.deque(maxlen=self.reads))
         row.append(CUT if not whole else FAST if took_ms is not None and took_ms <= self.within_ms else SLOW)
         if not whole and normal:
@@ -695,8 +708,8 @@ class AppSpeed:
             self.save()
 
     def known(self, bundle: str | None) -> bool:
-        """Has any read of `bundle` been kept?"""
-        return bool(bundle) and bool(self._rows.get(bundle))
+        """Has any read of `bundle` been kept (or, PF5, cut short at a budget under within_ms)?"""
+        return bool(bundle) and (bool(self._rows.get(bundle)) or bundle in self._short)
 
     def fast(self, bundle: str | None) -> bool:
         """Is `bundle` read whole and fast: its last read not cut, and two of its last three fast (one, while fewer than
@@ -2043,7 +2056,7 @@ class Session:
             if remember:
                 asked_ms = budget_asked or budget_ms
                 self._note_speed(_root_bundle(source) or budget_for, tier == "full", took_ms,
-                                 normal=asked_ms is None or asked_ms >= self.budgets.normal_ms)
+                                 normal=asked_ms is None or asked_ms >= self.budgets.normal_ms, budget_ms=asked_ms)
                 if long and busy and TRACE:
                     getattr(self.device, "log", lambda *a: None)(
                         f"trace long read of {budget_for} cut while the app was busy (its application element "
@@ -2059,12 +2072,13 @@ class Session:
         self.last_compact = (token, source) if tier == "full" else None
         return source
 
-    def _note_speed(self, bundle: str | None, whole: bool, took_ms: float | None, normal: bool = False) -> None:
+    def _note_speed(self, bundle: str | None, whole: bool, took_ms: float | None, normal: bool = False,
+                    budget_ms: float | None = None) -> None:
         """(2.1.0) A budgeted read of `bundle` answered: AppSpeed learns from it (a session made without __init__ in a
-        test has none). `normal` (PF2b): the read had the normal budget."""
+        test has none). `normal` (PF2b): the read had the normal budget; `budget_ms` (PF5): the budget it was given."""
         speed = getattr(self, "speed", None)
         if speed is not None:
-            speed.note(bundle, whole, took_ms, normal)
+            speed.note(bundle, whole, took_ms, normal, budget_ms=budget_ms)
 
     async def bonus_tree(self, bundle: str, budget_ms: int, grace: float) -> BonusRead:
         """(2.1.0) One short tree read of `bundle` after a picture answer: `budget_ms` on the runner (the direct way, the
@@ -2114,7 +2128,7 @@ class Session:
         named = _root_bundle(source)
         if named != bundle:  # (PF1b, M8: a root that names no app is not taken for this one)
             return BonusRead(None, took, f"another app's tree ({named or 'no app named'})")  # (a banner's: says nothing of the app)
-        self._note_speed(bundle, tier == "full", took)
+        self._note_speed(bundle, tier == "full", took, budget_ms=budget_ms)
         if tier != "full":
             return BonusRead(None, took, f"cut short ({tier})")
         return BonusRead(source, took)

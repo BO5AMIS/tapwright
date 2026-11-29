@@ -449,7 +449,9 @@ def test_the_probe_reads_with_its_short_budget_and_no_long_try(state):
         finally:
             session_module.READ_CAP.reset(token)
         assert runner.budgets() == [daemon_module.PROBE_MS]  # (no long try, no second read)
-        assert s.speed.kinds(SHOP_S) == ["c"] and SHOP_S not in s.budgets._long_misses
+        # (PF5, release review M2: the probe's cut at 0.7 s is no CUT; the app is known, so it isn't probed again)
+        assert s.speed.kinds(SHOP_S) == [] and s.speed.known(SHOP_S) and not s.speed.fast(SHOP_S)
+        assert SHOP_S not in s.budgets._long_misses
         assert SHOP_S not in s.budgets._cut  # (a cut at the probe's budget leaves the app's budget memory alone)
         await look(s, stream)
         assert SHOP_S in s.budgets._cut  # (the same cut read, not a probe, is remembered)
