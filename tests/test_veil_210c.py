@@ -14,13 +14,13 @@ import io
 import time
 
 import pytest
-from PIL import Image, ImageDraw
+from PIL import Image
 
 from fakes import NO_PICTURE, FrameFeeder
 from test_daemon import finish, make, started
 from test_picture_first_210 import LINES, SHOP, PictureSession
 from test_veil_210 import BANNER, BELOW, PREVIEW, SENDER, H, W, jpeg, picture, texts
-from test_veil_210b import NOSHOT, PLATE, TITLE, leaked, shot
+from test_veil_210b import NOSHOT, TITLE, leaked, shot
 
 from tapwright import daemon as daemon_module
 from tapwright import ocr, ui, veil

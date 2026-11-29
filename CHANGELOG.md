@@ -285,17 +285,20 @@ Picture first, round 1. Runner 15 as before.
 - Round PF5 (the second phone session's findings and the release review):
   - A look under a banner answers from the picture again (it took 5.6-12.9 s on the tree). The screen below the band
     is compared with your last answer by one rule both ways: every line there read again within 4 pt with the same
-    words (a letter read otherwise counts), and nothing there it didn't list. A line lying across the band's edge,
+    words (a letter read otherwise counts when the digits are the same, and the line is then listed by the words
+    you were shown, never by those read now), and nothing there it didn't list. A line lying across the band's edge,
     which the phone's text reading has in some reads and not in others, is cut with the band and asked nothing. And
     after an answer the tree made (its text listed as `o` refs), the next look under the same banner compares with
     those lines, so one slow look no longer makes every look after it slow. Still read from the tree: the first look
     of the app, or a screen that changed below the band while the banner shows.
   - A still header shows once it held still 8 s even when the phone's text reading drops one of its lines now and
-    then: a line missing from up to two reads in a row, its picture unchanged there, keeps its age, and it no longer
-    counts as text that appeared when it is read again. Missing longer, or its place changed, and it starts again.
+    then: a line missing from up to two reads in a row, within 6 s of the read that last read it, its picture
+    unchanged there, keeps its age, and it no longer counts as text that appeared when it is read again. Missing longer, or its place changed, and it starts again.
   - A timer's banner (a pill at the top, but its hit frame 490 pt tall) no longer hides the top half of the app: where
-    your last answer's lines are read again inside that frame, the layer ends above them and only the band is cut.
-    With no such line, the whole frame is cut as before.
+    your last answer's lines are read again inside that frame, the layer ends above them: that answer is cut down to
+    the top of the first of them. Any other line inside the frame below that top (the layer's own, or the app's that
+    changed), or no such line, and the whole frame is cut as before. The layer kept for later answers is still the
+    whole frame: an answer with no clock word (its text not read, landscape) is cut down to its bottom.
   - With `TAPWRIGHT_TRACE=1`, each look writes a trace line: whether the picture or the tree answered, the top band's
     cut (why, how many lines, how far down, whole or not), and for a look under SpringBoard that went to the tree,
     which check sent it there. Never a line's text.
