@@ -771,6 +771,18 @@ class StillLine:
         frames witnessed its place still all the while (StillWatch.bridges)?"""
         return now - self.last <= veillib.STILL_GAP or (self.watch is not None and self.watch.bridges(now))
 
+    def at(self, mark: "veillib.Mark", rect: "tuple[float, float, float, float]") -> bool:
+        """The same line: its words (one letter otherwise counts, veil.alike) in its box (veil.same_box)."""
+        return veillib.alike(self.mark, mark) and veillib.same_box(self.mark.rect, rect)
+
+    def goes_on(self, mark: "veillib.Mark", rect: "tuple[float, float, float, float]", top: "Image.Image | None",
+                now: float) -> bool:
+        """(PF4b, review PF4 L2: the one predicate _veil and _still_after match a line to its run by) Does this run go
+        on in a read `now` that shows `mark` at `rect`, its picture `top` (veil.points): the same line, the run held
+        (holds), and the picture around its place alike with the run's?"""
+        return (self.holds(now) and self.at(mark, rect)
+                and veillib.patch_alike(self.patch, veillib.patch(top, self.mark.rect)))
+
     def reading(self, digest: bytes, now: float) -> "tuple[float, bool]":
         """(since, proven) of the reading `digest` in this run: never seen, it begins now."""
         if digest == self.mark.digest:
@@ -803,13 +815,13 @@ class StillJudged:
     """(PF4) What a read's judging (_veil) leaves for the still tracker (_still_after): the top of its picture at one
     pixel per point (veil.points), the lines a detector holds as its own (`owned`: the appeared lines, a plate's,
     those under the hit test's or a kept layer: their runs end; a carried line's goes on), the lines new to the band
-    since the last answer (`new`), the lines proven, the marks of the carried lines the carry let go (`released`),
+    since the last answer (`fresh`; PF4b, review PF4 L4: not _veil's `new`, the appeared ones), the lines proven, the marks of the carried lines the carry let go (`released`),
     whether a sign of a layer was found (`signed`) and one other than the carry (`loud`: it breaks the band's run).
     (PF4b, review PF4 M2) The lines are named by line_key() (a keyed digest and the box), never by their text; and
     the answer drops the whole of it once _still_after used it (_judged_used): nothing of it is kept between answers."""
     top: "Image.Image | None"
     owned: "frozenset[LineKey]" = frozenset()
-    new: "frozenset[LineKey]" = frozenset()
+    fresh: "frozenset[LineKey]" = frozenset()
     proven: "frozenset[LineKey]" = frozenset()
     released: "tuple[veillib.Mark, ...]" = ()
     signed: bool = False
@@ -13437,7 +13449,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         last_sign = view.sign_at.get(bundle)
         keys = {id(line): line_key(line) for line in listed}  # (PF4b, M2: the judged sets name lines by key)
         owned = {i for i, k in keys.items() if k in judged.owned}
-        new = {i for i, k in keys.items() if k in judged.new}
+        new = {i for i, k in keys.items() if k in judged.fresh}
         proven = {i for i, k in keys.items() if k in judged.proven}
         marked = {i for i, k in keys.items() if k in judged.marked}
         old = view.still_top.get(bundle, ())
@@ -13448,9 +13460,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if not veillib.in_band(line, screen):
                 continue
             m = veillib.own_mark(line)
-            run = next((e for e in old if id(e) not in used and e.holds(now)
-                        and veillib.alike(e.mark, m) and veillib.same_box(e.mark.rect, tuple(line.rect))
-                        and veillib.patch_alike(e.patch, veillib.patch(judged.top, e.mark.rect))), None)
+            run = next((e for e in old if id(e) not in used and e.goes_on(m, tuple(line.rect), judged.top, now)),
+                       None)
             if run is not None and id(line) not in owned:
                 used.add(id(run))
                 run = run.read_as(m, now)
@@ -13463,8 +13474,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # (a line there in the last read, its pixels changed or a detector's own now: what it came with stays;
             # PF4b, review PF4 H1: whatever the time since, so the mark outlives a pause)
             prior = run if run is not None else next(
-                (e for e in old if id(e) not in used
-                 and veillib.alike(e.mark, m) and veillib.same_box(e.mark.rect, tuple(line.rect))), None)
+                (e for e in old if id(e) not in used and e.at(m, tuple(line.rect))), None)
             if prior is not None:
                 used.add(id(prior))
             signed = (id(line) in owned or id(line) in marked or (prior is not None and prior.signed)
@@ -13970,9 +13980,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if top is None or not stills or not veillib.in_band(line, screen):
                 return None
             m = veillib.own_mark(line)
-            return next((e for e in stills if e.holds(now) and veillib.alike(e.mark, m)
-                         and veillib.same_box(e.mark.rect, tuple(line.rect))
-                         and veillib.patch_alike(e.patch, veillib.patch(top, e.mark.rect))), None)
+            return next((e for e in stills if e.goes_on(m, tuple(line.rect), top, now)), None)
         held_by = {id(line): e for line in listed if (e := holding(line)) is not None}
         readings = {id(line): held_by[id(line)].reading(veillib.mark(line).digest, now) for line in listed
                     if id(line) in held_by}

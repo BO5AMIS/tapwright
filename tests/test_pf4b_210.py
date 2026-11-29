@@ -458,7 +458,7 @@ def test_M2_the_judged_sets_name_lines_by_a_keyed_digest_never_their_text():
     pic = jpeg(drawn([line for line in lines if line.rect[1] >= 50], BANNER_PLATE))
     got = d._veil(d._picture_lines(lines), pic)
     judged = got.judged
-    groups = [judged.owned, judged.new, judged.proven, judged.marked]
+    groups = [judged.owned, judged.fresh, judged.proven, judged.marked]
     assert judged.owned and judged.marked
     for group in groups:
         for key in group:
