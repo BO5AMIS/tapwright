@@ -174,6 +174,13 @@ class Veil:
     # (PF4) what the read's judging found of each line's stillness, for the daemon's still tracker (daemon.StillJudged;
     # None: nothing judged on a picture). Never compared: two layers are alike by what they cut
     judged: object = dataclasses.field(default=None, compare=False, repr=False)
+    # (CodeRabbit, PR #32) the boxes of the lines this layer withholds (Daemon._veil): mask paints each whole, after the
+    # spared boxes (a proven line's box overlapping a withheld line restores none of its pixels, and a withheld line
+    # across the region's edge is painted below it too). Never compared, as `judged`
+    withheld: "tuple[tuple[float, float, float, float], ...]" = dataclasses.field(default=(), compare=False, repr=False)
+    # (CodeRabbit, PR #32) the band's own edge (band()), for a layer with no box: a line whose top is above it is the
+    # band's (in_band), its centre below the edge or not; 0: none (a line is judged by its centre against `reach` only)
+    edge: float = 0.0
 
     @property
     def signal(self) -> bool:
@@ -190,7 +197,8 @@ class Veil:
 
     def covers(self, rect: "tuple[float, float, float, float]") -> bool:
         """Is a line with this rect (x, y, w, h) inside the layer? One rule for lines and points (PF2b, review PF2 L12):
-        its centre in the box, or (no box) above the band's reach."""
+        its centre in the box, or (no box) above the band's reach; (CodeRabbit, PR #32) or its top above the band's own
+        `edge`, as in_band has it: a line that begins inside the band is the band's, its centre below the edge or not."""
         if self.whole:
             return True
         x, y, w, h = rect
@@ -198,7 +206,7 @@ class Veil:
         if any(sx <= cx <= sx + sw and sy <= cy <= sy + sh for sx, sy, sw, sh in self.spare):
             return False
         if self.box is None:
-            return cy < self.reach
+            return cy < self.reach or y < self.edge
         bx, by, bw, bh = self.box
         return bx <= cx <= bx + bw and by <= cy <= by + bh
 
@@ -669,6 +677,9 @@ def mask(picture: bytes, screen: "tuple[float, float]", veil: Veil) -> bytes:
                    min(img.height, int((by + bh) * sy)))
             if box[2] > box[0] and box[3] > box[1]:
                 img.paste(original.crop(box), box[:2])
+        for bx, by, bw, bh in veil.withheld:  # (CodeRabbit, PR #32: no pixel of a withheld line, whatever was spared)
+            draw.rectangle([int(bx * sx) - 1, int(by * sy) - 1, int((bx + bw) * sx) + 1, int((by + bh) * sy) + 1],
+                           fill=(0, 0, 0))
     out = io.BytesIO()
     img.save(out, "JPEG", quality=90)
     return out.getvalue()

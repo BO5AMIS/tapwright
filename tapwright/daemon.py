@@ -14250,13 +14250,23 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         return (abs(old.center[0] - line.center[0]) < PICTURE_SAME and abs(old.center[1] - line.center[1]) < PICTURE_SAME
                 and _misread(ui.norm_text(old.text), ui.norm_text(line.text)))
 
-    def _veil(self, listed: "list[ocr.Seen]", picture: "bytes | None", before: "PictureSeen | None" = None,
-              touches: "Iterable[object]" = (), clock: "tuple[str, list | None] | None" = None,
-              typed: "Iterable[tuple[tuple[float, float, float, float], str]]" = (),
-              own: "Iterable[veillib.Mark]" = (),
-              tree: "Iterable[tuple[str, tuple[float, float, float, float]]]" = (),
-              stills: "Iterable[StillLine]" = (), band_ref: "tuple | None" = None,
-              floor: float = 0.0) -> "veillib.Veil":
+    def _veil(self, listed: "list[ocr.Seen]", picture: "bytes | None", *args: object, **kwargs: object) -> "veillib.Veil":
+        """_veil_found's layer, with the boxes of the lines it withholds (CodeRabbit, PR #32: Veil.withheld, painted whole
+        by veil.mask after the boxes it spares)."""
+        found = self._veil_found(listed, picture, *args, **kwargs)
+        if found.whole:
+            return found
+        if found.box is None:  # (a line that begins in the band is the band's: Veil.edge)
+            found = dataclasses.replace(found, edge=veillib.band(self.session.screen))
+        return dataclasses.replace(found, withheld=tuple(tuple(line.rect) for line in listed if found.covers(line.rect)))
+
+    def _veil_found(self, listed: "list[ocr.Seen]", picture: "bytes | None", before: "PictureSeen | None" = None,
+                    touches: "Iterable[object]" = (), clock: "tuple[str, list | None] | None" = None,
+                    typed: "Iterable[tuple[tuple[float, float, float, float], str]]" = (),
+                    own: "Iterable[veillib.Mark]" = (),
+                    tree: "Iterable[tuple[str, tuple[float, float, float, float]]]" = (),
+                    stills: "Iterable[StillLine]" = (), band_ref: "tuple | None" = None,
+                    floor: float = 0.0) -> "veillib.Veil":
         """(2.1.0 rounds PF2, PF2b, PF2c, PF2d) What of this picture (`listed`: its lines below the status bar; `picture`:
         the very capture they were read from, None when none could be had) is cut. The lead's rule: a line of the top
         band is shown only when proven the app's own: (PF2d) the app's own elements say its words at its place (`tree`,
@@ -14531,7 +14541,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                    for upper, lower, heights in signers):
                 taken.add(id(line))
         # (PF4) the layer's own lines, carried by their words: not a line beside a region that holds still in its run
-        by = veillib.marks(line for line in listed if line.center[1] < cut_to and in_region(line)
+        by = veillib.marks(line for line in listed if (line.center[1] < cut_to or veillib.in_band(line, screen))
+                           and in_region(line)
                            and line not in typing and (owned(line) or id(line) not in held_by))
         signs = tuple((upper, lower) for _, upper, lower in regions)
         if picture is None:
@@ -14546,14 +14557,17 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                                 signs=signs, held=held)
         # (PF2d) a line in a detector's region is never proven (a sign wins over every proof); (PF4) a line steady by
         # its own pixels is proven alone, whatever its neighbours
-        free = [line for line in listed if line.center[1] < cut_to and not in_region(line)]
+        # (CodeRabbit, PR #32) a line that begins in the band is judged with the band's, as Veil.covers has it (`edge`)
+        free = [line for line in listed if (line.center[1] < cut_to or veillib.in_band(line, screen))
+                and not in_region(line)]
         firm = [line for line in free if line in touched or self._tree_proves(line, tree) or id(line) in steady]
         aged = [line for line in free if line not in firm and veillib.matches(line, own)]
         while True:
             # (PF2e, the lead's decision 1) lines proven by age are proven as a group: one with a line of the band within
             # APPEARED_NEAR that isn't proven (a second banner's new preview under its sender's old line) is not
             proven = [*firm, *aged]
-            loose = [line for line in listed if line.center[1] < cut_to and line not in proven and line not in typing]
+            loose = [line for line in listed if (line.center[1] < cut_to or veillib.in_band(line, screen))
+                     and line not in proven and line not in typing]
             lost = [line for line in aged
                     if any(abs(other.center[1] - line.center[1]) <= veillib.APPEARED_NEAR for other in loose)]
             if not lost:

@@ -544,6 +544,11 @@ def test_I_an_apps_own_large_time_never_hides_its_screen():
         d = make(s)
         stop, task = await started(d)
         r = await d.run_tool("a", "look", NOSHOT)
+        # (CodeRabbit, PR #32) the time's box begins in the top band (200 < 220): it is the band's, shown once proven the
+        # app's own (here by its age), as any line of the band; never a whole layer
+        assert daemon_module.VEIL_WHOLE not in r["text"] and '"Pause"' in r["text"] and '"4:59"' not in r["text"]
+        d._own_skew += daemon_module.OWN_AGE
+        r = await d.run_tool("a", "look", NOSHOT)
         assert daemon_module.VEIL_WHOLE not in r["text"] and '"Pause"' in r["text"] and '"4:59"' in r["text"]
         await finish(stop, task)
     run(go)

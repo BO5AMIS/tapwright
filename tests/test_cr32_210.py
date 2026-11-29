@@ -316,3 +316,53 @@ def test_typed_text_that_folds_to_nothing_is_not_said_shown():
     assert daemon_module.typed_shows("​", [], [seen("Search", 100)]) == ""
     assert daemon_module.typed_shows("", [], []) == "as typed"
     assert daemon_module.typed_shows("   ", [], []) == "as typed"
+
+
+# ==== 4733607791: a line that begins inside the top band is judged as the band's, whatever its centre ====
+
+EDGE = ocr.Seen("Meet me at noon", (64.0, 212.0, 200.0, 24.0), 1.0)  # (top 212 in the 220 pt band, centre 224)
+
+
+def test_a_line_across_the_bands_edge_is_cut_unproven_and_painted_whole():
+    async def go():
+        s = ShotSession()
+        s.runner_text, s.runner_picture = [LINES[0], EDGE, *BELOW[1:]], picture(plate=False)
+        d = make(s)
+        stop, task = await started(d)
+        r = await d.run_tool("a", "look", {})
+        await finish(stop, task)
+        assert "noon" not in r["text"], r["text"]
+        img = grey(r)
+        assert px(img, 150, 215) < 30 and px(img, 150, 232) < 30  # (painted above and below the band's edge)
+        assert px(img, 150, 380) > 200  # (below it: as taken)
+    run(go)
+
+
+def test_a_covered_rule_is_one_for_lines_and_points_by_the_top():
+    unproven = veil.Veil(None, veil.UNPROVEN, reach=220.0, edge=220.0)
+    assert unproven.covers(EDGE.rect) and unproven.covers_point((100.0, 219.0))
+    assert not unproven.covers((64.0, 220.0, 200.0, 24.0)) and not unproven.covers_point((100.0, 221.0))
+    assert not veil.Veil(None, veil.UNPROVEN, reach=220.0, edge=220.0, spare=(EDGE.rect,)).covers(EDGE.rect)  # (kept)
+    assert not veil.Veil(None, veil.UNPROVEN, reach=220.0).covers(EDGE.rect)  # (no edge: by its centre, as before)
+
+
+# ==== 4733607796: a proven line's box restores no pixel of a withheld line that overlaps it ====
+
+def test_a_proven_box_restores_no_pixel_of_a_withheld_line_beside_it():
+    import io
+
+    from PIL import Image, ImageDraw
+
+    title = ocr.Seen("Fresh Market", (150.0, 60.0, 100.0, 22.0), 1.0)  # (the app's, its own tree says it there)
+    other = ocr.Seen("Someone wrote", (64.0, 70.0, 120.0, 18.0), 1.0)  # (a layer's: rows shared, 150-184 overlap)
+    img = Image.new("RGB", (1200, 2400), (255, 255, 255))
+    ImageDraw.Draw(img).rectangle([64 * 3, 70 * 3, 184 * 3, 88 * 3], fill=(128, 128, 128))
+    shot = io.BytesIO()
+    img.save(shot, "JPEG", quality=95)
+    d = make(ShotSession())
+    found = d._veil([title, other], shot.getvalue(), tree=((veil.digest("fresh market"), title.rect),))
+    shown, hidden = veil.cut([title, other], found)
+    assert shown == [title] and hidden == [other]
+    masked = Image.open(io.BytesIO(veil.mask(shot.getvalue(), (400.0, 800.0), found))).convert("L")
+    assert masked.getpixel((170 * 3, 79 * 3)) < 30  # (inside both boxes: the withheld line's, painted)
+    assert masked.getpixel((220 * 3, 63 * 3)) > 200  # (the proven line's own box, outside the other's: as taken)
