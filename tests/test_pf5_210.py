@@ -178,6 +178,8 @@ def test_2_a_header_line_the_ocr_drops_every_third_read_still_proves_its_block_f
     log = run(lambda: _header_looks(lambda n: n % 3 == 2))
     shown = [t for t, points, _, _ in log if points]
     assert shown and shown[0] <= AGE + STEP, log
+    # (CodeRabbit, PR #32) and hidden until it qualifies: neither line shown before AGE
+    assert not any(points or count for t, points, count, _ in log if t < AGE), log
     assert all(points for t, points, _, _ in log if t >= shown[0]), log  # (and stays shown)
     assert all(count == read for t, _, count, read in log if t >= shown[0]), log
 
@@ -267,7 +269,10 @@ def test_3_a_timers_tall_hit_frame_over_an_app_seen_below_the_band_cuts_only_abo
         await finish(stop, task)
         assert '"Groceries"' in r["text"] and '"Fruit"' in r["text"] and '"Bread"' in r["text"], r["text"]
         assert "Pasta" not in r["text"] and '"Stop"' not in r["text"], r["text"]
-        assert view.picture.veil.reach <= 240, view.picture.veil
+        # (CodeRabbit, PR #32) both bounds: the cut reaches the first app line read again (240), never short of it, and
+        # the picture is painted down to the frame's bottom (the app's listed lines kept: test_cr32_210)
+        assert view.picture.veil.reach == 240, view.picture.veil
+        assert view.picture.veil.paint_to >= TIMER_FRAME[1] + TIMER_FRAME[3], view.picture.veil
     run(go)
 
 
