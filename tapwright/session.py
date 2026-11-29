@@ -132,8 +132,10 @@ OCR_WAIT = 8.0  # seconds the runner's OCR may take (Vision's accurate level: ab
 # "en-US,ar-SA"; empty: Vision's default (English). Vision's fast level reads Latin script only; a language the level
 # doesn't support fails the read, and the picture is then read on this computer instead.
 # (2.0.4) Unset: English and Arabic (an Arabic screen read with English alone gave nothing); set to an empty value: Vision's
-# default. A phone whose Vision can't read a default language fails the read: it is made again with no languages, and
-# the default isn't sent again by that session (Session._read_text)
+# default. A phone whose Vision can't read a default language fails the read with the runner's `unknown error`: that read
+# is made again with no languages (2.0.4 part 3, review L4: that read only, and no other error). The fast level (wait_for's
+# polls) reads the default with no languages (part 3, review M2): Latin, fast, as 2.0.3; the accurate reads (a look, an o
+# ref's check) send English and Arabic (Session._read_text)
 DEFAULT_OCR_LANGUAGES = "en-US,ar-SA"
 OCR_LANGUAGES = os.environ.get("TAPWRIGHT_OCR_LANGUAGES", DEFAULT_OCR_LANGUAGES).strip()
 TIERS = ("full", "shallow", "root")
@@ -142,6 +144,7 @@ _TIER_RANK = {"root": 0, "shallow": 1, "full": 2}  # (2.0.3) how much of the tre
 # Italian, German, Spanish and Portuguese), by their primary subtag. A fast read asked in any other language fails with
 # `unknown error` (RUNNER-V9-PROTOCOL §4), so wait_for's polls read at the accurate level then.
 FAST_LANGUAGES = frozenset({"en", "fr", "it", "de", "es", "pt"})
+OCR_LANGUAGE_ERROR = "unknown error"  # (2.0.4 part 3, review L4) the runner's words for a language Vision can't read
 
 
 def fast_reads(languages: str) -> bool:
@@ -2055,8 +2058,8 @@ class Session:
             raise ValueError(f"level must be fast or accurate, not {level!r}")
         languages = ",".join(p.strip() for p in OCR_LANGUAGES.split(",") if p.strip())
         by_default = languages == DEFAULT_OCR_LANGUAGES  # (2.0.4) not the user's choice: a phone that can't read it falls back
-        if by_default and getattr(self, "default_languages_failed", False):
-            languages = ""
+        if by_default and level == "fast":
+            languages = ""  # (part 3, review M2: the default never makes a poll an accurate read; Latin, as 2.0.3)
         if level == "fast" and not fast_reads(languages):
             level = "accurate"  # (review R200v M4) the fast level would fail every read in these languages
 
@@ -2069,11 +2072,14 @@ class Session:
             answer = await self._call("GET", path_of(languages), timeout=OCR_WAIT, again=False)
         except (ConnectionLost, Unanswered):
             raise
-        except DeviceError:
-            if not (by_default and languages):
-                raise
-            # (2.0.4) this phone's Vision can't read a default language (an iOS before Arabic): English alone from now on
-            self.default_languages_failed = True
+        except DeviceError as e:
+            if not (by_default and languages and OCR_LANGUAGE_ERROR in str(e)):
+                raise  # (part 3, review L4: a failed shot or a busy runner is no word on the languages)
+            # (2.0.4) this phone's Vision can't read a default language (an iOS before Arabic): this read in English alone
+            # (part 3, L4: this read only; said once in the trace)
+            if not getattr(self, "default_languages_noted", False):
+                self.default_languages_noted = True
+                trace.note("ocr_languages_fallback", {"languages": languages})
             answer = await self._call("GET", path_of(""), timeout=OCR_WAIT, again=False)
         value = answer.get("value", answer) if isinstance(answer, dict) else None
         if isinstance(value, dict) and isinstance(value.get("ms"), dict):
