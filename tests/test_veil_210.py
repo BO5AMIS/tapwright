@@ -327,12 +327,16 @@ def test_a_banner_that_appears_during_an_action_is_cut_from_its_answer(quick_bon
         d = make(s)
         stop, task = await started(d)
         await d.run_tool("a", "look", {"screenshot": False})
+        # (CodeRabbit, PR #32) a second look the age rule's time later lists the title, so its ref is one the agent has
+        d._own_skew += daemon_module.OWN_AGE
+        r = await d.run_tool("a", "look", {"screenshot": False})
+        title = next(line.split()[0] for line in r["text"].splitlines() if f'"{TITLE.text}" @' in line)
         s.runner_text = [LINES[0], *BANNER, *BELOW]  # (over the title, as a real banner)
         r = await d.run_tool("a", "tap", {"target": {"x": 200, "y": 600}, "screenshot": False})
         assert "Someone" not in r["text"] and "station" not in r["text"], r["text"]
         assert not any(line.startswith("+ ") for line in r["text"].splitlines())
         assert daemon_module.VEIL_APPEARED in r["text"]  # (PF2d, review PF2c L13: said as what was seen)
-        assert "- o1" not in r["text"]  # (the title is under the banner, not gone)
+        assert f"- {title} " not in r["text"], r["text"]  # (the title is under the banner, not gone)
         assert "Someone" not in texts(d)
         await finish(stop, task)
     run(go)
