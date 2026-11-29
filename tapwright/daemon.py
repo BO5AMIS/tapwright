@@ -8155,7 +8155,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         capture = seen.picture if isinstance(seen, TextRead) else None
         listed = [s for s in seen if s.rect[1] >= top]
         # (PF2d, decision 3) what the app's own elements say there proves it (a whole tree of this look is kept already)
-        tree = self._tree_said(view, bundle)
+        tree = self._tree_shown(view, bundle, capture)  # (PF2g: only where the picture is the tree's still)
         found = self._veil(listed, capture, None, clock=seen.clock if isinstance(seen, TextRead) else None,
                            own=self._own_marks(view, bundle), tree=tree)
         self._shown_veil(found, capture)
@@ -12720,7 +12720,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             clock = (session_module.BANNER_OVER, None)  # (the caller's hit test said a banner is over the app: a sign)
         found = self._veil(lines, picture, before, list(getattr(view, "acted", ()) or ()), clock,
                            typed=self._typed_now(view, bundle), own=self._own_marks(view, bundle),
-                           tree=self._tree_said(view, bundle))
+                           tree=self._tree_shown(view, bundle, picture))
         # (PF2d, the lead's decision 4; PF2e, decision 5) a read that is no answer (a poll of wait_for or of a step's
         # expect, back's or a {text} touch's read) is a read of the chain too (decision 1): a sighting where it shows the
         # line, and the end of one where it doesn't
@@ -12829,19 +12829,29 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
     def _tree_said(self, view, bundle: "str | None") -> "tuple[tuple[bytes, tuple[float, float, float, float]], ...]":
         """(PF2d, the lead's decision 3) What the app's own elements said where (keyed digests of their words, never the
         words: PF2e, review PF2d L10): from this agent's whole tree answers of `bundle` (view.tree_words) and the late
-        tree of it the PF1b checks accept now (_late_for), unless SpringBoard's banner is in it (PF2e, L11)."""
+        tree of it the PF1b checks accept now (_late_for), unless SpringBoard's banner is in it (PF2e, L11). A picture
+        is judged by _tree_shown: these words only where the picture is still the one they were read on (PF2g)."""
+        return tuple((d, rect) for d, rect, _ in self._tree_kept(view, bundle))
+
+    def _tree_kept(self, view, bundle: "str | None") -> "tuple[tuple[bytes, tuple[float, float, float, float], Frame | None], ...]":
+        """_tree_said's words, each with the frame its tree was read on (view.tree_frame; a late tree's own frame)."""
         if bundle is None:
             return ()
         kept = getattr(view, "tree_words", None)
         words = tuple(kept.get(bundle, ())) if isinstance(kept, dict) else ()
         gens = getattr(view, "tree_gen", None)
+        frames = getattr(view, "tree_frame", None)
         if words and (not isinstance(gens, dict) or gens.get(bundle) != self.control.generation):
             # (PF2f, review PF2e finding 3) the tree's words are of the screen they were read on: once any action came
             # since that tree answer, they prove nothing (a header's name never proves a banner's sender line later)
             kept.pop(bundle, None)
             if isinstance(gens, dict):
                 gens.pop(bundle, None)
+            if isinstance(frames, dict):
+                frames.pop(bundle, None)
             words = ()
+        frame = frames.get(bundle) if isinstance(frames, dict) else None
+        out = tuple((d, rect, frame) for d, rect in words)
         late = self._late_for(bundle)
         if late is not None:
             if self._late_words is None or self._late_words[0] is not late:
@@ -12852,8 +12862,52 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     except Exception:  # noqa: BLE001 - a tree that can't be read says nothing
                         items = []
                 self._late_words = (late, self._words_of(items))
-            words = (*self._late_words[1], *words)
-        return words
+            out = (*((d, rect, late.frame) for d, rect in self._late_words[1]), *out)
+        return out
+
+    def _tree_shown(self, view, bundle: "str | None",
+                    picture: "bytes | None") -> "tuple[tuple[bytes, tuple[float, float, float, float]], ...]":
+        """(2.1.0 round PF2g, the lead's decision on review PF2e finding 3) The tree's words that may prove a line of the
+        picture judged now (`picture`, the read's capture): each only while the picture around its element's frame
+        (BACK_PATCH_PAD around it, as _patch_alike pads) is alike between the frame the tree was read on and this
+        picture. Unlike, or nothing to compare (no frame kept, no picture, landscape): that word proves nothing, and
+        the line waits for the age rule (a banner come over a header the tree said, with no action between, is not
+        proven by the header's name)."""
+        kept = self._tree_kept(view, bundle)
+        if not kept or not picture:
+            return ()
+        try:
+            now = Image.open(io.BytesIO(picture)).convert("L")
+        except Exception:  # noqa: BLE001 - a picture that can't be read proves nothing
+            return ()
+        return tuple((d, rect) for d, rect, frame in kept if self._still_there(frame, now, rect))
+
+    def _still_there(self, frame: "Frame | None", now: "Image.Image",
+                     rect: "tuple[float, float, float, float]") -> bool:
+        """(PF2g) Is the picture around `rect` (points, BACK_PATCH_PAD around it) in `now` the one in `frame` (the frame a
+        tree was read on)? Compared at the frame's thumb size, within ALIKE_TOLERANCE. False whenever it can't be
+        compared: no frame, a frame that is no picture, a landscape screen or a turn (the stream's frames come as
+        captured), a picture of another shape."""
+        if not isinstance(frame, Frame):
+            return False
+        try:
+            a = frame.thumb
+            w, h = self.session.screen
+            if (a is None or not w or not h or w > h or (getattr(self.session, "turn", 0) or 0)
+                    or a.width > a.height or now.width > now.height
+                    or abs(a.width / a.height - now.width / now.height) > 0.02):
+                return False
+            b = now.resize(a.size, Image.BOX)
+            sx, sy = a.width / w, a.height / h
+            x, y, rw, rh = rect
+            pad = BACK_PATCH_PAD
+            box = (max(0, int((x - pad) * sx)), max(0, int((y - pad) * sy)),
+                   min(a.width, int((x + rw + pad) * sx) + 1), min(a.height, int((y + rh + pad) * sy) + 1))
+            if box[2] <= box[0] or box[3] <= box[1]:
+                return False
+            return ImageChops.difference(a.crop(box), b.crop(box)).getextrema()[1] <= ALIKE_TOLERANCE
+        except Exception:  # noqa: BLE001 - what can't be compared proves nothing
+            return False
 
     @staticmethod
     def _words_of(items: "Iterable[ui.Element]") -> "tuple[tuple[bytes, tuple[float, float, float, float]], ...]":
@@ -12883,9 +12937,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return
         store = view.tree_words if isinstance(getattr(view, "tree_words", None), dict) else {}
         gens = view.tree_gen if isinstance(getattr(view, "tree_gen", None), dict) else {}
+        frames = view.tree_frame if isinstance(getattr(view, "tree_frame", None), dict) else {}
         store[bundle] = self._words_of(items)[:TREE_KEEP]
         gens[bundle] = self.control.generation
-        view.tree_words, view.tree_gen = store, gens
+        # (PF2g) the picture the tree was read on: its words prove a line only while the picture there is alike
+        read_frame = getattr(view, "read_frame", None)
+        frames[bundle] = read_frame if isinstance(read_frame, Frame) else None
+        view.tree_words, view.tree_gen, view.tree_frame = store, gens, frames
 
     @staticmethod
     def _box_holds(frame: "tuple[float, float, float, float]", box: "tuple[float, float, float, float]") -> bool:
@@ -13160,7 +13218,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         bundle = bundle or (before.bundle if before is not None else None)
         found = self._veil(listed, picture, before, list(getattr(view, "acted", ()) or ()), clock,
                            typed=self._typed_now(view, bundle), own=self._own_marks(view, bundle),
-                           tree=self._tree_said(view, bundle))
+                           tree=self._tree_shown(view, bundle, picture))
         shown, hidden = veillib.cut(listed, found)
         screen = self.session.screen
         unread = read is not None and read.slow and not listed

@@ -17,7 +17,7 @@ import time
 import pytest
 from PIL import Image
 
-from fakes import button
+from fakes import button, still_frame
 from test_daemon import finish, make, started
 from test_picture_first_210 import LATE_XML, LINES, SHOP, PictureSession
 from test_veil_210 import BANNER, BELOW, PREVIEW, SENDER, H, W, jpeg, picture, texts
@@ -476,6 +476,7 @@ def test_a_tree_proof_inside_a_signs_region_is_cut_first():
         s.runner_text = list(APP)
         d = make(s)
         stop, task = await started(d)
+        d.control.client("a").read_frame = still_frame(d.hub, s)  # (PF2g: the tree was read on this picture)
         d._tree_learn(d.control.client("a"), SHOP, [ui.Element("e1", "text", "Fresh Market", "", "", (140.0, 56.0, 120.0, 30.0))])
         r = await d.run_tool("a", "look", NOSHOT)
         assert shown(r)

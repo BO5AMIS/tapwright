@@ -16,6 +16,20 @@ _NO_PICTURE = object()  # (FakeSession.runner_picture: a runner that sends no pi
 NO_PICTURE = _NO_PICTURE
 
 
+def still_frame(hub, session=None, img=None):
+    """(2.1.0 round PF2g) A stream frame of the screen as the fake runner's picture shows it (`img`, else the session's
+    runner_picture, else a white screen of its size), published on `hub`: the still screen a tree is read on (a tree's
+    words prove a line only while the picture around them is the one they were read on)."""
+    if img is None:
+        img = getattr(session, "runner_picture", None)
+    if img is None or img is _NO_PICTURE:
+        w, h = (int(v) for v in getattr(session, "screen", (400, 800)))
+        img = Image.new("L", (w, h), 255)
+    out = io.BytesIO()
+    img.convert("RGB").save(out, "JPEG", quality=90)
+    return hub.publish(out.getvalue())
+
+
 def image_bytes(size, color, fmt="PNG") -> bytes:
     """A solid picture, for the stream frame or `/screenshot` of a test."""
     buf = io.BytesIO()

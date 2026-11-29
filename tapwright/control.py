@@ -126,6 +126,9 @@ class ClientView:
     # (2.1.0 round PF2f, review PF2e finding 3) bundle id -> the screen generation its tree_words were read at: any action
     # since drops them (the words are of that screen only)
     tree_gen: dict = field(default_factory=dict)
+    # (2.1.0 round PF2g, the lead's decision on review PF2e finding 3) bundle id -> the stream frame its tree_words were
+    # read on (view.read_frame then, or None): a word proves a line only while the picture around its frame is alike
+    tree_frame: dict = field(default_factory=dict)
     # (2.1.0 round PF3) typing aimed by a slow app's picture, until its answer reads the picture (daemon.PictureTyped)
     typed_check: object | None = None
     # (2.1.0 round PF3b, review PF3 finding 6) the boxes (points) of the fields this agent's typing went into since its last

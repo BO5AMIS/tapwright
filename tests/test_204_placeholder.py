@@ -2,7 +2,7 @@
 the element side never searched placeholders, and the picture side left out a line an element's placeholder "already said"."""
 
 import pytest
-from fakes import button
+from fakes import button, still_frame
 from test_daemon import finish, make, started
 from test_vision_200 import feed_session, run
 
@@ -45,6 +45,7 @@ def test_a_placeholder_shown_in_the_picture_is_found_there():
         s.tree = [field(), button("e2", "Cart", "cart", rect=(300, 60, 60, 40))]
         d = make(s)
         stop, task = await started(d)
+        still_frame(d.hub, s)  # (PF2g: the stream shows the screen the tree is read on, and it stays)
         await d.run_tool("a", "look", {"screenshot": False})
         view = d.control.client("a")
         r = await d._by_picture_text("a", view, "tap", {"target": {"text": "Search products"}, "screenshot": False},

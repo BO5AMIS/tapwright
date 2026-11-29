@@ -16,7 +16,7 @@ import time
 import pytest
 from PIL import Image
 
-from fakes import button
+from fakes import button, still_frame
 from test_daemon import finish, make, started
 from test_picture_first_210 import LATE_XML, LINES, SHOP, PictureSession
 from test_veil_210 import BANNER, BELOW, PREVIEW, SENDER, H, W, jpeg, picture, texts
@@ -364,6 +364,7 @@ def test_the_apps_own_tree_proves_its_words_at_their_place_on_the_first_answer()
         d = make(s)
         stop, task = await started(d)
         view = d.control.client("a")
+        view.read_frame = still_frame(d.hub, s)  # (PF2g: the tree was read on this picture, and it stays)
         d._tree_learn(view, SHOP, [ui.Element("e1", "text", "Fresh Market", "", "", (140.0, 56.0, 120.0, 30.0))])
         r = await d.run_tool("a", "look", NOSHOT)
         assert '"Fresh Market" @150,60' in r["text"]  # (the tree says it there)
@@ -413,7 +414,8 @@ def test_the_late_tree_proves_what_it_says(monkeypatch):
         d = make(s)
         stop, task = await started(d)
         late = daemon_module.LateTree(SHOP, LATE_XML.replace("/></AppiumAUT>", f">{STATIC}</XCUIElementTypeApplication>"
-                                                                                "</AppiumAUT>"), None, 0.1, 0)
+                                                                                "</AppiumAUT>"),
+                                       still_frame(d.hub, img=picture()), 0.1, 0)  # (PF2g: read on this picture)
         monkeypatch.setattr(d, "_late_for", lambda bundle: late if bundle == SHOP else None)
         token = daemon_module._CALLER.set("a")
         try:
