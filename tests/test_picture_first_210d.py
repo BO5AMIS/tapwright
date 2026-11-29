@@ -10,7 +10,7 @@ import io
 import pytest
 from PIL import Image, ImageDraw
 
-from fakes import FrameFeeder, el
+from fakes import el
 from test_daemon import finish, make, started
 from test_picture_first_210 import LINES, SHOP, fast
 from test_picture_first_210c import FIELD, GREEN, KEYS, PILL, WHITE, ActSession, picture, picture_view
