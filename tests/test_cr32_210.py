@@ -672,3 +672,39 @@ def test_the_ocr_retry_without_languages_has_only_the_time_left(state, monkeypat
     assert len(runner.timeouts) == (2 if retried else 1), runner.timeouts
     if retried:
         assert runner.timeouts[1] <= 0.2 - 0.15 + 0.02, runner.timeouts  # (what was left, never the whole limit again)
+
+
+# ==== minor fakes.py:444-445: the runner's text with no picture comes as production sends it (NoPicture, its text) ====
+
+def test_a_read_whose_picture_is_missing_reads_its_text_once():
+    from fakes import NO_PICTURE
+    from test_picture_first_210 import PictureSession
+
+    async def go():
+        s = PictureSession()
+        s.runner_text, s.runner_picture = [LINES[0], *BELOW], NO_PICTURE
+        d = make(s)
+        stop, task = await started(d)
+        s.calls.clear()
+        r = await d.run_tool("a", "look", NOSHOT)
+        await finish(stop, task)
+        assert '"Groceries"' in r["text"] and daemon_module.VEIL_UNSEEN in r["text"], r["text"]
+        assert s.calls.count("read_text") == 1, s.calls  # (the text the request read, never a second read)
+    run(go)
+
+
+def test_a_runner_that_cant_send_a_picture_is_read_for_its_text_alone():
+    from fakes import OLD_RUNNER
+    from test_picture_first_210 import PictureSession
+
+    async def go():
+        s = PictureSession()
+        s.runner_text, s.runner_picture = [LINES[0], *BELOW], OLD_RUNNER
+        d = make(s)
+        stop, task = await started(d)
+        s.calls.clear()
+        r = await d.run_tool("a", "look", NOSHOT)
+        await finish(stop, task)
+        assert '"Groceries"' in r["text"] and daemon_module.VEIL_UNSEEN in r["text"], r["text"]
+        assert s.calls.count("read_text") == 1, s.calls  # (the request was refused before any reading)
+    run(go)

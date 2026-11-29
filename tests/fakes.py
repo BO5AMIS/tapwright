@@ -9,11 +9,14 @@ from PIL import Image
 
 from tapwright import ui
 from tapwright.device import ConnectionLost, DeviceError, NotSetUp
-from tapwright.session import BANNER_ZONE, FrontUnchecked, Snapshot
+from tapwright.session import BANNER_ZONE, FrontUnchecked, NoPicture, Snapshot
 
 
 _NO_PICTURE = object()  # (FakeSession.runner_picture: a runner that sends no picture with its text)
 NO_PICTURE = _NO_PICTURE
+# (CodeRabbit, PR #32) a runner that can't send the read's picture at all (route version below 11): refused before any
+# reading, as Session.read_text_and_picture refuses it; NO_PICTURE is a read whose text came without its picture (NoPicture)
+OLD_RUNNER = object()
 
 
 def still_frame(hub, session=None, img=None):
@@ -439,10 +442,13 @@ class FakeSession:
     async def read_text_and_picture(self, level="accurate", width=None):
         """(route version 11) read_text and the picture it was read from (2.1.0 PF2b: a system layer is judged on it):
         `runner_picture` (a PIL image of the screen, any size; None: a plain white screen), as a JPEG `width` wide."""
+        if self.runner_picture is OLD_RUNNER:
+            raise DeviceError("this runner can't send the OCR read's picture (route version 11)")
         seen = await self.read_text(level)
         self.picture_widths.append(width)
         if self.runner_picture is _NO_PICTURE:
-            raise DeviceError("this runner can't send the OCR read's picture (route version 11)")
+            # (CodeRabbit, PR #32: as production, the text that was read comes with the error)
+            raise NoPicture("the runner's OCR read came without its JPEG", list(seen))
         img = self.runner_picture
         if img is None:
             w, h = (int(v) for v in getattr(self, "screen", (400, 800)))
