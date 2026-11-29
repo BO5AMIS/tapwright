@@ -14396,8 +14396,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         over_now = said == session_module.BANNER_OVER
         if over_now and veillib.whole_frame(frame, screen):
             return veillib.Veil(None, "springboard", whole=True, reach=reach)
-        time_line = veillib.clock(listed, screen)
-        if time_line is not None and (over_now or veillib.date_near(listed, time_line, screen)):
+        # (CodeRabbit, PR #32: a date beside any of the centred large times, not only the first)
+        if veillib.lock_clock(listed, screen) is not None or (over_now and veillib.clock(listed, screen) is not None):
             return veillib.Veil(None, "overlay", whole=True, reach=reach)
         clear_now = said == session_module.BANNER_CLEAR
         regions: "list[tuple[str, float, float]]" = []  # (why, top, bottom): full-width regions a detector found

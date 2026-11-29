@@ -335,15 +335,28 @@ def clock(lines: "Iterable[ocr.Seen]", screen: "tuple[float, float]") -> "ocr.Se
     """The lock screen's large clock near the picture's top (the lock screen, Notification Center pulled over the app):
     a time like 9:41 (or 941, its colon not read), drawn at least CLOCK_MIN_H tall, its centre in the top
     CLOCK_TOP_SHARE, centred on the screen (PF2c). An app's own large time looks the same: alone it never decides
-    (PF2b, finding 7)."""
-    height = max(screen) if screen else 0.0
+    (PF2b, finding 7). The first of clocks()."""
+    return next(iter(clocks(lines, screen)), None)
+
+
+def clocks(lines: "Iterable[ocr.Seen]", screen: "tuple[float, float]") -> "list[ocr.Seen]":
+    """(CodeRabbit, PR #32) Every line clock() would take, top to bottom as read: a date is looked for beside each
+    (lock_clock), not only beside the first. The top share is of the displayed height (screen[1]: in landscape too)."""
+    height = screen[1] if screen else 0.0
     middle = screen[0] / 2 if screen else 0.0
+    out: "list[ocr.Seen]" = []
     for line in lines:
         x, y, w, h = line.rect
         if (h >= CLOCK_MIN_H and height and y + h / 2 <= height * CLOCK_TOP_SHARE
                 and abs(x + w / 2 - middle) <= CENTRED and _CLOCK.match(line.text)):
-            return line
-    return None
+            out.append(line)
+    return out
+
+
+def lock_clock(lines: "Iterable[ocr.Seen]", screen: "tuple[float, float]") -> "ocr.Seen | None":
+    """(CodeRabbit, PR #32) The first clock (clocks()) with its date line beside it (date_near), else None."""
+    lines = list(lines)
+    return next((c for c in clocks(lines, screen) if date_near(lines, c, screen)), None)
 
 
 def date_near(lines: "Iterable[ocr.Seen]", time_line: "ocr.Seen", screen: "tuple[float, float] | None" = None) -> bool:
@@ -366,9 +379,7 @@ def date_near(lines: "Iterable[ocr.Seen]", time_line: "ocr.Seen", screen: "tuple
 
 def overlay(lines: "Iterable[ocr.Seen]", screen: "tuple[float, float]") -> bool:
     """The lock screen's clock with its date line: a whole overlay by the picture alone."""
-    lines = list(lines)
-    found = clock(lines, screen)
-    return found is not None and date_near(lines, found, screen)
+    return lock_clock(lines, screen) is not None
 
 
 def whole_frame(frame: "Iterable[float] | None", screen: "tuple[float, float]") -> bool:

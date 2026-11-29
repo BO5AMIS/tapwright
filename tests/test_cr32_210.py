@@ -509,3 +509,22 @@ def test_a_run_ends_at_a_read_whose_watch_saw_its_place_changed_within_the_short
 
 def test_a_run_whose_watch_saw_nothing_change_goes_on_at_the_agents_pace():
     assert any(_header_at_1_5_s(False))  # (the control: the header shows from about 8 s)
+
+
+# ==== minor veil.py:326 and 357-358: the lock screen's clock by the displayed height, and a date beside any clock ====
+
+def test_a_landscape_clock_below_the_top_share_of_its_height_is_no_lock_screen_clock():
+    landscape = (932.0, 430.0)
+    low = ocr.Seen("4:59", (406.0, 270.0, 120.0, 60.0), 1.0)  # (its centre at 300: below 45 % of 430)
+    caption = ocr.Seen("Round 2", (436.0, 335.0, 60.0, 20.0), 1.0)
+    assert veil.clock([low, caption], landscape) is None and not veil.overlay([low, caption], landscape)
+    high = ocr.Seen("4:59", (406.0, 60.0, 120.0, 60.0), 1.0)
+    assert veil.clock([high], landscape) is high
+
+
+def test_a_date_beside_the_second_large_time_finds_the_lock_screen():
+    first = ocr.Seen("9:41", (130.0, 10.0, 140.0, 60.0), 1.0)  # (centred, large, no date beside it)
+    second = ocr.Seen("9:41", (130.0, 230.0, 140.0, 60.0), 1.0)
+    date = ocr.Seen("Tuesday", (170.0, 300.0, 60.0, 20.0), 1.0)
+    assert veil.overlay([first, second, date], (400.0, 800.0))
+    assert not veil.overlay([first, second], (400.0, 800.0))
