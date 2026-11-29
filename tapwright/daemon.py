@@ -1376,8 +1376,15 @@ def typed_shows(text: str, before: "list[ocr.Seen] | None", after: "list[ocr.See
     bare = _bare(text)
     if bare and any(count(after, part, _bare) > count(before, part, _bare) for part in {bare, bare[-8:]}):
         return "formatted"
-    dots = sum(line.text.count(c) for line in after for c in _SECURE_DOTS)
-    return "formatted" if dots > sum(line.text.count(c) for line in before for c in _SECURE_DOTS) else ""
+    # (CodeRabbit, PR #32) a secure field's dots are a line of dots alone: a full stop new in another line (a status
+    # line's "Saving." or "Done.") is no sign that the keys reached a field
+    return "formatted" if _secure_dots(after) > _secure_dots(before) else ""
+
+
+def _secure_dots(seen: "list[ocr.Seen]") -> int:
+    """(CodeRabbit, PR #32) The dots of the lines that are only dots (a secure field's, bullets or Vision's full stops)."""
+    return sum(len(bare) for line in seen
+               if (bare := line.text.replace(" ", "")) and all(c in _SECURE_DOTS for c in bare))
 
 
 def _cut_short(tree: object) -> bool:
@@ -8590,7 +8597,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         listed = [s for s in seen if s.rect[1] >= top]
         # (PF2d, decision 3) what the app's own elements say there proves it (a whole tree of this look is kept already)
         tree = self._tree_shown(view, bundle, capture)  # (PF2g: only where the picture is the tree's still)
-        found = self._veil(listed, capture, None, clock=seen.clock if isinstance(seen, TextRead) else None,
+        # (CodeRabbit, PR #32) the layer an earlier picture answer found (a hit frame's bottom, its carried lines) keeps
+        # cutting here too until the clock's word, as on a picture answer: its lines only, nothing compared with them
+        found = self._veil(listed, capture, self._layer_only(view, bundle),
+                           clock=seen.clock if isinstance(seen, TextRead) else None,
                            own=self._own_marks(view, bundle), tree=tree)
         self._shown_veil(found, capture)
         hidden_count = len(veillib.cut(listed, found)[1])
@@ -13471,6 +13481,16 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if isinstance(kept, PictureSeen) and (bundle is None or kept.bundle == bundle):
                 return kept
         return None
+
+    def _layer_only(self, view, bundle: "str | None") -> "PictureSeen | None":
+        """(CodeRabbit, PR #32) The layer the agent's last picture answer of `bundle` found, or the one kept across tree
+        answers since (_veil_before), with no lines of its own (as view.layer_kept holds it): a tree answer's text read
+        with `ocr: true` is cut by it (a hit frame's bottom, the carry) while nothing is compared with that answer's
+        lines. None: no layer."""
+        pic = self._veil_before(view, bundle) if view is not None else None
+        if pic is None or pic.veil is None or not (pic.veiled or pic.veil.held):
+            return None
+        return PictureSeen(pic.bundle, {}, pic.gen, (), pic.veil, pic.veiled, frozenset(), pic.veil_at, None)
 
     def _keep_layer(self, view, bundle: "str | None" = None, banner: bool = False) -> None:
         """(PF2e, the lead's decision 4, review PF2d finding 4) An answer read from the tree ends the agent's picture
