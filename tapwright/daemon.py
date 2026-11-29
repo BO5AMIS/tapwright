@@ -48,7 +48,7 @@ from .device import (AppNotAnswering, ConnectionLost, CrashTooBig, DeviceError, 
                      NotUnlockedSinceRestart, PasscodeNeeded, PhoneLocked, Proc, Unanswered, PhoneNotFound, PASSCODE_WORDS)
 from .session import Snapshot
 from .tapline import AgentTouches
-from .stream import (ALIKE_SCALE, ALIKE_TOLERANCE, NO_IDLE_WAIT, PRESETS, Frame, FrameHub, PictureFeeder, PictureGone, StreamPump,
+from .stream import (ALIKE_TOLERANCE, NO_IDLE_WAIT, PRESETS, Frame, FrameHub, PictureFeeder, PictureGone, StreamPump,
                      alike, jpeg_of, turn_jpeg)
 
 PROTOCOL = 1
