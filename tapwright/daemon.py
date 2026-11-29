@@ -175,11 +175,15 @@ EXPECT_TOOLS = ("tap", "long_press", "toggle")
 # element touch waits, at most TARGET_STILL_WAIT, for the picture around its target to have stood still TARGET_STILL_SPAN
 TARGET_STILL_SPAN = 0.15
 TARGET_STILL_WAIT = 0.5
+# (2.0.4 part 3, review L5) the target's own box, a little inside it: a looping animation beside it (a spinner, a shimmer,
+# a caret) never stands still, and every tap near one waited the whole bound and said "still moving"; the target itself
+# moving in (a button sliding up, fading in) still changes its own box
+TARGET_STILL_PAD = -2.0
 # (2.0.4, the JLD drivers: a selection's checkmark showed after the 1.5 s) an element touch that changed nothing has the
 # picture compared once more as its answer is made: the next frame, waited for at most this long
 LATE_CHANGE_LOOK = 0.25
-NOTE_MOVING = ("Note: the screen around the target was still moving when the {touch} went out (it had just changed), so "
-               "the app may not have taken it yet. If nothing happened, {touch} it once more.")
+NOTE_MOVING = ("Note: the target was still moving when the {touch} went out, so the app may not have taken it yet. If "
+               "nothing happened, {touch} it once more.")
 NOTE_CAPPED = ("the screen was still changing after {cap:g} s (an animation or video); "
                "positions may be mid-change.")
 
@@ -10399,7 +10403,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             older = [i for i, (t, _) in enumerate(kept) if t <= newest - TARGET_STILL_SPAN]
             if not older:
                 return None  # (no frame from before the span: nothing says how long it stood)
-            verdicts = [self._alike_at(f, now, rect) for _, f in kept[older[-1]:-1]]
+            verdicts = [self._alike_at(f, now, rect, TARGET_STILL_PAD) for _, f in kept[older[-1]:-1]]
             if any(v is None for v in verdicts):
                 return None
             if all(verdicts):
@@ -10420,9 +10424,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return False
         return not self._alike(since, now)
 
-    def _alike_at(self, a: Frame, b: Frame, rect: tuple[float, float, float, float]) -> bool | None:
-        """Are two frames alike around `rect` (BACK_PATCH_PAD more on each side)? None when they can't be compared (no
-        picture, other sizes, another orientation than the screen's, a box off the picture)."""
+    def _alike_at(self, a: Frame, b: Frame, rect: tuple[float, float, float, float],
+                  pad: float = BACK_PATCH_PAD) -> bool | None:
+        """Are two frames alike around `rect` (`pad` more on each side; less, when negative)? None when they can't be
+        compared (no picture, other sizes, another orientation than the screen's, a box off the picture)."""
         if a is b:
             return True
         x_, y_ = a.thumb, b.thumb
@@ -10431,7 +10436,6 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return None
         sx, sy = x_.width / w, x_.height / h
         x, y, rw, rh = rect
-        pad = BACK_PATCH_PAD
         box = (max(0, int((x - pad) * sx)), max(0, int((y - pad) * sy)),
                min(x_.width, int((x + rw + pad) * sx) + 1), min(x_.height, int((y + rh + pad) * sy) + 1))
         if box[2] <= box[0] or box[3] <= box[1]:
