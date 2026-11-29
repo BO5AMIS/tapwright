@@ -507,6 +507,19 @@ def test_wait_for_text_reads_the_picture_on_a_screen_with_no_elements(no_pc_ocr)
     run(go)
 
 
+def test_a_first_wait_for_text_with_no_look_before_reads_the_picture_once(no_pc_ocr):
+    """(CodeRabbit, PR #32: the merge base's unprimed case, kept beside the primed one above) the first call of all, a
+    text below the top band (the band's own text needs proof first: the case above): one fast read, no picture."""
+    async def go():
+        s = feed_session(text=[*FEED, ocr.Seen("Comments 12", (20.0, 400.0, 120.0, 20.0), 1.0)])
+        d = make(s)
+        stop, task = await started(d)
+        r = await d.run_tool("a", "wait_for", {"text": "comments 12", "timeout": 2, "screenshot": False})
+        await finish(stop, task)
+        assert r["text"].startswith("Done after") and s.text_levels == ["fast"] and r["image"] is None, r["text"]
+    run(go)
+
+
 def test_a_whole_screen_answers_as_before():
     async def go():
         s = DescribingSession()
