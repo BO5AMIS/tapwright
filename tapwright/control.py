@@ -68,6 +68,10 @@ class ClientView:
     ocr_text: dict[str, str] = field(default_factory=dict)  # (2.0.3 round N) ref -> its text as that reading read it
     # (2.0.4 last review L3) every line of the picture's text the agent's latest answer with one read: what already showed
     picture_seen: list = field(default_factory=list)
+    # (2.1.0 round PF5) (bundle id, generation, the lines) the agent's last tree answer listed from the picture's text, as
+    # shown (after the top band's cut): what a picture answer under SpringBoard-over compares the screen with when no
+    # picture answer came since (daemon._over_reference). None after an answer that listed none
+    ocr_shown: "tuple | None" = None
     unlooked: int = 0  # how many answers since the last list or change block carried none (`look: false`)
     left_by_call: bool = False  # (2.0.3 round S2) open_app or open_url answered last, and no read since
     shown_off: list = field(default_factory=list)  # what lay off screen at the agent's last answer (for `~` lines)

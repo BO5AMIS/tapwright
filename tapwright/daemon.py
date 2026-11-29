@@ -858,12 +858,16 @@ class TextRead(list):
     # asked (at or just before it; Daemon._frame_at_read), None when no frame came in the last WITNESS_EVERY s. What
     # the stream's witness compares every later frame with
     frame: "Frame | None" = None
+    # (2.1.0 round PF5) a picture answer's read under SpringBoard-over: the band is cut down to here at least (the bottom
+    # of a line lying across its edge, Daemon._over_floor); 0: the band as always
+    floor: float = 0.0
 
     @classmethod
     def of(cls, lines: "Iterable[ocr.Seen]", picture: "bytes | None" = None,
-           clock: "tuple[str, list | None] | None" = None, frame: "Frame | None" = None) -> "TextRead":
+           clock: "tuple[str, list | None] | None" = None, frame: "Frame | None" = None,
+           floor: float = 0.0) -> "TextRead":
         read = cls(lines)
-        read.picture, read.clock, read.frame = picture, clock, frame
+        read.picture, read.clock, read.frame, read.floor = picture, clock, frame, floor
         return read
 
 
@@ -8572,6 +8576,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         covered = "" if note else next(iter(self._veil_note(VeilKept(veil=found, cut=len(hidden)))), "")
         new = [s for s in seen if s.rect[1] >= top and not _said(s.text, known)]
         view.picture_seen = list(seen)  # (last review L3) what showed, for a typing whose picture before isn't read
+        # (PF5) what the next picture answer under SpringBoard-over compares the screen with (_over_reference); a read
+        # whose text couldn't be had lists nothing to compare with
+        view.ocr_shown = (bundle, gen, [s for s in seen if s.rect[1] >= top]) if bundle and not note else None
         view.ocr, view.ocr_gen = {f"o{n}": s.center for n, s in enumerate(new, 1)}, gen
         view.ocr_text = {f"o{n}": s.text for n, s in enumerate(new, 1)}
         lines = answer["text"].split("\n")
@@ -12951,42 +12958,72 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         found = veillib.plate(self._veil_image(picture), self.session.screen)
         return found is not None and found.at_banner
 
-    def _over_known(self, view, bundle: str, seen: "list[ocr.Seen]",
-                    clock: "tuple[str, list | None] | None") -> bool:
+    def _over_unknown(self, view, bundle: str, seen: "list[ocr.Seen]",
+                      clock: "tuple[str, list | None] | None") -> str:
         """(2.1.0 round PF4b, review PF4 H3, the lead's decision) With SpringBoard over the app, may this read answer from
         its picture? The evidence shows that a banner is there, not that only a banner is: so only when every line below
-        the band (its centre at or under it) is one the agent's last picture answer of `bundle` listed at the same place
-        (OVER_SAME points, the same words). No such answer, or any other line there (an expanded notification, Notification
-        Center's cards, an alert's buttons): False, the tree answers as before. (PF4d, review PF4b Q3) And only when
-        every line that answer listed below the band is read again there, at least one: the app is still there. The
-        clock's own word that SpringBoard's whole screen is there lists nothing at all (the answer is cut whole): True."""
+        the band is one the agent's last answer of `bundle` listed there (OVER_SAME points, the same words or them read a
+        letter otherwise: _over_same). No such answer, or any other line there (an expanded notification, Notification
+        Center's cards, an alert's buttons): the tree answers as before. (PF4d, review PF4b Q3) And only when every line
+        that answer listed below the band is read again there, at least one: the app is still there. The clock's own word
+        that SpringBoard's whole screen is there lists nothing at all (the answer is cut whole).
+
+        (2.1.0 round PF5, review PF4d M2, phone session 2) One matcher both ways (_over_same: H3 and Q3 asked one question
+        with two tolerances, and a letter's misread sent the look to the tree). "Below the band" is a line's whole box
+        under it (veil.in_band false): a line lying across the band's edge, which the phone's text reading has in some
+        reads and not in others, is the band's, asked nothing of here and cut whole by the answer (TextRead.floor). The
+        last answer is the agent's last picture answer of the app, else the lines its last tree answer listed as o refs
+        on the screen as it is now (no action since: ClientView.ocr_shown): a look the tree answered under a banner no
+        longer sends every look after it there too.
+
+        Returns "" when the read may answer, else which check failed (the trace's word, never a line's text): "no answer"
+        (nothing of the app listed to compare with), "none below" (that answer listed nothing below the band), "gone" (a
+        line of it below the band not read again), "new" (a line below the band it didn't list)."""
         screen = self.session.screen
         if (isinstance(clock, tuple) and len(clock) == 2 and clock[0] == session_module.BANNER_OVER
                 and veillib.whole_frame(clock[1], screen)):
-            return True
+            return ""
+        last = self._over_reference(view, bundle)
+        if last is None:
+            return "no answer"
+        was_below = [line for line in last if not veillib.in_band(line, screen)]
+        now_below = [line for line in self._picture_lines(list(seen)) if not veillib.in_band(line, screen)]
+        if not was_below:
+            return "none below"
+        if not all(any(self._over_same(old, line) for line in now_below) for old in was_below):
+            return "gone"
+        if not all(any(self._over_same(old, line) for old in was_below) for line in now_below):
+            return "new"
+        return ""
+
+    def _over_reference(self, view, bundle: str) -> "list[ocr.Seen] | None":
+        """(PF5) The lines the agent's last answer of `bundle` listed: its picture answer's (or the one kept across its
+        actions with no answer), else (no picture answer since) the o refs its last tree answer listed, while the screen
+        is the generation that answer read. None: none."""
         last = next((p for p in (getattr(view, "picture", None), getattr(view, "picture_before", None))
                      if isinstance(p, PictureSeen) and p.bundle == bundle), None)
-        if last is None:
-            return False
-        known = [(ui.norm_text(line.text), line.center) for line in last.lines.values()]
+        if last is not None:
+            return list(last.lines.values())
+        shown = getattr(view, "ocr_shown", None)
+        if (isinstance(shown, tuple) and len(shown) == 3 and shown[0] == bundle
+                and shown[1] == self.control.generation):
+            return list(shown[2])
+        return None
+
+    @staticmethod
+    def _over_same(old: "ocr.Seen", line: "ocr.Seen") -> bool:
+        """(PF5) One line read twice under "over": its centre within OVER_SAME points each way, the same words or them
+        read a letter otherwise (_misread)."""
+        return (abs(old.center[0] - line.center[0]) <= OVER_SAME and abs(old.center[1] - line.center[1]) <= OVER_SAME
+                and _misread(ui.norm_text(old.text), ui.norm_text(line.text)))
+
+    def _over_floor(self, seen: "list[ocr.Seen]") -> float:
+        """(PF5) Under "over", the bottom of the lowest line lying across the band's edge (its box starts in the band, its
+        centre at or under it), else 0: the answer cuts the band down to there (_veil's `floor`)."""
+        screen = self.session.screen
         reach = veillib.band(screen)
-        now = self._picture_lines(list(seen))
-        # (2.1.0 round PF4d, review PF4b Q3, the lead's decision) and the screen the agent saw is still there: every
-        # line that answer listed below the band is read again at its place (_same_line), and there was at least one. A
-        # layer that hides the app and shows no text below the band (a photo in an expanded notification, Control
-        # Center's tiles over a blurred backdrop) leaves "every line read there is known" true of no line at all
-        was_below = [line for line in last.lines.values() if line.center[1] >= reach]
-        now_below = [line for line in now if line.center[1] >= reach]
-        if not was_below or not all(any(self._same_line(old, line) for line in now_below) for old in was_below):
-            return False
-        for line in now:
-            if line.center[1] < reach:
-                continue  # (the band: cut whole under "over")
-            words = ui.norm_text(line.text)
-            if not any(words == w and abs(line.center[0] - c[0]) <= OVER_SAME and abs(line.center[1] - c[1]) <= OVER_SAME
-                       for w, c in known):
-                return False
-        return True
+        return max((line.rect[1] + line.rect[3] for line in self._picture_lines(list(seen))
+                    if veillib.in_band(line, screen) and line.center[1] >= reach), default=0.0)
 
     async def _banner_shows(self, clock: "tuple[str, list | None] | None") -> bool:
         """(PF4, finding 2) Inside a picture answer's turn, with SpringBoard over the app: does the clock's word or the
@@ -13255,12 +13292,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                                                                                   session_module.FRONT_OVER)
                         or (not over and not self._banner_evidence(picture, clock))):
                     return None
-                if not self._over_known(view, before.app, seen, clock):
+                if self._over_unknown(view, before.app, seen, clock):
                     return None  # (PF4b, review PF4 H3: something below the band the agent wasn't shown: the tree's)
                 said = clock if isinstance(clock, tuple) and clock and clock[0] == session_module.BANNER_OVER else (
                     session_module.BANNER_OVER, None)
+                # (PF5) a line across the band's edge is the band's: cut whole with it, the picture painted to its bottom
                 return PictureRead(session_module.Front(session_module.FRONT_OVER, before.app),
-                                   TextRead.of(seen, picture, said, at_read), False)
+                                   TextRead.of(seen, picture, said, at_read, floor=self._over_floor(seen)), False)
             agreed = self._front_agreed(before, after, before.app)
             if agreed is None or agreed.kind != session_module.FRONT_APP or agreed.app != before.app:
                 return None
@@ -13423,7 +13461,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             clock = (session_module.BANNER_OVER, None)  # (the caller's hit test said a banner is over the app: a sign)
         found = self._veil(lines, picture, before, list(getattr(view, "acted", ()) or ()), clock,
                            typed=self._typed_now(view, bundle), own=self._own_marks(view, bundle),
-                           tree=self._tree_shown(view, bundle, picture), **self._still_inputs(view, bundle))
+                           tree=self._tree_shown(view, bundle, picture), **self._still_inputs(view, bundle),
+                           floor=seen.floor if isinstance(seen, TextRead) else 0.0)
         # (PF2d, the lead's decision 4; PF2e, decision 5) a read that is no answer (a poll of wait_for or of a step's
         # expect, back's or a {text} touch's read) is a read of the chain too (decision 1): a sighting where it shows the
         # line, and the end of one where it doesn't
@@ -14076,7 +14115,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
               typed: "Iterable[tuple[tuple[float, float, float, float], str]]" = (),
               own: "Iterable[veillib.Mark]" = (),
               tree: "Iterable[tuple[str, tuple[float, float, float, float]]]" = (),
-              stills: "Iterable[StillLine]" = (), band_ref: "tuple | None" = None) -> "veillib.Veil":
+              stills: "Iterable[StillLine]" = (), band_ref: "tuple | None" = None,
+              floor: float = 0.0) -> "veillib.Veil":
         """(2.1.0 rounds PF2, PF2b, PF2c, PF2d) What of this picture (`listed`: its lines below the status bar; `picture`:
         the very capture they were read from, None when none could be had) is cut. The lead's rule: a line of the top
         band is shown only when proven the app's own: (PF2d) the app's own elements say its words at its place (`tree`,
@@ -14094,7 +14134,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
           decision 5) after that until an answer's clock question says SpringBoard's own status bar answers;
         - text that appeared in the band since `before` while the rest of the screen stayed, that no target explains
           (one appeared line unexplained, every appeared line within APPEARED_NEAR of it is unexplained too);
-        - no capture at all: nothing is proven (fail closed: nothing judged it).
+        - no capture at all: nothing is proven (fail closed: nothing judged it);
+        - (PF5) `floor`: a picture answer's read under SpringBoard-over cuts the band down to there (a line across the
+          band's edge, TextRead.floor).
         A proven line inside a detector's region is cut all the same. The layer is never None (the band is always cut but
         for what is proven); `by`: the marks of the lines inside a detector's region (the layer's own, carried).
 
@@ -14211,6 +14253,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 regions.append(("witness", box[1], box[1] + box[3]) if box is not None else ("witness", 0.0, reach))
                 if box is not None:
                     held = box[1] + box[3]  # (PF2e, decision 4: any hit frame's layer is kept, not only a tall one)
+        if floor > reach:
+            # (2.1.0 round PF5) a picture answer under SpringBoard-over (_over_unknown asked nothing of a line across the
+            # band's edge): the band reaches down to the bottom of such a line, cut whole as the layer's region
+            regions.append(("witness", reach, floor))
         if (not held and said is None and before is not None and before.veil is not None
                 and before.veil.held > 0):
             # (PF2d, the lead's decision 7, review PF2c finding 5; PF2e, decision 4) a layer known from a hit's frame (a
@@ -14389,7 +14435,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         bundle = bundle or (before.bundle if before is not None else None)
         found = self._veil(listed, picture, before, list(getattr(view, "acted", ()) or ()), clock,
                            typed=self._typed_now(view, bundle), own=self._own_marks(view, bundle),
-                           tree=self._tree_shown(view, bundle, picture), **self._still_inputs(view, bundle))
+                           tree=self._tree_shown(view, bundle, picture), **self._still_inputs(view, bundle),
+                           floor=seen.floor if isinstance(seen, TextRead) else 0.0)
         shown, hidden = veillib.cut(listed, found)
         screen = self.session.screen
         unread = read is not None and read.slow and not listed
@@ -14501,6 +14548,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         view.picture = PictureSeen(bundle, dict(lines), gen, kept.band, kept.veil, kept.veiled, covered, kept.veil_at,
                                    kept.base)
         view.layer_kept = None  # (PF2e: this answer holds the layer now)
+        view.ocr_shown = None  # (PF5: this answer is the reference now)
         view.picture_before, view.acted = None, []  # (PF2b: this answer is what the next one compares with)
         view.typed_in, view.picture_app, view.picture_owed = [], bundle, False  # (PF3b)
         return app
@@ -14846,6 +14894,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if self._tier_now() == "full":  # (a cut tree's answer reads the picture's text: that read is the chain's)
             self._own_tree_read(view, app_now)
         view.picture = view.picture_before = None  # (2.1.0) this answer listed elements
+        view.ocr_shown = None  # (PF5: _with_ocr sets it again when this answer lists the picture's text)
         view.picture_app, view.picture_owed = None, False  # (PF3b: no picture owed after it)
         view.typed_in = []  # (PF3c, review PF3b finding 4: an answer ends what the typing explains)
         if used_late[0] and late is not None:
@@ -14886,6 +14935,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         picture_before, owed_before = view.picture, (view.picture_app, view.picture_owed, view.typed_in)
         self._keep_layer(view)  # (PF2e, decision 4: before this answer drops the picture view)
         view.picture = view.picture_before = None  # (this answer lists elements)
+        view.ocr_shown = None  # (PF5)
         view.picture_app, view.picture_owed = None, False  # (PF3b)
         view.typed_in = []  # (PF3c, review PF3b finding 4)
         app_before, listed_before = view.app, view.shown
