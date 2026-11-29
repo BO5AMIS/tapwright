@@ -9,7 +9,7 @@ Picture first, round 1. Runner 15 as before.
   …`), never `Elements: none`. It has no `Alert:` or `Keyboard:` line and no counts of what lies off screen: those come
   from the elements (`look {"elements": "all"}`). If the text isn't read within 1.5 s, the answer is the picture alone,
   with a line that says so. `TAPWRIGHT_PICTURE_FIRST=0` turns all of this off (the looks and reads of the elements, the 8 s read
-  included), except the rule for text at the top: on a screen whose elements were read only in part, text in the top 220 pt still shows only once it is proven the app's own, so a notification's text is never listed.
+  included), except the rule for text at the top: on a screen whose elements were read only in part, text in the top 220 pt still shows only once it is proven the app's own, which keeps a notification's text out of the answer (the rule and its known limits are below, under "Not covered").
 - Which apps are slow: Tapwright keeps, per app, how its last three tree reads came back. An app is fast while two of
   them were whole within 1 s; it turns slow after a read that was cut, or two slow ones in a row. A fast app's look and
   actions are as before. An app with no record yet is read first with a 0.7 s limit: whole, the answer is as before;
