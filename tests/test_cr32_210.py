@@ -395,3 +395,51 @@ def test_a_timers_frame_cut_at_the_apps_first_line_paints_its_picture_to_the_fra
         assert px(shot, 40, 310) > 200 and px(shot, 40, 370) > 200  # (the listed lines' own boxes: as taken)
         assert px(shot, 200, 600) > 200  # (below the frame: as taken)
     run(go)
+
+
+# ==== minor switchlook.py:57-60: the row rule takes a switch only on the aimed row's own lines ====
+
+def test_the_row_rule_never_takes_a_switch_whose_track_misses_the_aimed_rows_middle(monkeypatch):
+    import io
+
+    from PIL import Image, ImageDraw
+    from test_picture_first_210c import GREEN, WHITE, ActSession, picture_view
+    from test_picture_first_210d import call
+
+    def one_switch(s, top):
+        async def screen_picture(width=None):
+            s._record("screen_picture")
+            img = Image.new("RGB", (400, 800), WHITE)
+            draw = ImageDraw.Draw(img)
+            draw.rounded_rectangle((330, top, 381, top + 31), radius=15, fill=GREEN)
+            draw.ellipse((352, top + 2, 379, top + 29), fill=WHITE)
+            out = io.BytesIO()
+            img.save(out, "JPEG", quality=92)
+            return out.getvalue()
+        s.screen_picture = screen_picture
+
+    for name, value in (("BONUS_DELAY", 0.01), ("KEYS_SHOW_POLL", 0.02), ("KEYS_SHOW_WAIT", 0.1),
+                        ("SWITCH_SHOW_WAIT", 0.1), ("TOGGLE_POLL", 0.01)):
+        monkeypatch.setattr(daemon_module, name, value)
+
+    async def go():
+        s = ActSession()
+        s.switch = True
+        one_switch(s, 212)  # (the row above's switch, 212-243: its middle 22.5 pt from the aimed row's 250)
+        d = make(s)
+        stop, task = await started(d)
+        await picture_view(s, d)
+        before = s.tree_reads()
+
+        async def row() -> str:  # (the row's o ref, "Groceries" at 24,240 96x20: its middle at 250)
+            text = (await d.run_tool("a", "look", {"screenshot": False}))["text"]
+            return next(line.split()[0] for line in text.splitlines() if '"Groceries" @24,240' in line)
+        got = await call(d, "toggle", {"target": {"ref": await row()}, "screenshot": False})
+        assert got[0] == "not_actionable" and "tap" not in s.calls and s.tree_reads() == before + 1, got
+        one_switch(s, 235)  # (the row's own, 235-266, holding its middle: still taken)
+        ref = await row()
+        before = s.tree_reads()
+        got = await call(d, "toggle", {"target": {"ref": ref}, "screenshot": False})
+        assert got[0] == "ok" and "tap" in s.calls and s.tree_reads() == before, got
+        await finish(stop, task)
+    run(go)

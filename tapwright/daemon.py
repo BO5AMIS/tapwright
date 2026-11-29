@@ -11745,8 +11745,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         found = switchlook.pills(img, y, lines=[line.rect for line in self._picture_lines(seen)])
         holding = [p for p in found if ui._holds(_grown(p, SWITCH_REACH), (x, y))]
         width = self.session.screen[0]
-        at_end = [p for p in found if (p[0] + p[2] >= width - SWITCH_ROW_END and p[0] > x)
-                  or (p[0] <= SWITCH_ROW_END and p[0] + p[2] < x)]
+        # (CodeRabbit, PR #32) the row's switch holds the row's middle (the label's centre an o ref aims at) within its
+        # own rows: the picture can't show an off switch, so a green track of the row above or below within ROW_REACH
+        # is never taken for the aimed row's
+        at_end = [p for p in found if ((p[0] + p[2] >= width - SWITCH_ROW_END and p[0] > x)
+                                       or (p[0] <= SWITCH_ROW_END and p[0] + p[2] < x)) and p[1] <= y <= p[1] + p[3]]
         pill = holding[0] if len(holding) == 1 else at_end[0] if not holding and len(found) == 1 and at_end else None
         if pill is None:
             return None
