@@ -512,11 +512,14 @@ def same_box(a: "tuple[float, float, float, float]", b: "tuple[float, float, flo
 
 def stacked(a: "tuple[float, float, float, float]", b: "tuple[float, float, float, float]") -> bool:
     """(PF4b, H2; PF4d, Q2) Are two boxes lines of one block: the gap between them under STACK_GAP, and their left edges
-    within STACK_EDGE or their heights within a factor STACK_SIZE (one size)?"""
+    within STACK_EDGE or their heights within a factor STACK_SIZE (one size)? (Review PF4d M1) One size counts only
+    between rows: two lines of one row (each one's middle within the other's height) are never one block by size, so a
+    header with a changing item on its row (an ETA, a count) is still proven by itself."""
     gap = max(a[1], b[1]) - min(a[1] + a[3], b[1] + b[3])
     if gap >= STACK_GAP:
         return False
-    return abs(a[0] - b[0]) <= STACK_EDGE or same_size(a[3], b[3])
+    one_row = abs((a[1] + a[3] / 2) - (b[1] + b[3] / 2)) < min(a[3], b[3]) / 2
+    return abs(a[0] - b[0]) <= STACK_EDGE or (not one_row and same_size(a[3], b[3]))
 
 
 def same_size(a: float, b: float) -> bool:
