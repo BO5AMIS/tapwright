@@ -35,25 +35,39 @@ Picture first, round 1. Runner 15 as before.
 - An action on such an app answers with what changed in the picture's text (`+` and `-` lines with `o` refs; a line
   read with a letter or two otherwise keeps its ref), or the whole text when most of it is new, and with the picture
   after it unless `screenshot: false` (as on a screen whose elements weren't read). `brief` cuts it to 12 lines.
-- Another app's notification text is kept out of answers (rounds PF2, PF2b, PF2c). On iOS 26.5 the route can name the
-  app while a banner shows, and a picture answer would have listed the banner's sender and message. The rule, since
-  round PF2c: text in the top band of an answer made from the picture (the status bar to 220 pt; 120 pt in landscape)
-  is shown only once it is proven the app's own, and is otherwise cut and painted black in the picture sent. Proof is
-  one of:
-  - the same text at the same place in one of your earlier answers of this app that had no sign of a system layer
-    (another agent's answers prove nothing for you);
-  - the text is inside the box of the field you typed into, or of the target your touch aimed at (the line of your
-    last answer, or the element with an action, holding the touched point; no taller than 80 pt). A touch explains
-    nothing above or beside its target, a point that hit nothing known explains nothing, and when one new line beside
-    it is unexplained, so are the lines in its box.
-  So a first look, and the first answer after a tap that opens another screen, show no text of the top band; the next
-  answer shows the app's own (`Note: text at the top isn't shown until it's seen to be the app's own …`; look again).
-  The signs of a layer only ever cut more, and an answer with one proves none of its lines. They are judged on the very
+- Another app's notification text is kept out of answers (rounds PF2, PF2b, PF2c, PF2d). On iOS 26.5 the route can
+  name the app while a banner shows, and a picture answer would have listed the banner's sender and message. The rule:
+  text in the top band of an answer made from the picture (the status bar to 220 pt; 120 pt in landscape) is shown only
+  once it is proven the app's own, and is otherwise cut and painted black in the picture sent. Proof is one of (round
+  PF2d):
+  - the app's own elements say those words at that place: an element of a whole tree read of the app (a look's or an
+    action's answer, `look {"elements": "all"}`, a fast app's look) or of the short read after a picture answer while
+    the screen is still the one it was read on; its label, value (never a password field's) or placeholder;
+  - the age rule: the same text at the same place seen in one of your reads of this app with no sign of a system layer,
+    and seen there again 6 s or more later. Reads that are no answers count: `wait_for` and a step's `expect` polls,
+    `back`'s and a `{text}` touch's reads. Another agent's reads prove nothing for you;
+  - a touch of yours aimed at the line's box (the line of your last answer, or the element with an action, holding the
+    touched point; no taller than 80 pt) and the line stands in the place of one that was there (about its size and
+    length) on a screen that stayed: a button's own words or a count changed by your tap. After a touch that opened
+    another screen it explains nothing; when one new line beside it is unexplained, neither is the line in its box;
+  - the text you typed, inside the field you typed into.
+  A sighting is forgotten when a sign's region covers its place, when it leaves while the rest of the screen stayed (a
+  banner leaving), and, while not yet proven, when a read of the app doesn't show it (so a banner seen once, then the
+  same sender's next one a minute later, is cut again). So a first look, and the first answers after a tap that opens
+  another screen, show no text of the top band unless the app's elements say it; it shows from the first answer 6 s
+  later (`Note: text at the top isn't shown until it's proven the app's own (the app's own elements say it there, or it
+  stays at the same place for 6 seconds or more) …`; `Note: text appeared at the top; …` when it appeared while the rest
+  stayed). On a fast app read whole, `{text}` on the top's text works as in 2.0.4 when an element says it (a field's
+  placeholder), else once the age rule proves it.
+  The signs of a layer only ever cut more, and a read with one proves none of its lines. They are judged on the very
   picture the text was read from (the runner sends both in one request), never on a stream frame from another moment:
   - the hit test at the status bar's clock, asked at most once a call (never in `wait_for`'s or the keyboard's polls,
-    not while the runner waits on the app, not in landscape): SpringBoard's whole screen there is Notification or
-    Control Center; a timer's, an alarm's or a call's banner there gives its own frame, which is cut with the band. A
-    slow "no element answered" there sets the hold the touches' hit tests set; a silence there sets no quiet time;
+    not while the runner waits on the app, not in landscape, and for 5 minutes not of an app whose clock point
+    answered as its own or with a slow "no element answered": its status bar is hidden). SpringBoard's whole screen
+    there is Notification or Control Center; a timer's, an alarm's or a call's banner there gives its own frame, which
+    is cut with the band, and keeps being cut below the band while the clock gives no word (the runner held,
+    landscape, a poll), until the clock answers again. A slow "no element answered" there sets the hold the touches'
+    hit tests set; a silence there sets no quiet time;
   - a touch's own hit test that said "banner over" in the last 8 s, with the frame of what it hit (when that region
     now holds only the app's lines of your last answer, the banner left: it no longer counts);
   - a banner's plate in the picture (a panel whose two sides sit 8 to 12 pt in from the screen's edges, judged at one
@@ -63,7 +77,8 @@ Picture first, round 1. Runner 15 as before.
     below (its date, in any language), or with SpringBoard's "over" at the clock: Notification Center, and nothing of
     the screen is shown. An app's own large time alone never hides its screen; a date line alone never decides;
   - the lines of your last answer's layer still there (by their words anywhere in the band: a banner read while it
-    slid in sits lower next time), for 8 s from when a sign last saw the layer;
+    slid in sits lower next time): for 8 s from when a sign last saw the layer, and after that until an answer's clock
+    question says SpringBoard's own status bar answers there (no word: they stay cut);
   - text that appeared in the band since your last answer of the app (also after `look: false` actions and a `run`'s
     steps) while the rest of the screen stayed, that your own action doesn't explain. A line in the place of one
     before, about its size and length and alone (a count that changed), is no such sign.
@@ -73,21 +88,30 @@ Picture first, round 1. Runner 15 as before.
   what the next one compares with. No hit question is asked at a layer's place (it would go into a slow app's
   accessibility and hold the runner). Cut lines are never listed (no `o` ref, no `+`/`-` line), never matched by a
   `{text}` touch, a `wait_for` text or a step's `if`, never taken for the app's back button, never read as your typed
-  text, and nothing of their words is kept (only a keyed digest, its length and the place). A `wait_for {gone}` text,
-  or a step's `if`, while lines are cut can't be told (the time runs out as `timeout`, never `Done`). The answer says
-  which: `Note: a notification or a system panel covers the top of the screen …` when a sign found a layer, `Note:
-  Notification Center, Control Center or the lock screen covers the app …` (no line listed, the picture all black), or
-  the proof note above. The picture an answer made from the picture sends is that capture with the cut painted black
-  (the lines proven the app's own keep their pixels); a cut-short look's (`ocr: true` too) is the capture its text was
-  read from, painted the same way, never the stream's frame from before the judgement; when the text wasn't read in
-  time the band and your last answer's layer are painted on the stream's picture; a picture whose sides don't run the
-  screen's way is painted whole. The live view to the person is not changed. An `o` ref a layer covers now is refused
-  `covered`; a `{text}` not shown while lines are cut is `not_found` with the same words whether or not they hold it.
-  Not covered: a banner no sign sees (no plate found, no hit-test word, nothing to compare) is cut on the answer that
-  first shows it, and shown on the next if it is still there and that answer saw no sign either; a single new line in
-  the box of a target you touched; pictures of answers that judge no text (a whole-tree look's screenshot, `filmstrip`,
-  `compare_screen`, an action's picture on a fast app, explore's and a journey's pictures) are not painted; the plate's
-  thresholds are synthetic until the phone's frames confirm them.
+  text (the typed check reads only what is shown), and nothing of their words is kept (only a keyed digest, its length
+  and the place). A `wait_for {gone}` text, or a step's `if`, while lines are cut can't be told (the time runs out as
+  `timeout`, never `Done`); a `wait_for` for a new screen's title that no element says ends once the age rule proves
+  it, so give it more than 6 s. The answer says which: `Note: a notification or a system panel covers the top of the
+  screen …` when a sign found a layer, `Note: Notification Center, Control Center or the lock screen covers the app …`
+  (no line listed, the picture all black), or one of the proof notes above. The picture an answer made from the picture
+  sends is that capture with the cut painted black (the lines proven the app's own keep their pixels); a cut-short
+  look's (`ocr: true` too) is the capture its text was read from, painted the same way, never the stream's frame from
+  before the judgement (if that capture can't be had, the answer has no picture); when the text wasn't read in time the
+  band and your last answer's layer are painted on the stream's picture; an answer that judged nothing is painted with
+  your last answer's layer and the whole band; a picture whose sides don't run the screen's way is painted whole. A fast
+  app's picture (read from its tree) is painted too while a sign stands: a hit test's "over" of the last 8 s (its frame,
+  else the band), or SpringBoard's banner in the tree or over the app as it was read (the band). The live view to the
+  person is not changed. An `o` ref a layer covers now is refused `covered`; a `{text}` not shown while lines are cut is
+  `not_found` with the same words whether or not they hold it.
+  Not covered: a banner no sign sees that stays 6 s or more at the same place (a persistent banner, one the person
+  holds, an ordinary banner over an app where its plate isn't found) shows from the read 6 s after its first; a
+  layer's line carried as such stays cut while no clock word comes (landscape, a runner held), also when it was the
+  app's own; a tall layer's text below the band with no hit frame known (a timer's banner arriving while the clock
+  can't be asked); in landscape no plate and no clock are looked for (only the rule and the appeared lines); an app
+  that draws its own text where the status bar's clock is still gets its first clock question; pictures of answers
+  that judge no text with no sign standing (a fast app's screenshot, `filmstrip`, `compare_screen`, explore's and a
+  journey's pictures) are sent as taken; the plate's thresholds and the 6 s are synthetic until the phone's frames and
+  its plate miss rate confirm them.
 - Actions on a slow app read no tree of their own (rounds PF3, PF3b, PF3c). After an answer from the picture of an app
   proven slow, and after your own actions with `look: false` since it (each step of a `run` but the last) while the app
   in front is slow (after your own `open_app` or `open_url` to another app, that app's own speed decides: a fast one,
