@@ -47,7 +47,10 @@ Picture first, round 1. Runner 15 as before.
     or placeholder says the line's words whole, or one line of it does (a label with line breaks), never a part of a
     longer label; and its frame holds the line's whole box. Only keyed digests of those words are kept, never the words,
     and only those of the app's latest whole tree answer, until any action (round PF2f: words of an earlier screen prove
-    nothing on a later one);
+    nothing on a later one), and each only while the picture around its element (12 pt around its frame) is still the
+    one the tree was read on (round PF2g: a banner come over a header that says its sender's name, with no action
+    between, is not proven by the header; with no stream frame from the read to compare, or in landscape, the words
+    prove nothing and the age rule decides);
   - the age rule: the same text at the same place seen in every one of your reads of this app from its first sighting,
     8 s or more before, with no sign of a system layer, and proven as a group: a line with a line of the band within
     40 pt of it that isn't proven is not proven either (a second banner of the same sender brings a new preview under
@@ -134,8 +137,7 @@ Picture first, round 1. Runner 15 as before.
   holds, an ordinary banner over an app where its plate isn't found, a call's banner while no clock word comes:
   landscape, a held runner, an app whose status bar is hidden) shows from the read 8 s after its first; two banners of
   one sender whose lines are all alike, or a one-line banner that repeats the last, at the same place, with no read
-  between that missed them; a banner whose sender line sits in the frame of an element that says the sender's name,
-  read from the app's tree on that same screen with no action since (a conversation's header); a banner's one read line about a title's size in the box of a title you touched, on a screen
+  between that missed them; a banner's one read line about a title's size in the box of a title you touched, on a screen
   that stayed, shows as your touch's change; a layer's line carried as such, a hit frame's layer and the band after
   SpringBoard's banner in a tree stay cut while no clock word comes (landscape, a runner held, an app whose status bar
   is hidden), also over the app's own text, for as long as that lasts; a tall layer's text below the band with no hit
