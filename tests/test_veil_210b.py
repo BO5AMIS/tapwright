@@ -129,7 +129,10 @@ def test_D_a_tap_in_the_top_band_while_a_banner_arrives(plate):
         r = await d.run_tool("a", "tap", {"target": {"x": 200, "y": 215}, **NOSHOT})
         assert not leaked(r["text"]) and not leaked(texts(d))
         assert (daemon_module.VEIL_TOP if plate else daemon_module.VEIL_APPEARED) in r["text"]  # (PF2d, L13)
-        assert '"Groceries" @24,240' in texts(d) or "Groceries" in r["text"] or "o3" not in r["text"]
+        # (CodeRabbit, PR #32) the app's line below the band survives the cut: it is among the answer's lines at its place
+        # (an unchanged line is no `+` line, so the answer's text may not say it)
+        kept = d.control.client("a").picture.lines.values()
+        assert any(line.text == "Groceries" and tuple(line.rect[:2]) == (24.0, 240.0) for line in kept), list(kept)
         await finish(stop, task)
     run(go)
 
@@ -679,6 +682,13 @@ def test_a_whole_answer_resets_the_covered_refs():
     async def go():
         s = PictureSession()
         d, stop, task = await opened(s)
+        d._own_skew += daemon_module.OWN_AGE
+        r = await d.run_tool("a", "look", NOSHOT)  # (the title, proven by the first look's age: listed)
+        title = next(line.split()[0] for line in r["text"].splitlines() if f'"{TITLE.text}" @' in line)
+        # (CodeRabbit, PR #32) a banner over the title as an action on the same screen answers: its ref is covered first
+        s.runner_text, s.runner_picture = [LINES[0], *BANNER, *BELOW], picture(plate=True)
+        await d.run_tool("a", "tap", {"target": {"x": 200, "y": 600}, **NOSHOT})
+        assert title in d.control.client("a").picture.covered, d.control.client("a").picture
         s.runner_text = [LINES[0], *BANNER, ocr.Seen("Checkout", (24.0, 300.0, 100.0, 22.0), 1.0)]
         s.runner_picture = picture(plate=True)
         await d.run_tool("a", "tap", {"target": {"x": 200, "y": 600}, **NOSHOT})  # (another screen: a whole list)
