@@ -140,3 +140,103 @@ def test_1_a_tree_answers_text_from_before_an_action_is_no_reference():
         await finish(stop, task)
         assert s.tree_reads() > trees and not leaked(r["text"]), r["text"]
     run(go)
+
+
+# ==== 2: a still header's age survives the phone's text reading dropping a line now and then (s2a4) ====
+
+from test_pf4_210 import AGE, STEP, DrawnSession, later, shows  # noqa: E402
+
+# (s2a4: "Platinum" @333,76 68x15 over "1167" @352,95 27x12, one block; "home V" @74,84 on the row beside them)
+POINTS = ocr.Seen("Gold tier", (300.0, 60.0, 68.0, 15.0), 1.0)
+COUNT = ocr.Seen("1167", (318.0, 79.0, 27.0, 12.0), 1.0)
+PLACE = ocr.Seen("Home address", (60.0, 66.0, 120.0, 16.0), 1.0)
+
+
+async def _header_looks(dropped, seconds=3 * AGE):
+    """Looks every 1.5 s at a still header; at the looks `dropped(n)` says, the OCR leaves COUNT out (it is drawn all
+    the same). Returns [(t, POINTS shown, COUNT shown, COUNT read)]."""
+    s = DrawnSession()
+    d = make(s)
+    stop, task = await started(d)
+    out = []
+    t, n = 0.0, 0
+    while t <= seconds:
+        missing = dropped(n)
+        s.runner_text = [LINES[0], PLACE, POINTS, *([] if missing else [COUNT]), *BELOW]
+        s.unread = [COUNT] if missing else []
+        r = await d.run_tool("a", "look", NOSHOT)
+        out.append((t, shows(r, POINTS), shows(r, COUNT), not missing))
+        later(d, STEP)
+        t += STEP
+        n += 1
+    await finish(stop, task)
+    return out
+
+
+def test_2_a_header_line_the_ocr_drops_every_third_read_still_proves_its_block_from_8_s():
+    """(s2a4: the band unproven in 58 of 60 looks over 70 s) one line of the header's block is missing from every
+    third read: each time it came back as new, the block began again and never held 8 s."""
+    log = run(lambda: _header_looks(lambda n: n % 3 == 2))
+    shown = [t for t, points, _, _ in log if points]
+    assert shown and shown[0] <= AGE + STEP, log
+    assert all(points for t, points, _, _ in log if t >= shown[0]), log  # (and stays shown)
+    assert all(count == read for t, _, count, read in log if t >= shown[0]), log
+
+
+def test_2_two_reads_in_a_row_without_the_line_are_tolerated():
+    log = run(lambda: _header_looks(lambda n: n in (3, 4, 9, 10)))
+    shown = [t for t, points, _, _ in log if points]
+    assert shown and shown[0] <= AGE + STEP, log
+
+
+def test_2_three_reads_in_a_row_without_the_line_begin_the_block_anew():
+    """(the bound) missing from STILL_MISSES + 1 reads in a row: the line is new again when read, judged as any line
+    new to the band is (as before PF5: it appeared, its block is cut)."""
+    log = run(lambda: _header_looks(lambda n: 7 <= n <= 9))
+    back = 10 * STEP
+    assert not any(points for t, points, _, _ in log if back <= t < back + AGE - STEP), log
+
+
+def test_2_a_line_that_left_its_place_for_a_read_begins_anew():
+    """(the guard) the line not drawn at all for one read (the pixels around its box changed: it left, or something
+    covered it), then back with the same words: no age carried across."""
+    async def go():
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        log = []
+        t, n = 0.0, 0
+        while t <= 3 * AGE:
+            gone = n == 7
+            s.runner_text = [LINES[0], PLACE, POINTS, *([] if gone else [COUNT]), *BELOW]
+            s.unread = []
+            r = await d.run_tool("a", "look", NOSHOT)
+            log.append((t, shows(r, POINTS)))
+            later(d, STEP)
+            t += STEP
+            n += 1
+        await finish(stop, task)
+        back = 8 * STEP
+        assert not any(points for t, points in log if back <= t < back + AGE - STEP), log
+    run(go)
+
+
+def test_2_a_banners_line_never_gains_age_from_an_earlier_sighting_of_its_place():
+    """A banner's line is new words: an app line dropped from a read at the same place lends it nothing; and it never
+    shows (privacy)."""
+    async def go():
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        t, n = 0.0, 0
+        while t <= 3 * AGE:
+            banner = 5 <= n <= 6
+            s.runner_text = [LINES[0], PLACE, POINTS, *(BANNER if banner else [COUNT]), *BELOW]
+            s.unread = [COUNT] if banner else []
+            r = await d.run_tool("a", "look", NOSHOT)
+            assert not leaked(r["text"]), (t, r["text"])
+            later(d, STEP)
+            t += STEP
+            n += 1
+        await finish(stop, task)
+    run(go)

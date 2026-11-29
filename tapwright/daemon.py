@@ -768,6 +768,9 @@ class StillLine:
     readings: "tuple[tuple[bytes, float, bool], ...]" = ()
     # (PF4b, H4) the stream's witness of the line's place since the last read (None: none watched)
     watch: "StillWatch | None" = None
+    # (2.1.0 round PF5) the reads in a row since it was last read that didn't read its line while the picture around its
+    # box held (veil.STILL_MISSES at most: _still_after keeps the run across them)
+    misses: int = 0
 
     def holds(self, now: float) -> bool:
         """(PF4b, H4) May the run go on at a read `now`: at most STILL_GAP s since it was last seen, or the stream's
@@ -1309,6 +1312,11 @@ def _grown(rect: "tuple[float, float, float, float]", pad: float) -> "tuple[floa
     """A rectangle (x, y, width, height) with `pad` points more on every side."""
     x, y, w, h = rect
     return x - pad, y - pad, w + 2 * pad, h + 2 * pad
+
+
+def _overlaps(a: "tuple[float, float, float, float]", b: "tuple[float, float, float, float]") -> bool:
+    """(PF5) Do two rectangles (x, y, width, height) share any area?"""
+    return a[0] < b[0] + b[2] and b[0] < a[0] + a[2] and a[1] < b[1] + b[3] and b[1] < a[1] + a[3]
 
 
 def keys_top_in_text(seen: "list[ocr.Seen]", screen: tuple[float, float]) -> float | None:
@@ -13533,7 +13541,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if run is not None and id(line) not in owned:
                 used.add(id(run))
                 run = run.read_as(m, now)
-                out.append(dataclasses.replace(run, last=now, proven=run.proven or id(line) in proven))
+                out.append(dataclasses.replace(run, last=now, proven=run.proven or id(line) in proven, misses=0))
                 pairs.append((line, out[-1]))
                 continue
             picture = veillib.patch(judged.top, tuple(line.rect))
@@ -13551,10 +13559,21 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             out.append(StillLine(m, None if id(line) in owned else picture, now, now, signed,
                                  id(line) in proven and id(line) not in owned))
             pairs.append((line, out[-1]))
+        # (PF5, phone session 2) a run whose line this read didn't read goes on (its first time kept) across at most
+        # STILL_MISSES reads in a row, while the picture around its box is still the run's and no line read now lies on
+        # its box, at a read with no sign but the carry: the phone's text reading drops a still header's line now and
+        # then. Words never read again in that box, or pixels that changed (a line that left, a layer over it), end it
+        unread = [] if judged.loud else [
+            e for e in old if id(e) not in used and e.misses < veillib.STILL_MISSES and e.holds(now)
+            and e.patch is not None and veillib.patch_alike(e.patch, veillib.patch(judged.top, e.mark.rect))
+            and not any(veillib.in_band(line, screen) and _overlaps(tuple(line.rect), e.mark.rect) for line in listed)]
         # (PF4b, review PF4 H2, the lead's decision) a block of stacked lines holds still as one: a new or changed line
         # in it (a run begun now, or a reading first seen now) restarts every run of the block, proof included
-        groups = veillib.blocks([tuple(line.rect) for line, _ in pairs])
+        every = veillib.blocks([*(tuple(line.rect) for line, _ in pairs), *(e.mark.rect for e in unread)])
+        groups, unread_groups = every[:len(pairs)], every[len(pairs):]
         fresh_blocks = {g for g, (_, e) in zip(groups, pairs) if e.since >= now}
+        # (PF5) an unread line's run in a block that restarts restarts with it: it is dropped (begun anew when read)
+        unread = [e for g, e in zip(unread_groups, unread) if g not in fresh_blocks]
         if fresh_blocks:
             for g, (line, e) in zip(groups, pairs):
                 if g in fresh_blocks and e.since < now:
@@ -13564,6 +13583,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     renewed = StillLine(dataclasses.replace(e.mark, rect=tuple(line.rect)), picture, now, now,
                                         e.signed, False)
                     out[out.index(e)] = renewed
+        out += [dataclasses.replace(e, last=now, misses=e.misses + 1) for e in unread]
         # (PF4b, H4) each run's place is watched on the stream's frames from this read to the next; (PF4d, Q4) against
         # the frame at this read
         at_read = self._witness_thumb(frame)
@@ -14274,7 +14294,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             still = veillib.stayed(below, listed, self._same_line, screen)
             appeared = veillib.appeared(before.band, below, listed, self._same_line, base.values(), screen)
         fresh = [line for line in band_lines if before is not None and not veillib.matches(line, before.band)]
-        new = [line for line in appeared if line not in typing and id(line) not in steady]
+        # (PF5) a line read again after reads that missed its words, its run kept across them by its unchanged pixels
+        # (_still_after, veil.STILL_MISSES), was there all along: it didn't appear
+        unmissed = {id(line) for line in listed if id(line) in held_by and held_by[id(line)].misses > 0}
+        new = [line for line in appeared if line not in typing and id(line) not in steady and id(line) not in unmissed]
         # (PF2d, the lead's decision 2, review PF2c finding 2) a touch explains a line only in place, on a screen that
         # stayed: inside its target's box, where a line of about its size and length stood before (a count, the
         # target's own words changed). After a touch that opened another screen it explains nothing

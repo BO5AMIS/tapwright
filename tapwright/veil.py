@@ -99,6 +99,12 @@ STILL_PAD = 6.0
 STILL_BOX = 4.0
 STILL_TOLERANCE = 24
 STILL_GAP = 3.0
+# (2.1.0 round PF5, phone session 2: a header's lines read in some reads and not in others) a run goes on across at most
+# this many reads in a row that don't read its line, while each of them shows the picture around its box unchanged (no
+# other line there, no sign but the carry): the line is there and only its words went unread. Read again with the same
+# words in its box, it keeps its first time; a line that left changed those pixels and begins anew. At the agent's pace
+# (a look every 1.5 s) two reads are 3 s without the words, STILL_GAP's own reach between two reads
+STILL_MISSES = 2
 # seconds: a line that first held still within this long of a layer's sign, while new to the band, came with that layer
 # (a banner's own lines): the group rule judges it, never its stillness alone
 STILL_SIGN = 1.0
