@@ -1,6 +1,7 @@
 """Tapwright 2.0.4, part 3: the review of 2.0.4's Lows (L5, L6, L8) and the lead's doubt item, one test (or more) per fix."""
 import pytest
 from fakes import el
+from test_204_back import no_pc_ocr  # noqa: F401 (autouse: no OCR on this computer, the phone's runner text only)
 
 from tapwright import ui
 
@@ -23,7 +24,6 @@ def test_a_filled_field_is_not_found_by_its_placeholder():
 
 def test_l5_a_spinner_beside_a_still_target_is_no_wait_and_no_note():
     import asyncio
-    import time
 
     from test_204b import DONE_RECT, _picture, _steady_daemon
 
@@ -56,8 +56,8 @@ def test_l5_the_note_says_the_target_moved_not_that_the_screen_had_just_changed(
 # ---- L6: back takes "exactly one" only from an answer read whole ----
 
 def test_l6_back_doesnt_take_the_button_from_a_cut_answer():
-    from fakes import FrameFeeder, button
-    from test_204_back import SEARCH, UPRIGHT, no_pc_ocr  # noqa: F401 (fixture)
+    from fakes import FrameFeeder
+    from test_204_back import SEARCH, UPRIGHT
     from test_daemon import finish, make, run, started
 
     async def go():
@@ -172,7 +172,6 @@ def test_a_point_tap_through_the_tool_is_judged_when_the_screen_stood_still_befo
         tap = d.session.tap
 
         async def by_hands(*args, **kwargs):  # (the hands played it: the session says when)
-            import time
             out = await tap(*args, **kwargs)
             d.session.hands_at, d.session.hands_connection = time.monotonic(), None
             return out
