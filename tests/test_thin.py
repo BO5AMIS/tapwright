@@ -107,16 +107,24 @@ def test_the_thin_call_imports_only_the_standard_library():
 
 @pytest.mark.skipif(bool(os.environ.get("CI")), reason="a wall-clock bound is flaky on shared CI machines")
 def test_the_thin_call_starts_in_under_half_a_second():
-    """`python -m tapwright call --help` doesn't load the heavy CLI: it dispatches before it. Best of three, since
-    the first run may pay for cold disk caches."""
+    """`python -m tapwright call --help` doesn't load the heavy CLI: it dispatches before it. (2.1.0, review PF4d T1)
+    What is ours to keep short is the thin path's own imports, measured by Python itself (`-X importtime`): the
+    process's start around them is the PC's (a bare `python -c pass` took up to 1.1 s on a loaded PC, 13 starts of 30
+    over 0.5 s), so a wall-clock bound on the whole command failed with no change of ours. Best of three, since the
+    first run may pay for cold disk caches."""
     best = 9.0
     for _ in range(3):
-        began = time.perf_counter()
-        out = subprocess.run([sys.executable, "-m", "tapwright", "call", "--help"], cwd=ROOT, capture_output=True,
-                             text=True)
-        best = min(best, time.perf_counter() - began)
+        out = subprocess.run([sys.executable, "-X", "importtime", "-m", "tapwright", "call", "--help"], cwd=ROOT,
+                             capture_output=True, text=True)
         assert out.returncode == 0 and "--apps" in out.stdout
-    assert best < 0.5, f"call --help took {best:.2f} s"
+        ours = 0
+        for line in out.stderr.splitlines():  # "import time: self [us] | cumulative | imported package"
+            parts = [p.strip() for p in line.removeprefix("import time:").split("|")]
+            if len(parts) == 3 and parts[2] in ("tapwright", "tapwright.entry", "tapwright.thin"):
+                ours += int(parts[1])
+        assert ours > 0, out.stderr[-500:]
+        best = min(best, ours / 1e6)
+    assert best < 0.25, f"the thin path's imports took {best:.2f} s"
 
 
 def test_the_main_entry_dispatches_call_before_the_heavy_cli_loads():
