@@ -366,3 +366,32 @@ def test_a_proven_box_restores_no_pixel_of_a_withheld_line_beside_it():
     masked = Image.open(io.BytesIO(veil.mask(shot.getvalue(), (400.0, 800.0), found))).convert("L")
     assert masked.getpixel((170 * 3, 79 * 3)) < 30  # (inside both boxes: the withheld line's, painted)
     assert masked.getpixel((220 * 3, 63 * 3)) > 200  # (the proven line's own box, outside the other's: as taken)
+
+
+# ==== 4733607798: the picture of an answer whose text a timer's frame cut at the app's first line is painted down to
+# the frame's bottom, the boxes of the lines it lists kept ====
+
+def test_a_timers_frame_cut_at_the_apps_first_line_paints_its_picture_to_the_frames_bottom():
+    from PIL import ImageDraw
+
+    async def go():
+        s = ShotSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text, s.runner_picture = [LINES[0], *BELOW], picture(plate=False)
+        await d.run_tool("a", "look", NOSHOT)
+        s.clock_said = (session_module.BANNER_OVER, TIMER_FRAME)
+        s.runner_text = [LINES[0], *PILL, *BELOW]
+        img = picture(plate=False)
+        ImageDraw.Draw(img).rectangle([300 * 3, 300 * 3, 380 * 3, 400 * 3], fill=128)  # (the layer's photo, no text)
+        s.runner_picture = img
+        r = await d.run_tool("a", "look", {})
+        view = d.control.client("a")
+        await finish(stop, task)
+        assert '"Groceries"' in r["text"] and '"Fruit"' in r["text"] and '"Bread"' in r["text"], r["text"]
+        assert view.picture.veil.reach == 240.0, view.picture.veil  # (the text cut as PF5b left it)
+        shot = grey(r)
+        assert px(shot, 340, 350) < 30  # (inside the frame, below the text cut: painted)
+        assert px(shot, 40, 310) > 200 and px(shot, 40, 370) > 200  # (the listed lines' own boxes: as taken)
+        assert px(shot, 200, 600) > 200  # (below the frame: as taken)
+    run(go)

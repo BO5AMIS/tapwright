@@ -181,6 +181,11 @@ class Veil:
     # (CodeRabbit, PR #32) the band's own edge (band()), for a layer with no box: a line whose top is above it is the
     # band's (in_band), its centre below the edge or not; 0: none (a line is judged by its centre against `reach` only)
     edge: float = 0.0
+    # (CodeRabbit, PR #32) a hit frame's layer whose text cut ends at the app's first line read again inside it: the
+    # picture is painted down to the frame's bottom (`paint_to`; 0: to `reach`), but for `shown`, the boxes of the lines
+    # the answer lists there (the text cut is unchanged: covers() never looks at either)
+    paint_to: float = 0.0
+    shown: "tuple[tuple[float, float, float, float], ...]" = dataclasses.field(default=(), compare=False, repr=False)
 
     @property
     def signal(self) -> bool:
@@ -669,10 +674,12 @@ def mask(picture: bytes, screen: "tuple[float, float]", veil: Veil) -> bytes:
         draw.rectangle([0, 0, img.width, img.height], fill=(0, 0, 0))
     else:
         sx, sy = img.width / screen[0], img.height / screen[1]
-        original = img.copy() if veil.spare and not veil.whole else None
+        original = img.copy() if (veil.spare or veil.shown) and not veil.whole else None
         x, y, w, h = veil.region(screen)
+        if not veil.whole and veil.box is None and veil.paint_to > y + h:
+            h = veil.paint_to - y  # (CodeRabbit, PR #32: down to a hit frame's bottom, the listed lines kept below)
         draw.rectangle([int(x * sx) - 1, int(y * sy) - 1, int((x + w) * sx) + 1, int((y + h) * sy) + 1], fill=(0, 0, 0))
-        for bx, by, bw, bh in (veil.spare if original is not None else ()):
+        for bx, by, bw, bh in ((*veil.spare, *veil.shown) if original is not None else ()):
             box = (max(0, int(bx * sx)), max(0, int(by * sy)), min(img.width, int((bx + bw) * sx)),
                    min(img.height, int((by + bh) * sy)))
             if box[2] > box[0] and box[3] > box[1]:

@@ -12958,10 +12958,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         # nothing, the one of the agent's last picture answer) is blacked out in the picture sent
         veil = holder["veil"] if "veil" in holder else (view.picture.veil if isinstance(view.picture, PictureSeen)
                                                         else None)
-        if "veil" not in holder and veil is not None and veil.spare:
+        if "veil" not in holder and veil is not None and (veil.spare or veil.shown):
             # (PF2d, review PF2c L9) an older answer's layer on a newer picture: its proven boxes were that capture's
-            # (a banner over the title now would show through them): the band is painted whole
-            veil = dataclasses.replace(veil, spare=())
+            # (a banner over the title now would show through them): the band is painted whole (CodeRabbit, PR #32:
+            # and the listed lines' boxes below the text cut too)
+            veil = dataclasses.replace(veil, spare=(), shown=())
         if veil is None:
             veil = self._fast_veil(view)  # (PF2d, decision 8: a fast app's picture while a layer signal stands)
         if veil is None:
@@ -14258,6 +14259,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return found
         if found.box is None:  # (a line that begins in the band is the band's: Veil.edge)
             found = dataclasses.replace(found, edge=veillib.band(self.session.screen))
+        if found.paint_to > found.reach:  # (the lines listed inside the painted part keep their boxes: Veil.shown)
+            found = dataclasses.replace(found, shown=tuple(
+                tuple(line.rect) for line in listed
+                if not found.covers(line.rect) and line.rect[1] < found.paint_to))
         return dataclasses.replace(found, withheld=tuple(tuple(line.rect) for line in listed if found.covers(line.rect)))
 
     def _veil_found(self, listed: "list[ocr.Seen]", picture: "bytes | None", before: "PictureSeen | None" = None,
@@ -14386,6 +14391,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         clear_now = said == session_module.BANNER_CLEAR
         regions: "list[tuple[str, float, float]]" = []  # (why, top, bottom): full-width regions a detector found
         held = 0.0
+        paint_to = 0.0
         over, witnessed = self._witness()
         if over_now:
             over, witnessed = True, frame or witnessed
@@ -14396,6 +14402,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # answer's region is bounded by the app seen through it (_layer_bounded); a later answer with no clock word
             # can't see the layer's height, so it cuts down to the frame's bottom until the clock's next word
             frame_bottom = box[1] + box[3] if box is not None else 0.0
+            framed = box
             if box is not None and before is not None:
                 box = self._layer_bounded(box, listed, before)
             layer = veillib.Veil(box, "witness", reach=reach)
@@ -14409,6 +14416,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 regions.append(("witness", box[1], box[1] + box[3]) if box is not None else ("witness", 0.0, reach))
                 if box is not None:
                     held = frame_bottom  # (PF2e, decision 4: any hit frame's layer is kept, not only a tall one)
+                if box is not None and box != framed:
+                    # (CodeRabbit, PR #32) the text is cut down to the app's first line read again, but the layer may
+                    # draw what has no text (a photo) beside the app's lines below that: the picture is painted down to
+                    # the frame's bottom, the boxes of the lines the answer lists kept (Veil.paint_to, Veil.shown)
+                    paint_to = frame_bottom
         if floor > reach:
             # (2.1.0 round PF5) a picture answer under SpringBoard-over (_over_unknown asked nothing of a line across the
             # band's edge): the band reaches down to the bottom of such a line, cut whole as the layer's region
@@ -14554,7 +14566,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 cut_to = max(cut_to, before.veil.reach)
             # (a detector's word is said as such; nothing found: "unseen")
             return veillib.Veil(None, regions[0][0] if regions else "unseen", by=by, reach=cut_to, spare=spare_typed,
-                                signs=signs, held=held)
+                                signs=signs, held=held, paint_to=paint_to)
         # (PF2d) a line in a detector's region is never proven (a sign wins over every proof); (PF4) a line steady by
         # its own pixels is proven alone, whatever its neighbours
         # (CodeRabbit, PR #32) a line that begins in the band is judged with the band's, as Veil.covers has it (`edge`)
@@ -14583,7 +14595,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                              frozenset(line_key(line) for line in listed if veillib.in_band(line, screen) and (
                                  line in carried_now or (in_plate(line) and id(line) not in steady_proven))))
         return veillib.Veil(None, why, by=by, reach=cut_to, spare=(*spare_typed, *(tuple(line.rect) for line in proven)),
-                            signs=signs, held=held, judged=judged)
+                            signs=signs, held=held, judged=judged, paint_to=paint_to)
 
     def _layer_bounded(self, box: "tuple[float, float, float, float]", listed: "list[ocr.Seen]",
                        before: "PictureSeen") -> "tuple[float, float, float, float]":
