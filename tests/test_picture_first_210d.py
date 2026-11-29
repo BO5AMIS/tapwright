@@ -539,26 +539,33 @@ def test_a_switch_the_app_turns_back_is_never_said_off():
     async def go():
         s = ActSession()
         s.switch = True
-        plain, read = s.tap, s.read_text
+        plain, shot, paired = s.tap, s.screen_picture, s.read_text_and_picture
+        tapped, observed, answered = [], [], []
 
         async def tap(target, hold_ms=60):
             done = await plain(target, hold_ms)
-
-            async def revert():
-                await asyncio.sleep(0.05)
-                s.switch = True
-            asyncio.get_running_loop().create_task(revert())
+            tapped.append(True)
             return done
 
-        async def read_text(level="accurate"):
-            await asyncio.sleep(0.15)
-            return await read(level)
+        async def screen_picture(width=None):
+            # (CodeRabbit, PR #32) the app turns the switch back right after the first picture taken after the tap
+            # showed it off: the first observation sees off, whatever the timing
+            out = await shot(width)
+            if tapped:
+                observed.append(s.switch)
+                s.switch = True
+            return out
+
+        async def read_text_and_picture(level="accurate", width=None):
+            answered.append(s.switch)  # (the answer's own capture)
+            return await paired(level, width)
         d = make(s)
         stop, task = await started(d)
         await picture_view(s, d)
-        s.tap, s.read_text = tap, read_text
+        s.tap, s.screen_picture, s.read_text_and_picture = tap, screen_picture, read_text_and_picture
         got = await call(d, "toggle", {"target": {"x": 355, "y": 250}, "screenshot": False})
         first = got[1].splitlines()[0]
+        assert observed[:1] == [False] and answered[-1:] == [True], (observed, answered)  # (the disagreement)
         assert got[0] == "ok" and "no longer" not in first and "Look to check it" in first and s.switch is True
         await finish(stop, task)
     run(go)
