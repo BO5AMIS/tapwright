@@ -14,7 +14,7 @@ from test_veil_210b import NOSHOT
 from test_veil_210f import grey, px
 
 from tapwright import daemon as daemon_module
-from tapwright import ocr, ui
+from tapwright import ocr, ui, veil
 from tapwright import session as session_module
 
 
@@ -165,4 +165,38 @@ def test_an_actions_lookup_takes_the_late_tree_only_with_its_app_in_front(front_
         assert ("late" in s.calls) == used, s.calls
         await feeder.stop()
         await finish(stop, task)
+    run(go)
+
+
+# ==== 4733607776: a layer a detector found can hide the text: its absence can't be told, even with no line cut ====
+
+FOOTER = ocr.Seen("Terms and privacy", (20.0, 700.0, 200.0, 20.0), 1.0)
+CARD = veil.Veil((8.0, 300.0, 384.0, 200.0), "witness", reach=veil.TOP_BAND)  # (a card with no text read on it)
+
+
+def _layered(d, layer):
+    from tapwright.session import Front, FRONT_APP
+
+    async def screen_text(*a, **k):
+        return [LINES[0], FOOTER], ""
+
+    async def front():
+        return Front(FRONT_APP, SHOP)
+
+    async def read(f):
+        return await f()
+    d._screen_text, d._front_state_now, d._read = screen_text, front, read
+    d._veil_now = lambda lines, seen, *a, **k: layer
+    d._ocr_possible = lambda: True
+
+
+@pytest.mark.parametrize("layer,told", [(CARD, None), (veil.Veil(None, veil.UNPROVEN, reach=veil.TOP_BAND), False),
+                                        (veil.Veil(None, "overlay", whole=True), None)])
+def test_text_under_a_layer_with_no_line_read_is_not_said_gone(layer, told):
+    async def go():
+        d = make(ShotSession())
+        _layered(d, layer)
+        cut_tree = await d._presence([], ui.Target(text="Checkout"), "text", "Checkout", True, 2.0)
+        picture = await d._picture_presence(SHOP, "Checkout", 2.0)
+        assert (cut_tree, picture) == (told, told)
     run(go)

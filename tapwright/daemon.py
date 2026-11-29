@@ -12473,10 +12473,12 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return None  # neither the phone nor this computer read it: nothing was seen, and nothing proven absent
         # (PF2, PF2b: a layer's text proves nothing; judged on the read's own capture. PF2c, review PF2b L10: lines cut
         # (a layer's, or the top's not proven the app's own) may hold it: not there can't be told)
-        shown, hidden = veillib.cut(self._picture_lines(found), self._veil_now(self._picture_lines(found), found))
+        layer = self._veil_now(self._picture_lines(found), found)
+        shown, hidden = veillib.cut(self._picture_lines(found), layer)
         if _seen_text(str(want), shown):
             return True
-        return None if hidden else False
+        # (CodeRabbit, PR #32) a layer a detector found may cover the text with no line of it read (a card's picture)
+        return None if hidden or (layer is not None and layer.signal) else False
 
     async def _picture_presence(self, bundle: str, want: object, left: float) -> "bool | None | str":
         """(PF3b, review PF3 finding 13 and L19) One picture poll of wait_for on a slow app's picture view, in one turn of
@@ -12501,10 +12503,12 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if note:
                 return None
             lines = self._picture_lines(seen)
-            shown, hidden = veillib.cut(lines, self._veil_now(lines, seen))
+            layer = self._veil_now(lines, seen)
+            shown, hidden = veillib.cut(lines, layer)
             if _seen_text(str(want), shown):
                 return True
-            return None if hidden else False
+            # (CodeRabbit, PR #32) as _presence: a layer found may hide the text even when no line of it was read
+            return None if hidden or (layer is not None and layer.signal) else False
         if not self._ocr_possible():
             return "front"  # (no text can be read here: the tree's polls, as before)
         try:
