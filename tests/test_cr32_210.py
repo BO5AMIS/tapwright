@@ -18,8 +18,8 @@ from tapwright import daemon as daemon_module
 from tapwright import ocr, ui, veil
 from tapwright import session as session_module
 
-
 state = test_slow_readable_203.state  # (the fixture)
+
 
 def run(go):
     return asyncio.run(go())
@@ -285,3 +285,34 @@ def test_a_short_read_that_names_another_app_sends_no_long_read_when_long_reads_
         assert runner.budgets()[2:] == [1500, 3000]  # (Other's normal-budget retry, and no 8 s read)
         assert tree.tier != "full"
     run(go)
+
+
+# ==== 4733607789 (and minor ui.py:1825-1826): a selector's words as written first; words that fold to nothing ====
+
+def test_a_label_as_written_tells_two_words_that_fold_to_one_apart():
+    items = [button("e1", "سال", rect=(20, 100, 100, 40)), button("e2", "سأل", rect=(20, 200, 100, 40))]
+    assert ui.resolve(items, ui.Target(label="سأل")).ref == "e2"
+    assert ui.resolve(items, ui.Target(text="سأل")).ref == "e2"
+    assert ui.resolve(items, ui.Target(label="سال")).ref == "e1"
+    assert ui.resolve(items, ui.Target(label="سأل", index=0)).ref == "e2"
+    # (the fold stays a fallback: a hamza the agent left out still finds the one control that has it)
+    assert ui.resolve([items[1]], ui.Target(label="سال")).ref == "e2"
+
+
+@pytest.mark.parametrize("kind", ["label", "text"])
+def test_words_that_fold_to_nothing_never_match_an_element_with_none(kind):
+    from tapwright.session import Refused
+    items = [button("e1", "", rect=(20, 100, 100, 40)), button("e2", "Next", rect=(20, 200, 100, 40))]
+    with pytest.raises(Refused) as e:
+        ui.resolve(items, ui.Target(**{kind: "ـــ"}))
+    assert e.value.code == "not_found"
+    assert ui.resolve([*items, button("e3", "ـــ", rect=(20, 300, 100, 40))], ui.Target(**{kind: "ـــ"})).ref == "e3"
+
+
+# ==== minor ui.py:1761: typed text that folds to nothing is checked, never "as typed" by default ====
+
+def test_typed_text_that_folds_to_nothing_is_not_said_shown():
+    assert daemon_module.typed_shows("ـــ", [], [seen("Search", 100)]) == ""
+    assert daemon_module.typed_shows("​", [], [seen("Search", 100)]) == ""
+    assert daemon_module.typed_shows("", [], []) == "as typed"
+    assert daemon_module.typed_shows("   ", [], []) == "as typed"

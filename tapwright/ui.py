@@ -1724,14 +1724,26 @@ _ARABIC_FOLD = {**{c: None for c in (*range(0x064B, 0x0660), 0x0670, 0x0640, 0x0
 _ARABIC_LETTERS = {**_ARABIC_FOLD, 0x0649: "ي", 0x0629: "ه"}  # ى -> ي, ة -> ه
 T = TypeVar("T")
 FOLD_LETTERS: "contextvars.ContextVar[bool]" = contextvars.ContextVar("tapwright_fold_letters", default=False)
+# (CodeRabbit, PR #32) a selector's words matched as written first (white space and case aside, no Arabic folded): two
+# controls whose words fold to one (سأل and سال) are told apart by the one the agent wrote
+LITERAL: "contextvars.ContextVar[bool]" = contextvars.ContextVar("tapwright_literal", default=False)
 
 
 def fold_arabic(text: str) -> str:
     """(2.0.4) `text` with Arabic written one way (see _ARABIC_FOLD; with FOLD_LETTERS set, _ARABIC_LETTERS too); text with
     no Arabic character in it is returned as it is."""
-    if not any("؀" <= c <= "ۿ" or c in "‎‏؜﻿" for c in text):
+    if LITERAL.get() or not any("؀" <= c <= "ۿ" or c in "‎‏؜﻿" for c in text):
         return text
     return text.translate(_ARABIC_LETTERS if FOLD_LETTERS.get() else _ARABIC_FOLD)
+
+
+def as_written(find: "Callable[[], list[T]]") -> "list[T]":
+    """(CodeRabbit, PR #32) What `find` finds with no Arabic folded (LITERAL): the selector's words as written, first."""
+    token = LITERAL.set(True)
+    try:
+        return find()
+    finally:
+        LITERAL.reset(token)
 
 
 def folding_letters(find: "Callable[[], list[T]]") -> "list[T]":
@@ -1813,8 +1825,11 @@ def _hits(items: list[Element], target: Target) -> tuple[list[Element], str, str
     elif target.label is not None:
         def by_label() -> list[Element]:
             want = _norm(target.label)
+            if not want and target.label.strip():
+                return []  # (CodeRabbit, PR #32: words that fold to nothing never match an element with no label)
             return _without_nested([e for e in items if want in _forms(e.label)])
-        hits = by_label() or folding_letters(by_label)  # (part 3, L1: as written first)
+        # (CodeRabbit, PR #32: the words as written, then folded; part 3, L1: the letter pairs last)
+        hits = as_written(by_label) or by_label() or folding_letters(by_label)
         what = f'label "{target.label}"'
         miss = f'nothing on screen has label "{target.label}"; use {{text}} for a partial match, or look.'
     else:
@@ -1823,6 +1838,8 @@ def _hits(items: list[Element], target: Target) -> tuple[list[Element], str, str
 
         def by_text() -> list[Element]:
             want = _norm(target.text)
+            if not want and target.text.strip():
+                return []  # (CodeRabbit, PR #32: words that fold to nothing never match an element with no text)
             hits = [e for e in pool if want in _forms(e.label) | _forms(e.value)]
             if not hits:  # (2.0.4) a field named by the words it shows while empty: after its label and value
                 hits = [e for e in pool if _shows_placeholder(e) and want in _forms(e.placeholder)]
@@ -1831,7 +1848,8 @@ def _hits(items: list[Element], target: Target) -> tuple[list[Element], str, str
             if not hits:
                 hits = [e for e in pool if _shows_placeholder(e) and any(want in form for form in _forms(e.placeholder))]
             return _without_nested(hits)
-        hits = by_text() or folding_letters(by_text)  # (part 3, L1: as written first)
+        # (CodeRabbit, PR #32: the words as written, then folded; part 3, L1: the letter pairs last)
+        hits = as_written(by_text) or by_text() or folding_letters(by_text)
         what, miss = f'text "{target.text}"', f'nothing on screen shows "{target.text}"; look, then pick another target.'
     return hits, what, miss
 

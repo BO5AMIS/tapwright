@@ -1373,7 +1373,9 @@ def typed_shows(text: str, before: "list[ocr.Seen] | None", after: "list[ocr.See
     elements); the text must show more often than there ("John" already in a field is no proof the keys went in)."""
     want = ui.norm_text(text)
     if not want:
-        return "as typed"
+        # (CodeRabbit, PR #32) only text with nothing to see is "as typed" unseen: a tatweel or a zero-width character
+        # alone folds to nothing, and is checked like any other text (it can't show: never said to)
+        return "as typed" if not text.strip() else ""
 
     def count(seen: "list[ocr.Seen]", part: str, norm: "Callable[[str], str]" = ui.norm_text) -> int:
         return sum(norm(line.text).count(part) for line in seen)
