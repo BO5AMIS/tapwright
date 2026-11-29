@@ -6147,6 +6147,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         taken = await self._taken_away(view, box.get("app"), read=self.session.app)
         self._recheck_later(client_id, box.get("app"), taken)
         if taken:  # the screen the agent is shown is the app's, back in front, not the other app's
+            # (CodeRabbit, PR #32) the capture and the layer an answer of the other app kept (_picture_after's) go too:
+            # the look's picture is of the app again, never the other app's screen
+            if (holder := _ANSWER_VEIL.get()) is not None:
+                holder.clear()
             return await self._look(view, shot, [str(result)], [*notes, taken])
         answer = await self._learn(view, name, args, answer, box, began)
         # (PF1b, M10) an answer made from the picture lists no elements: its picture comes, as after a cut-short read

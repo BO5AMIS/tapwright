@@ -216,3 +216,37 @@ def test_a_picture_diff_says_a_changed_number(was, now, said):
         assert change == [f'- o1 "{was}"', f'+ o2 "{now}" @20,400 200x24'] and kept == 0, change
     else:
         assert change == [] and kept == 1 and list(lines) == ["o1"], change
+
+
+# ==== 4733607783: the answer a recovery replaces never sends the capture taken for the other app ====
+
+def test_a_touch_taken_away_answers_with_the_apps_own_picture_never_the_other_apps_capture():
+    import io
+
+    from PIL import Image
+    from test_picture_first_210 import fast
+
+    async def go():
+        s = ShotSession()
+        fast(s)  # (the answer reads the tree: the recovery's look)
+        s.tree = [button("e1", "Groceries", "g", rect=(24, 240, 96, 20))]
+        d = make(s)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", NOSHOT)
+        other = io.BytesIO()
+        Image.new("RGB", (400, 800), (0, 0, 0)).save(other, "JPEG")  # (the other app's screen: all black here)
+        plain = d._after
+
+        async def after(*a, **k):
+            answer = await plain(*a, **k)
+            d._shown_veil(None, other.getvalue())  # (a picture answer of the app the touch opened kept its capture)
+            return answer
+
+        async def taken(*a, **k):
+            return "Note: a banner took the touch; the app was opened again."
+        d._after, d._taken_away = after, taken
+        r = await d.run_tool("a", "tap", {"target": {"ref": "e1"}, "screenshot": True})
+        await finish(stop, task)
+        assert "image" in r, r["text"]
+        assert px(grey(r), 200, 700) > 200  # (the app's own screen, never the other app's black capture)
+    run(go)
