@@ -20,6 +20,21 @@ A hotfix for four findings of a phone run on a shopping app (2026-11-28). Runner
 - The phone's text reading defaults to English and Arabic (`TAPWRIGHT_OCR_LANGUAGES` unset; empty means Vision's default,
   and a phone that can't read a default language is read without languages). Text matching folds Arabic: short vowels,
   tatweel and bidi marks left out, alef, ya, ta marbuta and kaf forms one, Arabic-Indic digits as ASCII.
+- A button tapped as it appears (a summary's Done sliding in) no longer takes the tap and does nothing: an element touch
+  waits, at most 0.5 s, for the picture around its target to stand still for 0.15 s. When it was still moving and the
+  tap changed nothing, the answer says so and suggests one more tap.
+- A change that shows after the 1.5 s an element touch waits (a selection's checkmark) is reported: the picture is
+  compared once more as the answer is made, and a change found then is read, never `No visible change`.
+- `type_text` no longer passes on WebDriverAgent's raw "stale element reference … not present in the current view
+  anymore": it is `stale`, saying the field was redrawn and whether any keys went out.
+- An in-app browser or a sign-in sheet that another process draws over the whole screen no longer blocks element
+  touches near the top for good. The `covered` refusal names the process and says to look again; the elements of a
+  look made after it are touched (a point there is still refused, and another process's sheet is covered as before).
+- An element of the app's own list is no longer refused `stale` because a banner the look saw over the app has gone;
+  only an element of the system's part (an alert's button, a tile of a system read) is.
+- `open_app` and `open_url` whose open went out but whose read of what is in front failed answer the open's success
+  with a note (look before touching; don't open it again), never an error that invites opening a link twice. The next
+  touch is refused until a look.
 
 ## 2.0.3
 
