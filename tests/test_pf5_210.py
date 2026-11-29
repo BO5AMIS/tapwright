@@ -317,3 +317,57 @@ def test_3_every_look_while_it_rings_and_one_with_no_clock_word_keep_the_band_cu
             assert '"Groceries"' in r["text"] and "Pasta" not in r["text"] and '"Stop"' not in r["text"], (said, r)
         await finish(stop, task)
     run(go)
+
+
+# ==== 4: a look writes a trace line (TAPWRIGHT_TRACE=1): its answer, its cut, why a look under SpringBoard went to the tree ====
+
+import json  # noqa: E402
+
+from tapwright import trace  # noqa: E402
+
+
+def _traced_looks(tmp_path, on=True):
+    path = tmp_path / "trace.jsonl"
+
+    async def go():
+        s = ShotSession()
+        d = make(s)
+        stop, task = await started(d)
+        if on:
+            trace.enable(path)
+        try:
+            s.front_now = Front(FRONT_OVER, SHOP)  # (no answer of the app yet: the tree answers)
+            s.runner_picture = picture(plate=True)
+            s.runner_text = [LINES[0], *BANNER, *BELOW]
+            await d.run_tool("a", "look", NOSHOT)
+            s.front_now = Front(daemon_module.session_module.FRONT_APP, SHOP)
+            s.runner_text, s.runner_picture = [LINES[0], *BELOW], picture(plate=False)
+            await d.run_tool("a", "look", NOSHOT)
+            s.front_now = Front(FRONT_OVER, SHOP)
+            s.runner_text, s.runner_picture = [LINES[0], *BANNER, *BELOW], picture(plate=True)
+            await d.run_tool("a", "look", NOSHOT)
+        finally:
+            trace.disable()
+            await finish(stop, task)
+    run(go)
+    return path
+
+
+def test_4_each_look_writes_its_answer_its_cut_and_the_failed_check(tmp_path):
+    path = _traced_looks(tmp_path)
+    looks = [line for line in trace.load(path) if line.get("tool") == "look"]
+    assert [line["kind"] for line in looks] == ["look"] * 3, looks
+    assert [line.get("answer") for line in looks] == ["tree", "picture", "picture"], looks
+    assert looks[0].get("over") == "no answer", looks[0]
+    assert "over" not in looks[1] and "over" not in looks[2], looks
+    veil = looks[2]["veil"]
+    assert set(veil) == {"why", "cut", "reach", "whole"} and veil["cut"] >= 2 and veil["reach"] >= 220, veil
+    assert "returned" in looks[0]["phases"]
+    raw = path.read_text(encoding="utf-8")
+    assert not any(word in raw for word in ("Someone", "station", "Groceries", "Fruit", "Bread")), raw  # (no text)
+    json.loads(raw.splitlines()[0])
+
+
+def test_4_with_the_trace_off_nothing_is_written(tmp_path):
+    path = _traced_looks(tmp_path, on=False)
+    assert not path.exists()

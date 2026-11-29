@@ -5307,12 +5307,14 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         self._scrolled_first.discard(client_id)
         earned: list[str] = []
         token = _REFLEXED.set(earned)
-        traced = trace.begin(name)  # (None unless TAPWRIGHT_TRACE=1 and a touch tool)
+        traced = trace.begin(name)  # (None unless TAPWRIGHT_TRACE=1 and a touch tool or a look)
         # (2.1.0) an action's reads have no 8 s long budget (audit, explore's floor, wait_for and look's elements: all do)
         # (PF1b, M11) only where the answer may come from the picture: else the reads are 2.0.4's, the 8 s one included
         long_reads = session_module.LONG_READS.set(False) if name in ACTIONS and self._picture_ready() else None
         try:
             answer = await self._run_tool_core(client_id, name, args)
+            if name == "look":
+                trace.note("answer", "tree")  # (PF5: the look trace; a picture answer said "picture" first)
             if client_id in self._scrolled_first:  # the action scrolled to its target first (§16.2): the first line says so
                 answer = {**answer, "text": self._said_scrolled(answer["text"])}
             if earned:  # what the tool did by itself on the way (§18.7), said after the first line
@@ -8577,6 +8579,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         found = self._veil(listed, capture, None, clock=seen.clock if isinstance(seen, TextRead) else None,
                            own=self._own_marks(view, bundle), tree=tree)
         self._shown_veil(found, capture)
+        hidden_count = len(veillib.cut(listed, found)[1])
+        trace.note("veil", {"why": found.why, "cut": hidden_count, "reach": round(found.reach), "whole": found.whole})
         # (PF2d: learns only with no sign; unlearns under one; PF2e: a read with no capture only ends sightings)
         self._own_after(view, bundle, listed, found, None, judged=capture is not None)
         hidden = [s for s in veillib.cut(listed, found)[1] if not _said(s.text, known)]  # (what an element says shows)
@@ -13263,6 +13267,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     return "late"
             early = await self._clock_word(before.app) if over else None
             if over and not await self._banner_shows(early):
+                trace.note("over", "no evidence")  # (PF5: the look trace's word for why the tree answered)
                 return None
             asked, at_read = self.hub.mono(), self._frame_at_read()
             limit = session_module.OCR_LIMIT.set(PICTURE_LIMIT)
@@ -13275,6 +13280,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 if self.unlocked_since(asked):
                     raise Refused("busy", UNLOCK_BUSY) from None
                 if over:
+                    trace.note("over", "unread")
                     return None  # (PF4: nothing judged what is over the app: never its picture alone)
                 return PictureRead(before, TextRead.of([]), True)
             except (ConnectionLost, Refused):
@@ -13299,8 +13305,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 if (after is None or after.app != before.app or after.kind not in (session_module.FRONT_APP,
                                                                                   session_module.FRONT_OVER)
                         or (not over and not self._banner_evidence(picture, clock))):
+                    trace.note("over", "front" if over else "no evidence")
                     return None
-                if self._over_unknown(view, before.app, seen, clock):
+                unknown = self._over_unknown(view, before.app, seen, clock)
+                if unknown:
+                    trace.note("over", unknown)
                     return None  # (PF4b, review PF4 H3: something below the band the agent wasn't shown: the tree's)
                 said = clock if isinstance(clock, tuple) and clock and clock[0] == session_module.BANNER_OVER else (
                     session_module.BANNER_OVER, None)
@@ -14629,6 +14638,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         got = await self._picture_read(view, shot[0] if shot is not None else None, probed=probed)
         if got is None or isinstance(got, str):
             return got
+        trace.note("answer", "picture")  # (PF5: the look trace)
         front, seen, slow = got.front, got.seen, got.slow
         before = self._veil_before(view, front.app)
         if before is None:
