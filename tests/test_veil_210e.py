@@ -15,7 +15,6 @@ import io
 import time
 
 import pytest
-from PIL import Image
 
 from fakes import button, still_frame
 from test_daemon import finish, make, started
