@@ -14,7 +14,7 @@ import io
 import time
 
 import pytest
-from PIL import Image
+from PIL import Image, ImageDraw
 
 from fakes import NO_PICTURE, FrameFeeder
 from test_daemon import finish, make, started
@@ -59,6 +59,15 @@ def grey(r) -> Image.Image:
 
 def px(img: Image.Image, x: float, y: float) -> int:
     return img.getpixel((min(img.width - 1, int(x * img.width / W)), min(img.height - 1, int(y * img.height / H))))
+
+
+def marked(img: Image.Image, x: float) -> Image.Image:
+    """(CodeRabbit, PR #32) The picture with a black block below the top band at `x` points (480-520 pt down): the
+    paired capture and the stream's frame carry theirs at different places, so the picture sent says which it is."""
+    img = img.copy()
+    scale = img.width / W
+    ImageDraw.Draw(img).rectangle([x * scale, 480 * scale, (x + 50) * scale, 520 * scale], fill=0)
+    return img
 
 
 # ---- the rule ----
@@ -352,7 +361,7 @@ def test_S12_a_cut_short_look_with_a_fresh_stream_frame_sends_the_texts_own_capt
         box = {}
         s = _shooting_feed(box)
         s.screen = (W, H)
-        capture = jpeg(picture(plate=True))
+        capture = jpeg(marked(picture(plate=True), 100))  # (the capture's block at x 100, the stream's at 260)
 
         async def read_text_and_picture(level="accurate", width=None):
             s.pictures.append(("ocr+image", width))
@@ -360,15 +369,18 @@ def test_S12_a_cut_short_look_with_a_fresh_stream_frame_sends_the_texts_own_capt
         s.read_text_and_picture = read_text_and_picture
         d = box["d"] = make(s)
         stop, task = await started(d)
-        feeder = FrameFeeder(d.hub).start(then=jpeg(picture(plate=True)))  # (the stream shows the banner too)
+        feeder = FrameFeeder(d.hub).start(then=jpeg(marked(picture(plate=True), 260)))  # (the stream shows it too)
         await asyncio.sleep(0.05)
         r = await d.run_tool("a", "look", {})
         assert not leaked(r["text"]) and daemon_module.VEIL_TOP in r["text"]
         img = grey(r)
         assert px(img, 200, 90) < 30 and px(img, 200, 400) > 225
+        assert px(img, 125, 500) < 30 and px(img, 285, 500) > 225  # (the capture, never the stream's frame)
         assert s.pictures == [("ocr+image", 600)]  # (one request: the capture judged is the picture sent)
         r = await d.run_tool("a", "look", {"ocr": True})  # (the same with ocr: true)
-        assert not leaked(r["text"]) and px(grey(r), 200, 90) < 30
+        img = grey(r)
+        assert not leaked(r["text"]) and px(img, 200, 90) < 30
+        assert px(img, 125, 500) < 30 and px(img, 285, 500) > 225
         await feeder.stop()
         await finish(stop, task)
     run(go)
@@ -909,14 +921,16 @@ def test_ocr_true_on_a_whole_tree_sends_the_capture_its_text_was_judged_on():
     async def go():
         s = PictureSession()
         fast(s)
-        s.runner_text, s.runner_picture = [LINES[0], *BANNER, *BELOW], picture(plate=True)
+        s.runner_text, s.runner_picture = [LINES[0], *BANNER, *BELOW], marked(picture(plate=True), 100)
         d = make(s)
         stop, task = await started(d)
-        feeder = FrameFeeder(d.hub).start(then=jpeg(picture(plate=True)))  # (the stream shows the banner)
+        feeder = FrameFeeder(d.hub).start(then=jpeg(marked(picture(plate=True), 260)))  # (the stream shows the banner)
         await asyncio.sleep(0.05)
         r = await d.run_tool("a", "look", {"ocr": True})
         assert 'e1 button "Groceries"' in r["text"] and not leaked(r["text"])
         assert px(grey(r), 200, 90) < 30 and px(grey(r), 200, 400) > 225
+        # (CodeRabbit, PR #32) the capture the text was judged on (its block at 100), never the stream's frame (260)
+        assert px(grey(r), 125, 500) < 30 and px(grey(r), 285, 500) > 225
         await feeder.stop()
         await finish(stop, task)
     run(go)
