@@ -17,10 +17,10 @@ from PIL import Image, ImageDraw
 from fakes import NO_PICTURE, FrameFeeder
 from test_daemon import finish, make, started
 from test_picture_first_210 import LINES, SHOP, PictureSession
-from test_veil_210 import BANNER, BELOW, DATE, PREVIEW, SENDER, H, W, jpeg, over, picture, texts
+from test_veil_210 import BANNER, BELOW, SENDER, H, W, jpeg, picture, texts
 
 from tapwright import daemon as daemon_module
-from tapwright import ocr, ui, veil
+from tapwright import ocr, veil
 from tapwright import session as session_module
 from tapwright.control import Refused
 from tapwright.session import AppSpeed
