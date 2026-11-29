@@ -9,6 +9,7 @@ from test_daemon import finish, make, started
 from test_touch_other_app_203 import CHAT, SHOP, refused, run, unread
 
 from tapwright import session as session_module
+from tapwright import ui
 from tapwright.device import ConnectionLost
 from tapwright.session import Refused
 
@@ -82,9 +83,14 @@ from test_touch_other_app_203 import banner_down, quick_banner  # noqa: E402,F40
 BROWSER = "com.apple.SafariViewService"
 
 
+_DONE_HIT = ui.Hit("Button", "", "Done", (20, 70, 60, 30), BROWSER)
+
+
 def _browser_over(s):
-    s.tree, s.tier = [button("e1", "Done", rect=(20, 70, 60, 30))], "full"
+    # (2.0.4 part 3, H1) the browser's Done is in the view it draws (the tree's hosted mark), as an in-app browser's is
+    s.tree, s.tier = [button("e1", "Done", rect=(20, 70, 60, 30), placed="moved", raw_rect=(20, 70, 60, 30))], "full"
     s.hit = lambda x, y: other(BROWSER, (0, 0, 430, 932), "XCUIElementTypeOther")
+    s.hit_answer = _DONE_HIT  # (the hosted element's own proof, Daemon._hosted_proof: the runner names it at its point)
 
 
 def test_l1_the_refusal_names_the_process_and_an_element_of_the_look_after_it_goes():
@@ -141,6 +147,65 @@ def test_l1_the_sheet_read_is_forgotten_once_an_answer_shows_another_app():
         assert view.sheet_read == (BROWSER, SHOP[1])
         s.app, s.front, s.in_front = CHAT, (CHAT[1], 9), [CHAT[1]]
         await d.run_tool("a", "look", {"screenshot": False})
+        assert view.sheet_read is None
+        await finish(stop, task)
+    run(go)
+
+
+# ---- 2.0.4 part 3, H1: only the sheet's own element goes through it ----
+
+def _browser_over_shop(s):
+    """An in-app browser over a shopping app: the look lists the browser's Done (hosted) and the app's cart icon its bar
+    hides (XCTest lists both), at the top right where the browser has its own control."""
+    s.tree, s.tier = [button("e1", "Done", rect=(20, 70, 60, 30), placed="moved", raw_rect=(20, 70, 60, 30)),
+                      button("e2", "Cart", rect=(370, 70, 44, 44))], "full"
+    s.hit = lambda x, y: other(BROWSER, (0, 0, 430, 932), "XCUIElementTypeOther")
+    s.hit_answer = _DONE_HIT
+
+
+def test_h1_the_hidden_app_element_is_refused_and_the_browsers_own_goes():
+    async def go():
+        s = unread()
+        _browser_over_shop(s)
+        d, stop, task = await _looked(s)
+        e = await refused(d, "tap", {"target": {"ref": "e2"}, "look": False})
+        assert e.code == "not_actionable" and BROWSER in str(e) and s.sent == []
+        await d.run_tool("a", "look", {"screenshot": False})  # (made with the browser in front)
+        e = await refused(d, "tap", {"target": {"ref": "e2"}, "look": False})  # (the cart icon under the browser's bar)
+        assert e.code == "not_actionable" and BROWSER in str(e) and s.sent == []
+        await d.run_tool("a", "tap", {"target": {"ref": "e1"}, "look": False})  # (the browser's own control)
+        assert s.sent == [("tap", (50, 85))]
+        await finish(stop, task)
+    run(go)
+
+
+def test_h1_the_sheets_own_is_placed_or_has_the_hit_tests_frame():
+    s = session_module.Session.__new__(session_module.Session)
+    s.sheet_frame = (0.0, 0.0, 430.0, 932.0)
+    rules = session_module.TouchRules
+    assert s._sheets_own(rules(None, True, placed=True, aimed=(370, 70, 44, 44)))
+    assert s._sheets_own(rules(None, True, aimed=(0, 0, 430, 932)))  # (its frame is the hit test's answer)
+    assert not s._sheets_own(rules(None, True, aimed=(370, 70, 44, 44)))  # (an app element the sheet hides)
+    assert not s._sheets_own(rules(None, True))  # (no frame known: not proven)
+    s.sheet_frame = None
+    assert not s._sheets_own(rules(None, True, aimed=(0, 0, 430, 932)))
+
+
+def test_h1_once_the_app_answers_a_hit_a_later_sheet_of_the_same_process_is_refused_again():
+    async def go():
+        s = unread()
+        _browser_over(s)
+        d, stop, task = await _looked(s)
+        await refused(d, "tap", {"target": {"ref": "e1"}, "look": False})
+        await d.run_tool("a", "look", {"screenshot": False})
+        view = d.control.client("a")
+        assert view.sheet_read == (BROWSER, SHOP[1])
+        s.hit = lambda x, y: {"t": "XCUIElementTypeOther", "r": [0, 0, 10, 10], "b": SHOP[1], "identity": "verified"}
+        await d.run_tool("a", "tap", {"target": {"ref": "e1"}, "look": False})  # (the sheet went: the app answers)
+        assert len(s.sent) == 1
+        s.hit = lambda x, y: other(BROWSER, (0, 0, 430, 932), "XCUIElementTypeOther")  # (a later sheet, same process)
+        e = await refused(d, "tap", {"target": {"ref": "e1"}, "look": False})
+        assert e.code == "not_actionable" and BROWSER in str(e) and len(s.sent) == 1
         assert view.sheet_read is None
         await finish(stop, task)
     run(go)

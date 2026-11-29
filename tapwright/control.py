@@ -99,6 +99,9 @@ class ClientView:
     # app in front (`sheet_read`): its elements of those looks are the sheet's own, not covered by it
     sheet_pending: str | None = None
     sheet_read: "tuple[str, str] | None" = None
+    # (2.0.4 part 3, review H1) the session's count of hit answers that named the app itself (Session.sheet_gone) when
+    # `sheet_read` was set: once it has moved on, the sheet went, and a later one (the same process's) is refused again
+    sheet_gen: int = 0
     # (1.9.0, AGENT-TOOLS 1.17 §30) the way from the app's start this session is on (autoroute.Chain), the apps whose
     # `Known:` line was given, the hints given, the top-level calls made, single taps in a row along known roads, whether
     # `logs` was read, and whether the last move went along a road the map had

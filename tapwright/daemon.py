@@ -7120,20 +7120,26 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return None
         front = getattr(view, "seen_front", None)
         element = (target is not None and target.kind in ("ref", "id", "label") and not _PICTURE_TEXT.get())
-        aimed = None
+        aimed = raw = None
         overlay = True
+        placed = False
         if element and target is not None:
             try:  # (round H, review RG M1) the element's frame as the agent's list has it
                 found = ui.resolve(getattr(view, "items", None) or [], target)
                 aimed = None if isinstance(found, tuple) else found.rect
                 overlay = isinstance(found, tuple) or not self._apps_own(view, found, front)
+                if not isinstance(found, tuple):  # (2.0.4 part 3, H1: a hosted view's element, its frame as XCTest gave it)
+                    placed, raw = bool(found.placed), found.raw_rect
             except Refused:
                 aimed = None
         sheet = getattr(view, "sheet_read", None)
+        if sheet is not None and getattr(view, "sheet_gen", 0) != getattr(self.session, "sheet_gone", 0):
+            view.sheet_read = sheet = None  # (2.0.4 part 3, H1: the app answered a hit test since: the sheet went)
         sheet_read = (sheet[0] if isinstance(sheet, tuple) and isinstance(front, session_module.Front)
                       and front.app == sheet[1] else None)
         return session_module.TouchRules(front if isinstance(front, session_module.Front) else None, element,
-                                         name == "swipe" and _flick_up(args or {}), aimed, overlay, sheet_read)
+                                         name == "swipe" and _flick_up(args or {}), aimed, overlay, sheet_read,
+                                         placed, raw)
 
     @staticmethod
     def _apps_own(view, found: ui.Element, front: object) -> bool:
@@ -7149,8 +7155,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         alert = getattr(view, "alert", None)
         return not (alert and found.label and found.label in alert[1])
 
-    @staticmethod
-    def _sheet_after_read(view) -> None:
+    def _sheet_after_read(self, view) -> None:
         """(2.0.4, last review L1) A read of the agent's answer was just made (`view.seen_front` set): a sheet a refusal
         named to it since its last answer is read now, over the app this answer shows; a sheet read earlier stays while
         the answers show that app in front, and is forgotten once another state is."""
@@ -7159,6 +7164,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         pending, view.sheet_pending = view.sheet_pending, None
         if pending and app:
             view.sheet_read = (pending, app)
+            view.sheet_gen = getattr(self.session, "sheet_gone", 0)  # (2.0.4 part 3, H1: until the app answers a hit)
         elif view.sheet_read is not None and view.sheet_read[1] != app:
             view.sheet_read = None
 

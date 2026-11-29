@@ -744,13 +744,19 @@ class TouchRules:
     (a hit inside it is that element, not a banner over it). `overlay` (2.0.4, last review L2): the element may be of the
     system's part of a list read with the system over the app (an alert's button, a tile of SpringBoard's read); False only
     when it is proven the app's own (Daemon._touch_rules). `sheet_read` (2.0.4, L1): the process whose whole-screen view the
-    agent's last look was made after a refusal named (an in-app browser, a sign-in sheet): its own elements, not covered."""
+    agent's last look was made after a refusal named (an in-app browser, a sign-in sheet): its own elements (`placed`, or
+    a frame the hit test answers), not covered."""
     seen: Front | None
     element: bool = False
     flick: bool = False
     aimed: "tuple[float, float, float, float] | None" = None
     overlay: bool = True
     sheet_read: str | None = None
+    # (2.0.4 part 3, review H1) the aimed element is in a view another process draws (Element.placed), and its frame as
+    # the hit test gives it (`raw_rect` for a placed one): only such an element, or one whose frame the hit test's answer
+    # is, is the sheet's own. XCTest also lists the app's elements the sheet hides; those stay covered
+    placed: bool = False
+    raw: "tuple[float, float, float, float] | None" = None
 
 
 # (round G, phone 2026-11-27, iOS 26.5) the hit test at a point of the banner zone: what is there, by SpringBoard's own
@@ -2314,6 +2320,7 @@ class Session:
         that answered the status bar but not promptly still lets the point decide, except that its "nothing" is slow. `hands`: the touch goes by the hands; the runner's touch goes through XCTest, held now,
         and would land late (M2): no clear then, slow."""
         self.sheet_over = None  # (round N: another app's sheet over the screen, as this check found it; round O, RN-L1)
+        self.sheet_frame = None  # (2.0.4 part 3, H1: that sheet's frame as the hit test answered it)
         if HIT_CHECK == "0" or self.tw_version < 6:
             return BANNER_UNASKED
         point = self._portrait_point(at)
@@ -2748,12 +2755,26 @@ class Session:
         if not hit.bundle:
             trace.note("banner_other", where)  # (review RH L2) no process named: it can't be told, home screen too
             return BANNER_UNSURE
+        if app is not None and hit.bundle == app:
+            # (2.0.4 part 3, review H1) the app itself answers there: a sheet another process had over it has gone
+            self.sheet_gone = getattr(self, "sheet_gone", 0) + 1
         if app is None or hit.bundle == app or hit.bundle.startswith(WEB_CONTENT) or hit.bundle in ui.KEYBOARD_HOSTS:
             return BANNER_CLEAR  # (the home screen's widgets; the app itself; a web page's content; the keyboard)
         trace.note("banner_other", where)  # (review RG H2) another process over the app: it can't be told
         if x <= 1 and y <= 1 and w >= pw - 1 and h >= ph - 1:
             self.sheet_over = hit.bundle  # (round N, N-F5: its whole screen: a sheet over the app; said so)
+            self.sheet_frame = hit.rect
         return BANNER_UNSURE
+
+    def _sheets_own(self, rules: TouchRules) -> bool:
+        """(2.0.4 part 3, review H1) Is the aimed element proven of the sheet's own view, not the app's under it? Placed
+        in a view another process draws (Element.placed), or its frame (as the hit test gives it) is the hit test's
+        answer at the point, or holds it."""
+        if rules.placed:
+            return True
+        frame = getattr(self, "sheet_frame", None)
+        mine = rules.raw or rules.aimed
+        return frame is not None and mine is not None and (ui._same_rect(frame, mine) or _rect_within(frame, mine))
 
     async def front_state(self) -> "Front | None":
         """(2.0.3) What is in front now (FRONT_*): one question to the front route, and iOS's process list only when it
@@ -2915,10 +2936,13 @@ class Session:
                     elif said == BANNER_SLOW:
                         raise Refused("not_actionable", COVERED_SLOW)  # (round I: an element too, review RH M2)
                     elif said == BANNER_UNSURE and (not rules.element or (
-                            (sheet := getattr(self, "sheet_over", None)) and sheet != rules.sheet_read)):
+                            (sheet := getattr(self, "sheet_over", None))
+                            and not (sheet == rules.sheet_read and self._sheets_own(rules)))):
                         # (CodeRabbit, PR #30) another app's whole-screen sheet: an element of the app under it too.
                         # (2.0.4, last review L1) not an element of a look made after this sheet was named to the agent:
-                        # that look read the sheet's view (an in-app browser's title bar), and it can't be touched else
+                        # that look read the sheet's view (an in-app browser's title bar), and it can't be touched else.
+                        # (2.0.4 part 3, review H1) and only the sheet's own element of it: that look lists the app's
+                        # elements the sheet hides too (a cart icon under the browser's bar), and they stay covered
                         sheet = getattr(self, "sheet_over", None)
                         if sheet and rules.element:
                             self.sheet_refused = sheet  # (the agent's next look is made with it in front: Daemon)
