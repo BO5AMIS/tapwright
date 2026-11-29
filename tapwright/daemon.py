@@ -12957,8 +12957,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         its picture? The evidence shows that a banner is there, not that only a banner is: so only when every line below
         the band (its centre at or under it) is one the agent's last picture answer of `bundle` listed at the same place
         (OVER_SAME points, the same words). No such answer, or any other line there (an expanded notification, Notification
-        Center's cards, an alert's buttons): False, the tree answers as before. The clock's own word that SpringBoard's
-        whole screen is there lists nothing at all (the answer is cut whole): True."""
+        Center's cards, an alert's buttons): False, the tree answers as before. (PF4d, review PF4b Q3) And only when
+        every line that answer listed below the band is read again there, at least one: the app is still there. The
+        clock's own word that SpringBoard's whole screen is there lists nothing at all (the answer is cut whole): True."""
         screen = self.session.screen
         if (isinstance(clock, tuple) and len(clock) == 2 and clock[0] == session_module.BANNER_OVER
                 and veillib.whole_frame(clock[1], screen)):
@@ -12969,7 +12970,16 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return False
         known = [(ui.norm_text(line.text), line.center) for line in last.lines.values()]
         reach = veillib.band(screen)
-        for line in self._picture_lines(list(seen)):
+        now = self._picture_lines(list(seen))
+        # (2.1.0 round PF4d, review PF4b Q3, the lead's decision) and the screen the agent saw is still there: every
+        # line that answer listed below the band is read again at its place (_same_line), and there was at least one. A
+        # layer that hides the app and shows no text below the band (a photo in an expanded notification, Control
+        # Center's tiles over a blurred backdrop) leaves "every line read there is known" true of no line at all
+        was_below = [line for line in last.lines.values() if line.center[1] >= reach]
+        now_below = [line for line in now if line.center[1] >= reach]
+        if not was_below or not all(any(self._same_line(old, line) for line in now_below) for old in was_below):
+            return False
+        for line in now:
             if line.center[1] < reach:
                 continue  # (the band: cut whole under "over")
             words = ui.norm_text(line.text)

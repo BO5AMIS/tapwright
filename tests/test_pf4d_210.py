@@ -334,6 +334,25 @@ def test_Q3_a_last_answer_with_no_line_below_the_band_goes_to_the_tree():
     run(go)
 
 
+def test_Q3_every_line_below_the_band_must_be_there_not_most():
+    """A text-free layer that hides one of the app's three lines below the band (a photo in an expanded notification
+    over its upper part): "still there" is every line, not most of them (veil.stayed's half)."""
+    async def go():
+        s = ShotSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text, s.runner_picture = [LINES[0], *BELOW], picture(plate=False)
+        await d.run_tool("a", "look", NOSHOT)
+        s.front_now = Front(FRONT_OVER, SHOP)
+        s.runner_picture = picture(plate=True)
+        trees = s.tree_reads()
+        s.runner_text = [LINES[0], *BANNER, *BELOW[1:]]
+        r = await d.run_tool("a", "look", NOSHOT)
+        await finish(stop, task)
+        assert s.tree_reads() > trees, r["text"]
+    run(go)
+
+
 # ---- Q4 (the lead's decision: the witness compares each frame with the frame at the read) ----
 
 def test_Q4_frames_of_the_bare_app_between_two_banners_with_the_same_words_witness_no_stillness():
