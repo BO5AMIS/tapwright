@@ -249,10 +249,11 @@ PILL = [ocr.Seen("Pasta timer", (60.0, 30.0, 120.0, 18.0), 1.0), ocr.Seen("Stop"
 LOWER = [ocr.Seen("Order again", (24.0, 470.0, 120.0, 20.0), 1.0)]
 
 
-def test_3_a_timers_tall_hit_frame_over_an_app_seen_below_the_band_cuts_only_the_band():
+def test_3_a_timers_tall_hit_frame_over_an_app_seen_below_the_band_cuts_only_above_it():
     """(s2a3 #13-#57) the clock's hit test said SpringBoard's frame [11, 11, 408, 490] is over the app (a timer
     ringing); what it draws is a pill at the top. The app's lines below the band, read again at their places, show
-    the layer doesn't reach them: they are listed, and the cut is the band."""
+    the layer doesn't reach them: they are listed, and (PF5b, review PF5 M1) the cut ends at the top of the first of
+    them (Groceries at 240): what lies between the band and it may be the layer's."""
     async def go():
         s = ShotSession()
         d = make(s)
@@ -266,7 +267,7 @@ def test_3_a_timers_tall_hit_frame_over_an_app_seen_below_the_band_cuts_only_the
         await finish(stop, task)
         assert '"Groceries"' in r["text"] and '"Fruit"' in r["text"] and '"Bread"' in r["text"], r["text"]
         assert "Pasta" not in r["text"] and '"Stop"' not in r["text"], r["text"]
-        assert view.picture.veil.reach <= 222, view.picture.veil
+        assert view.picture.veil.reach <= 240, view.picture.veil
     run(go)
 
 

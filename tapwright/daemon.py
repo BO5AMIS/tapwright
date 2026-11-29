@@ -14472,9 +14472,15 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         the top (phone: 9-98 pt; round K: the app answered the hit test at (383, 168), inside that frame), and the cut
         to the frame's bottom hid the top 55 % of the app while it rang. A layer is one panel from its top, so a line of
         the agent's last answer read again at its place below the band and inside the frame (_over_same: the same
-        words, within OVER_SAME points) shows the app there: the layer ends above the highest such line. The box then
-        reaches the band, or the bottom of the lowest line above that one that is not read again (it may be the
-        layer's), whichever is lower. No such line: the frame's box, as before (nothing shows the layer is shorter)."""
+        words, within OVER_SAME points) shows the app there: the layer ends above the highest such line. (PF5b, review
+        PF5 M1) The box then reaches the top of that line (what lies between the band and it may be the layer's: a
+        picture has no text to tell it by), or the bottom of a lower-reaching line above it that is not read again (it
+        may be the layer's). No margin is taken off that top: the line itself stays listed (covers() goes by its
+        centre) and the mask's one extra pixel is a third of a point at 3x, while any margin would send the layer's
+        pixels just above the app's line. Fail closed: when any line inside the frame at or below that top is not one
+        read again (a layer's line under one that reads like the app's, or the app's own line that changed), the
+        frame's whole box. No such line: the frame's box, as before (nothing shows the layer is shorter). Only this
+        answer's region is bounded: the layer kept for later answers is the whole frame (_veil's held, PF5b H1)."""
         screen = self.session.screen
         reach = veillib.band(screen)
         x, top, w, h = box
@@ -14488,8 +14494,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if not again:
             return box
         first = min(line.rect[1] for line in again)
+        if any(line not in again for line in inside if line.rect[1] >= first):
+            return box  # (PF5b, M1: a line inside the frame below the app's first one that isn't read again)
         unknown = [line for line in listed if line not in again and line.center[1] >= reach and line.rect[1] < first]
-        end = max([reach, *(line.rect[1] + line.rect[3] for line in unknown)])
+        end = max([first, *(line.rect[1] + line.rect[3] for line in unknown)])
         return x, top, w, max(0.0, min(bottom, end) - top)
 
     def _veil_cut(self, view, listed: "list[ocr.Seen]", seen: "TextRead | list | None", before: "PictureSeen | None",
