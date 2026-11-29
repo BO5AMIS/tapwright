@@ -3,14 +3,17 @@ that opened the App Switcher answered after 46.5 s); a look during a banner answ
 2); a top line that stays still proves alone beside a moving neighbour (finding 3); a carried layer lets go once the
 pictures show it left (finding 1). Every banner word is made up; no real app is named."""
 import asyncio
+import math
 import time
 
-from test_slow_readable_203 import state  # noqa: F401 - the fixture
+import test_slow_readable_203
 from test_vision_200 import V9Runner
 
 from tapwright import daemon as daemon_module
 from tapwright import session as session_module
 from tapwright.session import Front, FRONT_OVER, Session
+
+state = test_slow_readable_203.state  # (the fixture)
 
 
 def run(go):
@@ -261,7 +264,9 @@ def test_F3_a_header_beside_a_turning_promo_is_proven_once_it_held_still_8_s():
             later(d, STEP)
             t += STEP
         assert seen_at and seen_at[0] >= AGE, seen_at  # (never before it held still 8 s)
-        assert seen_at == [x * STEP for x in range(int(seen_at[0] / STEP), int(3 * AGE / STEP) + 1)], seen_at
+        # (CodeRabbit, PR #32) from the first look at or after AGE (9 s at a 1.5 s pace), never a later one, then in every
+        first = math.ceil(AGE / STEP)
+        assert seen_at == [x * STEP for x in range(first, int(3 * AGE / STEP) + 1)], seen_at
         await finish(stop, task)
     run(go)
 

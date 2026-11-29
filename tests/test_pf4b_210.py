@@ -8,7 +8,7 @@ from test_daemon import finish, make, started
 from test_picture_first_210 import LINES, SHOP
 from test_pf4_210 import (AGE, BANNER_PLATE, DrawnSession, HEADER, STEP, ShotSession, drawn, later,  # noqa: F401
                           shows)
-from test_slow_readable_203 import state  # noqa: F401 - the fixture
+import test_slow_readable_203
 from test_veil_210 import BANNER, BELOW, jpeg, picture
 from test_veil_210b import NOSHOT, leaked
 
@@ -16,6 +16,8 @@ from tapwright import daemon as daemon_module
 from tapwright import ocr
 from tapwright import session as session_module
 from tapwright.session import Front, FRONT_OVER
+
+state = test_slow_readable_203.state  # (the fixture)
 
 
 def run(go):
@@ -710,7 +712,10 @@ def test_PF4c_a_banner_that_leaves_is_let_go_about_8_s_after_the_band_returned()
     for step in (1.5, 3.5, 5.0):
         for plate in (None, BANNER_PLATE):
             first, notes = asyncio.run(_banner_leaves(step, plate))
-            assert first is not None and first <= AGE + step, (step, plate, first, notes)
+            # (CodeRabbit, PR #32) both bounds, from the first look after the band returned (t = 0): the carry holds
+            # until the band held still AGE s (every look before shows the note), and lets go by the look after that
+            assert first is not None and AGE <= first <= AGE + step, (step, plate, first, notes)
+            assert all(notes[:round(first / step)]), (step, plate, notes)
             assert not any(notes[-3:]), (step, plate, notes)
 
 
