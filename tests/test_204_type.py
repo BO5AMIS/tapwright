@@ -197,3 +197,53 @@ def test_at_most_two_picture_reads_and_none_before_when_the_keyboard_is_known(ke
             assert s.calls.index("type_text") < s.calls.index("read_text")  # (no read before the keys)
         await finish(stop, task)
     run(go)
+
+
+def test_with_no_picture_before_a_full_stop_is_no_password_dot():
+    """(CodeRabbit, PR #31) the keyboard was known, so the picture before the keys wasn't read: a price's full stop on the
+    screen after them proves nothing; a line of the password's dots still does, and the text showing anywhere."""
+    assert daemon_module.typed_shows("hunter2", None, [seen("Price 19.99", 300)]) == ""
+    assert daemon_module.typed_shows("hunter2", None, [seen("...", 300)]) == ""  # (a menu's dots)
+    assert daemon_module.typed_shows("hunter2", None, [seen("Password", 300), seen("•••••••", 340)]) == "formatted"
+    assert daemon_module.typed_shows("hunter2", None, [seen(". . . . . . .", 340)]) == "formatted"
+    assert daemon_module.typed_shows("dogs", None, [seen("Search dogs", 100)]) == "as typed"
+    assert daemon_module.typed_shows("4242424242424242", None, [seen("4242 4242 4242 4242", 300)]) == "formatted"
+
+
+def test_a_price_on_the_screen_after_typing_with_the_keyboard_known_is_not_formatted():
+    async def go():
+        s = feed_session()
+        s.last_keyboard = True
+        s.runner_text = [*s.runner_text, ocr.Seen("Price 19.99", (20.0, 300.0, 100.0, 20.0), 1.0)]
+        d = make(s)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        r = await d.run_tool("a", "type_text", {"text": "hunter2", "screenshot": False})
+        assert r["text"].startswith("Sent 7 characters, but the picture doesn't show the text")
+        assert daemon_module.TYPED_FORMATTED not in r["text"]
+        await finish(stop, task)
+    run(go)
+
+
+def test_a_picture_that_couldnt_be_read_after_the_keys_is_said_not_typed():
+    """(CodeRabbit, PR #31) the keys went, and nothing could be read after them: no "Typed", no "type again"."""
+    async def go():
+        s = feed_session()
+        s.last_keyboard = True
+        d = make(s)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        real = s.type_text
+
+        async def type_then_unreadable(text, **kwargs):
+            out = await real(text, **kwargs)
+            s.runner_text = None  # (no reader now: the picture can't be read)
+            return out
+        s.type_text = type_then_unreadable
+        r = await d.run_tool("a", "type_text", {"text": "dogs", "screenshot": False})
+        first = r["text"].splitlines()[0]
+        assert first.startswith("Sent 4 characters") and "couldn't be read after the keys" in first
+        assert "Look before typing" in first and "type again" not in r["text"] and not r["text"].startswith("Typed")
+        assert s.typed  # (the keys went)
+        await finish(stop, task)
+    run(go)

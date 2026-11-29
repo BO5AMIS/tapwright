@@ -865,11 +865,16 @@ TYPED_UNSEEN = ("Sent {counted}, but the picture doesn't show the text: the fiel
                 "under the keyboard, or no field had the keyboard's focus (this screen's elements weren't read, so no "
                 "field was checked). Look before typing anything more: this path can't clear a field, so typing again "
                 "may add a second copy.")
+# (CodeRabbit, PR #31) the keys went, and the picture after them couldn't be read: never "Typed", never "type again"
+TYPED_UNVERIFIED = ("Sent {counted} to whatever has the keyboard's focus, but the picture couldn't be read after the keys, so "
+                    "nothing shows whether a field took them (this screen's elements weren't read, so no field was checked). "
+                    "Look before typing anything more: this path can't clear a field, so typing again may add a second copy.")
 TYPED_FORMATTED = ("the field shows it formatted or hidden (its characters regrouped or as dots), as the picture reads it.")
 _KEY_ROWS = ("qwertyuiop", "asdfghjkl", "zxcvbnm", "qwertzuiop", "azertyuiop", "1234567890")
 _KEY_WORDS = frozenset({"space", "return", "go", "search", "done", "next", "send", "join", "123", "abc", "مسافة"})
 _BULLETS = "•●∙·*⚫"
 _SECURE_DOTS = _BULLETS + "."  # (part 3, M1: Vision reads a password's dots as full stops too)
+_DOTS_UNSEEN_BEFORE = 4  # (CodeRabbit, PR #31) with no picture before the keys, a line of dots this long at least ("..." is a menu)
 
 
 def _bare(text: str) -> str:
@@ -896,17 +901,28 @@ def keyboard_in_text(seen: "list[ocr.Seen]", screen: tuple[float, float]) -> boo
     return keys >= 10 or (keys >= 3 and words)
 
 
-def typed_shows(text: str, before: "list[ocr.Seen]", after: "list[ocr.Seen]") -> str:
+def typed_shows(text: str, before: "list[ocr.Seen] | None", after: "list[ocr.Seen]") -> str:
     """(2.0.4) Does the picture after typing show `text` (or its last 8 characters, a long one wraps) more often than before
     it, in the screen's words (Arabic folded): "as typed"? (Part 3, review M1) Else "formatted": with spaces and
     punctuation left out on both sides (a card number regrouped, a phone number in brackets), or, for a secure field, more
-    dots than before (bullets, or Vision's full stops). "" when neither."""
+    dots than before (bullets, or Vision's full stops). "" when neither. `before` None: the picture before the keys wasn't
+    read: the text showing anywhere is enough, but dots are counted only as a line of nothing else, at least as many as the
+    keys (CodeRabbit, PR #31: with no picture before, a price's full stop is no password's dot)."""
     want = ui.norm_text(text)
     if not want:
         return "as typed"
 
     def count(seen: "list[ocr.Seen]", part: str, norm: "Callable[[str], str]" = ui.norm_text) -> int:
         return sum(norm(line.text).count(part) for line in seen)
+    if before is None:
+        if any(count(after, part) for part in {want, want[-8:]}):
+            return "as typed"
+        bare = _bare(text)
+        if bare and any(count(after, part, _bare) for part in {bare, bare[-8:]}):
+            return "formatted"
+        runs = (line.text.replace(" ", "") for line in after)
+        least = max(len(text), _DOTS_UNSEEN_BEFORE)
+        return "formatted" if any(len(r) >= least and all(c in _SECURE_DOTS for c in r) for r in runs) else ""
     if any(count(after, part) > count(before, part) for part in {want, want[-8:]}):
         return "as typed"
     bare = _bare(text)
@@ -8685,6 +8701,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         notes = []
         if shown == "":
             done = Noted(TYPED_UNSEEN.format(counted=counted))
+        elif shown is None and text and not submit:
+            done = Noted(TYPED_UNVERIFIED.format(counted=counted))  # (CodeRabbit, PR #31: the picture couldn't be read after)
         else:
             done = Noted(f"Typed {counted}" + (" and pressed return" if submit else "")
                          + " into whatever has the keyboard's focus (this screen's elements weren't read, so no field was "
@@ -8724,7 +8742,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             after = await self._picture_text_or_none()
             if after is None:
                 return None
-            verdict = typed_shows(text, before or [], after)
+            verdict = typed_shows(text, before, after)
             if verdict:
                 return verdict
         return verdict
