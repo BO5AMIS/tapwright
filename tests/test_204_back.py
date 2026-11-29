@@ -150,6 +150,7 @@ def test_back_in_a_right_to_left_screen_taps_the_top_right_control_and_swipes_fr
         d.session.calls.clear()
         picture_session_back(d, [seen("رجوع", (360, 60, 54, 24)), seen(">", (400, 100, 12, 20)),
                                  seen("حذاء رياضي", (300, 200, 100, 20))])
+        await feeder.stop()  # (CodeRabbit, PR #32: the first producer stops before the next starts, as below)
         feeder.start(frames=[b"D"], then=b"E")
         r = await d.run_tool("a", "back", {"look": False})
         assert d.session.tap_points == [] and "swipe" in d.session.calls and d.session.last_point[0] > UPRIGHT[0] - 10
