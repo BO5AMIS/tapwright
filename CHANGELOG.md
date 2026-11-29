@@ -7,34 +7,46 @@ A hotfix for four findings of a phone run on a shopping app (2026-11-28). Runner
 - `back` no longer swipes from the edge when the screen's own back button was in your last answer. Its own read of a busy
   page is often cut; the button is now taken from your last answer's elements while nobody acted since, the app in front
   is the one it showed and the picture around the button is the one it was read against, else from the picture's text (a
-  chevron or "Back" / "رجوع" / "عودة" in the top corner, never the status bar's, never under a banner). On a
-  right-to-left screen the control is in the top right corner and the swipe starts at the right edge. A swipe on a cut
-  read that leaves the settled picture as it was says `no_action: the screen didn't change`, not a success.
+  chevron pointing toward its corner's edge, or "Back" / "رجوع" / "عودة", in a top corner, never the status bar's,
+  never under a banner); your last answer only when its read was whole. Both top corners are looked in: a right-to-left
+  layout has its control in the top right one. The swipe starts at the right edge only when the back controls found
+  are all on the right, never because the screen's words are Arabic (an English app with Arabic product names kept its
+  back on the left; a swipe from the right edge on a list is a row's trailing swipe). A swipe on a cut read that leaves
+  the settled picture as it was says `no_action: the screen didn't change`, not a success.
 - `type_text` without a target on a screen whose elements weren't read sends no key unless a keyboard shows (the read's
-  keyboard, or its keys in the picture's text) and says `Sent N characters, but the text doesn't show in the picture`
-  when the typed text isn't there afterwards. It answered `Typed` while no field had focus.
+  keyboard, or its keys in the picture's text) and says `Sent N characters, but the picture doesn't show the text`
+  (look before typing anything more: this path can't clear a field) when the typed text isn't there afterwards. It
+  answered `Typed` while no field had focus. A value the field shows regrouped or hidden (a card number, a phone number,
+  a password's dots) answers `Typed` with a note; a picture that couldn't be read is said so. Two picture reads at most.
 - A tap by text is no longer refused `closing the keyboard opened another screen` on the screen it was made on. After the
   keyboard closes, "another screen" is judged by the picture above the keyboard when a read was cut, not by a cut list.
 - A tap by the words an empty field shows (its placeholder) finds the field, after its label and value; a placeholder
-  shown in the picture can be matched there too.
-- The phone's text reading defaults to English and Arabic (`TAPWRIGHT_OCR_LANGUAGES` unset; empty means Vision's default,
-  and a phone that can't read a default language is read without languages). Text matching folds Arabic: short vowels,
-  tatweel and bidi marks left out, alef, ya, ta marbuta and kaf forms one, Arabic-Indic digits as ASCII.
+  shown in the picture can be matched there too. A field holding a value doesn't match by its placeholder.
+- The phone's text reading defaults to English and Arabic (`TAPWRIGHT_OCR_LANGUAGES` unset; empty means Vision's default).
+  `wait_for`'s fast polls read the default with no languages and stay fast; a read the phone answers with its language
+  error is made again without languages, that read only. Text matching folds Arabic: short vowels, tatweel and bidi marks
+  left out, alef and kaf forms one, Arabic-Indic digits as ASCII; alef maqsura and ya, ta marbuta and ha (word pairs such
+  as على and علي) only when nothing matched as written, and only to one thing.
 - A button tapped as it appears (a summary's Done sliding in) no longer takes the tap and does nothing: an element touch
-  waits, at most 0.5 s, for the picture around its target to stand still for 0.15 s. When it was still moving and the
-  tap changed nothing, the answer says so and suggests one more tap.
+  waits, at most 0.5 s, for the picture of its target's own box to stand still for 0.15 s (an animation beside it
+  doesn't hold it up). When it was still moving and the tap changed nothing, the answer says so and suggests one more
+  tap.
 - A change that shows after the 1.5 s an element touch waits (a selection's checkmark) is reported: the picture is
   compared once more as the answer is made, and a change found then is read, never `No visible change`.
 - `type_text` no longer passes on WebDriverAgent's raw "stale element reference … not present in the current view
   anymore": it is `stale`, saying the field was redrawn and whether any keys went out.
 - An in-app browser or a sign-in sheet that another process draws over the whole screen no longer blocks element
-  touches near the top for good. The `covered` refusal names the process and says to look again; the elements of a
-  look made after it are touched (a point there is still refused, and another process's sheet is covered as before).
+  touches near the top for good. The `covered` refusal names the process and says to look again; that view's own
+  elements of a look made after it are touched, while the app's elements it hides stay covered (a point there is still
+  refused, another process's sheet is covered as before, and once the sheet has gone a later one is refused again).
 - An element of the app's own list is no longer refused `stale` because a banner the look saw over the app has gone;
   only an element of the system's part (an alert's button, a tile of a system read) is.
 - `open_app` and `open_url` whose open went out but whose read of what is in front failed answer the open's success
   with a note (look before touching; don't open it again), never an error that invites opening a link twice. The next
   touch is refused until a look.
+- The touch connection's safeguard also counts a tap at a point on a screen that stood still before and after it and
+  changed nothing: taps had stopped landing while drags still moved, and a mix of element taps and a point tap never
+  added up to the reconnect.
 
 ## 2.0.3
 
