@@ -188,3 +188,60 @@ def test_L1_a_letter_misread_inside_a_timers_frame_keeps_the_cut_above_the_app_a
         assert '"Fruit"' in r["text"] and "Frult" not in r["text"] and '"Bread"' in r["text"], r["text"]
         assert view.picture.veil.reach == 240.0, view.picture.veil
     run(go)
+
+
+# ==== L2: a dropout's bound: at most STILL_MISSES reads AND STILL_DROPOUT s since the line was last read ====
+
+from test_pf4_210 import AGE, DrawnSession, later, shows  # noqa: E402
+from test_pf5_210 import COUNT, PLACE, POINTS  # noqa: E402
+
+from tapwright import daemon as daemon_module  # noqa: E402
+from tapwright import veil  # noqa: E402
+
+
+def _header_dropout(step: float, dropped, bridged: bool, monkeypatch) -> list:
+    """Looks every `step` s at a still header (as test_pf5_210 test_2), COUNT unread at the looks `dropped(n)` says;
+    `bridged`: the stream's frames witness every place still between reads (StillWatch.bridges), so a gap longer
+    than STILL_GAP keeps the runs."""
+    if bridged:
+        monkeypatch.setattr(daemon_module.StillWatch, "bridges", lambda self, now: True)
+
+    async def go():
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        out = []
+        t, n = 0.0, 0
+        while t <= 3 * AGE:
+            missing = dropped(n)
+            s.runner_text = [LINES[0], PLACE, POINTS, *([] if missing else [COUNT]), *BELOW]
+            s.unread = [COUNT] if missing else []
+            r = await d.run_tool("a", "look", NOSHOT)
+            out.append((t, shows(r, POINTS)))
+            later(d, step)
+            t += step
+            n += 1
+        await finish(stop, task)
+        return out
+    return run(go)
+
+
+def test_L2_two_misses_bridged_by_the_stream_past_the_time_bound_begin_the_block_anew(monkeypatch):
+    """Reads 4 s apart (the stream bridging the gaps): two reads in a row miss COUNT, the second 8 s after it was last
+    read, past STILL_DROPOUT (6 s): its run isn't carried, so read again it is new and its block begins anew (before
+    PF5b the missed reads moved `last` and the run went on for any span the stream bridged)."""
+    log = _header_dropout(4.0, lambda n: n in (3, 4), True, monkeypatch)
+    assert any(points for t, points in log if t < 12.0), log  # (the block held still and was shown before)
+    assert not any(points for t, points in log if 20.0 <= t < 20.0 + AGE - 4.0), log
+
+
+def test_L2_one_miss_at_s2a4s_pace_keeps_the_age(monkeypatch):
+    """(the guard, s2a4: reads 1.8 s apart, "home V" missing from single reads) the age survives each single miss."""
+    log = _header_dropout(1.8, lambda n: n % 4 == 3, False, monkeypatch)
+    shown = [t for t, points in log if points]
+    assert shown and shown[0] <= AGE + 1.8, log
+    assert all(points for t, points in log if t >= shown[0]), log
+
+
+def test_L2_the_bound_is_two_reads_and_two_gaps():
+    assert veil.STILL_MISSES == 2 and veil.STILL_DROPOUT == veil.STILL_MISSES * veil.STILL_GAP

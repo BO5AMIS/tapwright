@@ -772,6 +772,13 @@ class StillLine:
     # (2.1.0 round PF5) the reads in a row since it was last read that didn't read its line while the picture around its
     # box held (veil.STILL_MISSES at most: _still_after keeps the run across them)
     misses: int = 0
+    # (PF5b, review PF5 L2) while misses > 0: when a read last read its line (a missed read moves `last`, not this);
+    # the run is carried across a missed read only veil.STILL_DROPOUT s from it
+    read_at: float = 0.0
+
+    def sighted(self) -> float:
+        """(PF5b) When a read last read this line: `last`, or across missed reads `read_at`."""
+        return self.read_at if self.misses else self.last
 
     def holds(self, now: float) -> bool:
         """(PF4b, H4) May the run go on at a read `now`: at most STILL_GAP s since it was last seen, or the stream's
@@ -13614,9 +13621,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         # (PF5, phone session 2) a run whose line this read didn't read goes on (its first time kept) across at most
         # STILL_MISSES reads in a row, while the picture around its box is still the run's and no line read now lies on
         # its box, at a read with no sign but the carry: the phone's text reading drops a still header's line now and
-        # then. Words never read again in that box, or pixels that changed (a line that left, a layer over it), end it
+        # then. Words never read again in that box, or pixels that changed (a line that left, a layer over it), end it.
+        # (PF5b, review PF5 L2) And only STILL_DROPOUT s from the read that last read it, whatever the stream bridged
         unread = [] if judged.loud else [
             e for e in old if id(e) not in used and e.misses < veillib.STILL_MISSES and e.holds(now)
+            and now - e.sighted() <= veillib.STILL_DROPOUT
             and e.patch is not None and veillib.patch_alike(e.patch, veillib.patch(judged.top, e.mark.rect))
             and not any(veillib.in_band(line, screen) and _overlaps(tuple(line.rect), e.mark.rect) for line in listed)]
         # (PF4b, review PF4 H2, the lead's decision) a block of stacked lines holds still as one: a new or changed line
@@ -13635,7 +13644,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     renewed = StillLine(dataclasses.replace(e.mark, rect=tuple(line.rect)), picture, now, now,
                                         e.signed, False)
                     out[out.index(e)] = renewed
-        out += [dataclasses.replace(e, last=now, misses=e.misses + 1) for e in unread]
+        out += [dataclasses.replace(e, last=now, misses=e.misses + 1, read_at=e.sighted()) for e in unread]
         # (PF4b, H4) each run's place is watched on the stream's frames from this read to the next; (PF4d, Q4) against
         # the frame at this read
         at_read = self._witness_thumb(frame)

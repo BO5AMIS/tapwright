@@ -102,9 +102,14 @@ STILL_GAP = 3.0
 # (2.1.0 round PF5, phone session 2: a header's lines read in some reads and not in others) a run goes on across at most
 # this many reads in a row that don't read its line, while each of them shows the picture around its box unchanged (no
 # other line there, no sign but the carry): the line is there and only its words went unread. Read again with the same
-# words in its box, it keeps its first time; a line that left changed those pixels and begins anew. At the agent's pace
-# (a look every 1.5 s) two reads are 3 s without the words, STILL_GAP's own reach between two reads
+# words in its box, it keeps its first time; a line that left changed those pixels and begins anew. (PF5b, review PF5
+# L2) And at most STILL_DROPOUT s since the line was last read (StillLine.read_at; a missed read doesn't move it): two
+# reads each at most STILL_GAP after the one before, so the stream's witness, which lets a run go on across a longer gap
+# (StillWatch.bridges), never stretches a dropout further. At the agent's pace (a look every 1.5 s; 1.8 s in phone
+# session 2's s2a4) two missed reads are 3-3.6 s without the words. The guard each missed read checks is the pixels: a
+# line that left, or a layer over it, changes them and ends the run
 STILL_MISSES = 2
+STILL_DROPOUT = STILL_MISSES * STILL_GAP
 # seconds: a line that first held still within this long of a layer's sign, while new to the band, came with that layer
 # (a banner's own lines): the group rule judges it, never its stillness alone
 STILL_SIGN = 1.0
