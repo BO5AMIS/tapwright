@@ -194,6 +194,8 @@ def test_Q1c_young_lines_of_one_size_within_40_pt_of_a_sign_are_taken_into_its_l
     first, log = run(lambda: _pre_holds_banner(ROW))
     assert log[0][3], log
     assert first is None, (first, log)
+    first, log = run(lambda: _pre_holds_banner(ROW, step=5.0, total=60.0, frames=True))
+    assert first is None, (first, log)
 
 
 def test_Q1c_a_proven_line_beside_a_sign_is_untouched():

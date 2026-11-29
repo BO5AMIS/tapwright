@@ -14272,10 +14272,14 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         cut_to = max([reach, *(bottom for _, _, bottom in regions)])
         pictured = ("plate", "appeared", "carried")  # (PF4: the detectors that judge the picture)
         carried_now = carried
+        taken: "set[int]" = set()  # (PF4d, review PF4b Q1c: young lines a sign's layer takes; filled below)
 
         def in_region(line: "ocr.Seen") -> bool:
             # (PF4) a line steady by its own pixels lies under no picture detector's region; the phone's word stands.
-            # (PF4b, H1) a plate's region: only a line proven since its run began
+            # (PF4b, H1) a plate's region: only a line proven since its run began. (PF4d, Q1c) a line taken into a
+            # sign's layer is in it
+            if id(line) in taken:
+                return True
             return any(upper <= line.center[1] <= lower and (
                 why not in pictured or id(line) not in (steady_proven if why == "plate" else steady))
                 for why, upper, lower in regions)
@@ -14286,13 +14290,38 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         def owned(line: "ocr.Seen") -> bool:
             """(PF4) a detector's own line (its run ends): under the hit test's or a kept layer, or (not steady) one
             that appeared, a carried one, or one inside the plate."""
-            if any(why not in pictured and upper <= line.center[1] <= lower for why, upper, lower in regions):
+            if id(line) in taken or any(why not in pictured and upper <= line.center[1] <= lower
+                                        for why, upper, lower in regions):
                 return True
             if in_plate(line) and id(line) not in steady_proven:
                 return True  # (PF4b, H1: age lifts no line out of a plate)
             if id(line) in steady:
                 return False
             return line in unexplained or line in carried_now
+        # (PF4d, review PF4b Q1c, the lead's choice: privacy first) a sign's layer takes the band's young lines near it:
+        # a line younger than OWN_AGE (its reading's run, or none: new now) that nothing proved (not steady, not proven
+        # during its run, not said by the app's tree, not aged by the app's own sightings; the agent's typing and a
+        # touch's own line keep their own rules), of about one size with a line of the sign's own (veil.same_size,
+        # STACK_SIZE) and within SIGN_NEAR points of that sign's region, is cut and carried with the layer, its run
+        # begun `signed`: not left on an unsigned run that the age rule would list 8 s later (a banner's sender beside
+        # a line the OCR read late). A line proven before the sign (the header already shown) is untouched. The carry's
+        # region is the whole band (its lines are found by their words anywhere): there the sign's region is each
+        # carried line's own box (the app's header coming back from under a banner that left is not near a carried
+        # promo line far below it)
+        signers = [(upper, lower, [line.rect[3] for line in band_lines if upper <= line.center[1] <= lower
+                                   and owned(line)])
+                   for why, upper, lower in regions if why != "carried"]
+        signers += [(line.rect[1], line.rect[1] + line.rect[3], [line.rect[3]]) for line in carried_now]
+        for line in band_lines:
+            if (id(line) in steady or line in typing or line in touched or owned(line)
+                    or (id(line) in held_by and (readings[id(line)][1] or now - readings[id(line)][0] >= OWN_AGE))
+                    or self._tree_proves(line, tree) or veillib.matches(line, own)):
+                continue
+            y, h = line.rect[1], line.rect[3]
+            if any(max(upper - (y + h), y - lower, 0.0) <= veillib.SIGN_NEAR
+                   and any(veillib.same_size(h, other) for other in heights)
+                   for upper, lower, heights in signers):
+                taken.add(id(line))
         # (PF4) the layer's own lines, carried by their words: not a line beside a region that holds still in its run
         by = veillib.marks(line for line in listed if line.center[1] < cut_to and in_region(line)
                            and line not in typing and (owned(line) or id(line) not in held_by))

@@ -114,6 +114,10 @@ STACK_GAP = 12.0
 # promo's taller line under a header is no block with it by size. The factor is to be measured on the phone (a banner's
 # sender and preview, the app's header and its promo: phone session 2, item 4)
 STACK_SIZE = 1.3
+# (2.1.0 round PF4d, review PF4b Q1c, the lead's choice: privacy first) points: a line younger than OWN_AGE that nothing
+# proved, of about one size (STACK_SIZE) with a sign's own line and this near that sign's region, is taken into its
+# layer (cut and carried with it)
+SIGN_NEAR = 40.0
 # (2.1.0 round PF4b, review PF4 H4, the lead's decision) stillness witnessed between reads from the live stream's frames
 # (already received, never asked for): a run goes on across a gap longer than STILL_GAP when frames were seen at least
 # every WITNESS_EVERY s of it (the read's end and the next read's start included) and each was alike around the line's
