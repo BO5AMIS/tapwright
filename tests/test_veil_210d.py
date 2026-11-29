@@ -1,6 +1,6 @@
 """Tapwright 2.1.0, round PF2d (review PF2c): the proven-own rule, tightened. A top-band line is proven the app's own
 only by the app's own tree saying it there, by a touch in place on a screen that stayed, or by the age rule: seen at the
-same place OWN_AGE (6) s or more after its first sighting in a read with no layer signal (answers and polls alike). A
+same place OWN_AGE (8) s or more after its first sighting in a read with no layer signal (answers and polls alike). A
 sighting is unlearned when a layer signal covers it, when it leaves while the rest of the screen stayed, and (not yet
 proven) when a read doesn't show it. The carry lets go only on the clock's "clear"; a tall layer known from a hit's frame
 keeps cutting while the clock has no word; an app whose clock point is its own gets no clock question; a fast app's
@@ -109,7 +109,7 @@ def test_the_age_rule_a_second_sighting_proves_a_line_only_6_s_after_the_first()
     run(go)
 
 
-def test_the_age_is_a_named_constant_of_six_seconds():
+def test_the_age_is_a_named_constant_of_eight_seconds():
     # (PF2e, the lead's decision 5: 8 s, one constant with the carry, the witness and the banner wait)
     assert daemon_module.OWN_AGE == 8.0 == veil.BANNER_REST
     assert daemon_module.VEIL_CARRY == veil.WITNESS_FOR == session_module.BANNER_WAIT == veil.BANNER_REST
@@ -167,7 +167,7 @@ def test_H3_the_same_senders_next_banner_a_minute_later_is_cut():
     run(go)
 
 
-def test_a_sighting_absent_from_a_read_is_dropped_only_while_not_proven():
+def test_a_sighting_absent_from_a_read_is_dropped_proven_or_not():
     # (PF2e, the lead's decision 2: a proven line is forgotten when it leaves; proof doesn't outlive its presence)
     async def go():
         s = PictureSession()
@@ -258,7 +258,7 @@ def test_a_line_that_leaves_while_the_rest_stayed_is_unlearned():
     run(go)
 
 
-def test_a_line_gone_on_another_screen_stays_proven():
+def test_a_line_gone_on_another_screen_is_forgotten():
     async def go():
         s = PictureSession()
         d, stop, task = await proven(s)
@@ -840,7 +840,7 @@ def test_a_caption_as_tall_as_half_the_clock_is_no_date_line():
     assert veil.date_near([clock, short], clock, (W, H))
 
 
-def test_the_notes_say_the_rule_and_name_six_seconds():
+def test_the_notes_say_the_rule_and_name_eight_seconds():
     for note in (daemon_module.VEIL_UNPROVEN, daemon_module.VEIL_APPEARED):
         assert "8 seconds" in note and "elements" in note and "look again" in note
     assert daemon_module.VEIL_APPEARED.startswith("text appeared at the top")
@@ -848,7 +848,7 @@ def test_the_notes_say_the_rule_and_name_six_seconds():
 
 # ---- the round's own mutation pass: the rules no test caught at first ----
 
-def test_a_touch_that_opened_another_screen_explains_a_line_in_the_old_lines_place():
+def test_a_touch_that_opened_another_screen_explains_no_line_in_the_old_lines_place():
     async def go():
         s = PictureSession()
         d, stop, task = await proven(s)
