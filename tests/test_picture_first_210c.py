@@ -624,8 +624,16 @@ def test_an_app_that_reads_fast_now_reads_its_tree_for_a_point_on_its_old_pictur
         stop, task = await started(d)
         before = await picture_view(s, d)
         fast(s)  # (a whole read since made it fast)
+        plain = s.tap
+
+        async def tap(target, hold_ms=60):
+            done = await plain(target, hold_ms)
+            s.tree = [el("e1", "switch", "Groceries", "groceries", rect=PILL, checked=True)]  # (the switch turned on)
+            return done
+        s.tap = tap
         r = await d.run_tool("a", "toggle", {"target": {"x": 355, "y": 250}, "screenshot": False})
-        assert r["text"].startswith('Tapped e1 switch "Groceries"') or r["text"].startswith('Toggled e1 switch "Groceries"')
+        # (PF3c, review PF3b L8: one first line, the tree's verdict; type_text and scroll: test_picture_first_210e)
+        assert r["text"].splitlines()[0] == 'Toggled e1 switch "Groceries" id=groceries checked=true.'
         assert "screen_picture" not in s.calls and s.tree_reads() > before
         await finish(stop, task)
     run(go)

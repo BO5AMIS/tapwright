@@ -87,16 +87,25 @@ def test_a_first_picture_read_that_fails_with_a_field_focused_touches_and_types_
     run(go)
 
 
-def test_a_first_read_that_fails_with_no_field_focused_is_known_down_and_types():
+@pytest.mark.parametrize("replace", [False, True])
+def test_a_first_read_that_fails_is_never_known_down_on_the_runners_word_alone(replace):
+    """(PF3c, the lead's decision 1; review PF3b run Z2) Restated: "down" needs both witnesses. The picture unread and the
+    runner saying no field has the focus is "not known": with the picture unread nothing is touched (the keyboard may be
+    up for another field, which the runner missed; `replace` would clear it). Before PF3c this case was typed into."""
     async def go():
         s = ActSession()
+        keys_up(s)  # (the keyboard is up for another field)
+        s.field_at = None
+        s.focus_before = ""  # (the runner says no element has the focus: wrong)
         d = make(s)
         stop, task = await started(d)
         await picture_view(s, d)
         failing_first_read(d)
-        got = await call(d, "type_text", {"target": {"x": 195, "y": 128}, "text": "milk", "screenshot": False})
-        assert got == ("ok", got[1]) and got[1].startswith("Typed 4 characters into the field at (195, 128)")
-        assert s.focus_asks == [(None, True)] and s.typed == [("milk", False, False, None)]
+        taps = len(s.tap_points)
+        got = await call(d, "type_text", {"target": {"x": 195, "y": 128}, "text": "milk", "replace": replace,
+                                          "screenshot": False})
+        assert got[0] == "not_actionable" and "may be one of its keys" in got[1] and "Nothing was touched" in got[1]
+        assert s.typed == [] and s.focus_asks == [] and len(s.tap_points) == taps
         await finish(stop, task)
     run(go)
 
@@ -284,14 +293,14 @@ def test_new_top_text_outside_the_typed_field_is_still_a_layer_and_never_cuts_th
         banner = ocr.Seen("Your order is on its way", (20.0, 60.0, 300.0, 20.0), 1.0)
         listed = [LINES[1], typed, banner, LINES[2]]
         view = d.control.client("a")
-        found = d._veil(listed, picture(None), view.picture, [], typed=[FIELD])
+        found = d._veil(listed, picture(None), view.picture, [], typed=[(FIELD, "milk")])
         assert found is not None and found.covers(banner.rect) and not found.covers(typed.rect)
         # (new lines above and below the field: their box spans it, and still never cuts the typed text)
         below = ocr.Seen("Free delivery today", (20.0, 170.0, 300.0, 20.0), 1.0)
-        found = d._veil([LINES[1], typed, banner, below, LINES[2]], picture(None), view.picture, [], typed=[FIELD])
+        found = d._veil([LINES[1], typed, banner, below, LINES[2]], picture(None), view.picture, [], typed=[(FIELD, "milk")])
         assert found is not None and found.covers(below.rect) and not found.covers(typed.rect)
         # (PF2c: the layer is never None, the band is cut by the rule; what matters is whether a detector found one)
-        alone = d._veil([LINES[1], typed, LINES[2]], picture(None), view.picture, [], typed=[FIELD])
+        alone = d._veil([LINES[1], typed, LINES[2]], picture(None), view.picture, [], typed=[(FIELD, "milk")])
         assert not alone.signal and not alone.covers(typed.rect)
         assert d._veil([LINES[1], typed, LINES[2]], picture(None), view.picture, []).signal  # (no typing: a layer)
         assert before is not None
