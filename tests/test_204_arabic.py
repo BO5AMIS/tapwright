@@ -31,7 +31,7 @@ def no_pc_ocr(monkeypatch):
     ("‏السعر‏", "السعر"),  # bidi marks
 ])
 def test_arabic_is_folded_on_both_sides(a, b):
-    assert ui.norm_text(a) == ui.norm_text(b)
+    assert ui.norm_letters(a) == ui.norm_letters(b)  # (part 3, L1: ya and ta marbuta only as the fallback's)
     for written, shown in ((a, b), (b, a)):
         found = ui.resolve([button("e1", shown, "x"), button("e2", "Other", "y")], ui.Target(text=written))
         assert found.ref == "e1"
@@ -60,3 +60,34 @@ def test_wait_for_text_sees_arabic_as_people_write_it():
     assert daemon_module._seen_text("الاهلي", [ocr.Seen("الأهلي", (0.0, 0.0, 10.0, 10.0), 1.0)])
     assert not daemon_module._seen_text("الاهلي", [ocr.Seen("الزمالك", (0.0, 0.0, 10.0, 10.0), 1.0)])
     assert daemon_module._said("الأهلي", ["الاهلي"])
+
+
+# ---- 2.0.4 part 3, review L1: alef maqsura / ya and ta marbuta / ha are real word pairs ----
+
+def test_a_word_pair_matches_as_written_first():
+    assert ui.norm_text("على") != ui.norm_text("علي") and ui.norm_text("كتابة") != ui.norm_text("كتابه")
+    items = [button("e1", "على", "on"), button("e2", "علي", "name")]
+    assert ui.resolve(items, ui.Target(text="على")).ref == "e1"  # (unique as written: never ambiguous with the name)
+    assert ui.resolve(items, ui.Target(text="علي")).ref == "e2"
+    assert ui.resolve(items, ui.Target(label="علي")).ref == "e2"
+    # the fold is a fallback, and only when it finds one thing
+    assert ui.resolve([button("e1", "كتابه", "x"), button("e2", "Other", "y")], ui.Target(text="كتابة")).ref == "e1"
+    with pytest.raises(ui.Refused) as e:
+        ui.resolve([button("e1", "كتابه", "x"), button("e2", "كتابه", "y")], ui.Target(text="كتابة"))
+    assert e.value.code == "not_found"
+
+
+def test_the_picture_folds_the_pair_only_as_a_unique_fallback():
+    on = ocr.Seen("على", (0.0, 0.0, 10.0, 10.0), 1.0)
+    name = ocr.Seen("علي", (0.0, 20.0, 10.0, 10.0), 1.0)
+    assert daemon_module._seen_text("على", [name]) and not daemon_module._seen_text("على", [name, ocr.Seen("علي", (0.0, 40.0, 10.0, 10.0), 1.0)])
+    assert daemon_module._seen_text("على", [on, name])
+
+    async def go():
+        s = feed_session(text=[ocr.Seen("على", (100.0, 300.0, 80.0, 20.0), 1.0), ocr.Seen("علي", (100.0, 500.0, 80.0, 20.0), 1.0)])
+        d = make(s)
+        stop, task = await started(d)
+        r = await d.run_tool("a", "tap", {"target": {"text": "علي"}, "screenshot": False})
+        assert r["text"].startswith("Tapped (140, 510).")  # (the name as written, not "on": no ambiguity)
+        await finish(stop, task)
+    run(go)

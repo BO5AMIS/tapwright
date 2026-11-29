@@ -462,17 +462,22 @@ def test_back_with_no_control_in_the_picture_touches_nothing_and_says_how_to_go_
     run(go)
 
 
-def test_back_on_a_right_to_left_screen_names_the_right_edge():
+@pytest.mark.parametrize("language, edge", [("ar-SA", "right"), (None, "left")])
+def test_back_on_a_right_to_left_screen_names_the_edge_by_the_apps_language(language, edge):
+    """(Merge of 2.0.4, last review L2 and part 3 H2) with no back control in the picture, the edge named is the app's
+    language's (open_app's `language`), never the words': Arabic words in an app of unknown language name the left."""
     async def go():
         s = ActSession()
         s.runner_text = [ocr.Seen("البقالة والمشتريات", (100.0, 240.0, 200.0, 20.0), 1.0),
                          ocr.Seen("ابحث عن المنتجات", (20.0, 110.0, 350.0, 36.0), 1.0)]
         d = make(s)
+        if language is not None:
+            d._language[SHOP] = language  # (open_app started it in this language)
         stop, task = await started(d)
         await picture_view(s, d)
         with pytest.raises(Refused) as e:
             await d.run_tool("a", "back", {"screenshot": False})
-        assert "swipe from the right edge yourself" in str(e.value) and "swipe" not in s.calls
+        assert f"swipe from the {edge} edge yourself" in str(e.value) and "swipe" not in s.calls
         await finish(stop, task)
     run(go)
 

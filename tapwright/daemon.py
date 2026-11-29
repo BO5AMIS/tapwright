@@ -230,6 +230,10 @@ HANDS_EXPECTED = frozenset({"tap", "long_press", "toggle"})  # ... of which thes
 NOTE_HANDS_REOPENED = ("the last touches aimed at an element changed nothing on the screen (the phone acknowledges a "
                        "touch either way), so the touch connection may not be reaching the screen: it was opened "
                        "again. If this touch should have changed something, look, then repeat it.")
+# (2.0.4 last review M2) the same, when the run of touches that changed nothing held taps at points the agent chose
+NOTE_HANDS_REOPENED_TOUCHES = ("the last touches changed nothing on the screen (the phone acknowledges a touch either "
+                               "way), so the touch connection may not be reaching the screen: it was opened again. If "
+                               "this touch should have changed something, look, then repeat it.")
 NOTE_HANDS_RUNNER = ("touches from this computer still change nothing on the screen, also after the touch connection "
                      "was opened again: to be safe, touches go through the runner on the phone for a while (10 minutes "
                      "the first time; slower, about 0.3 s each). If this touch should have changed something, look, "
@@ -275,6 +279,26 @@ HANDS_SETTLE_MIN = 0.35
 # a scroll, swipe or drag, nor an app whose screen never stands still (its short cap: SettleCap).
 EXPECT_CHANGE_WAIT = 1.5
 EXPECT_TOOLS = ("tap", "long_press", "toggle")
+# (2.0.4, the drivers on 2.0.3: a finish summary's Done, tapped as it appeared, took the tap and did nothing, twice) an
+# element touch waits, at most TARGET_STILL_WAIT, for the picture around its target to have stood still TARGET_STILL_SPAN
+TARGET_STILL_SPAN = 0.15
+TARGET_STILL_WAIT = 0.5
+# (2.0.4 part 3, review L5) the target's own box, a little inside it: a looping animation beside it (a spinner, a shimmer,
+# a caret) never stands still, and every tap near one waited the whole bound and said "still moving"; the target itself
+# moving in (a button sliding up, fading in) still changes its own box
+TARGET_STILL_PAD = -2.0
+# (2.0.4, the drivers: a selection's checkmark showed after the 1.5 s) an element touch that changed nothing has the
+# picture compared once more as its answer is made: the next frame, waited for at most this long
+LATE_CHANGE_LOOK = 0.25
+# (CodeRabbit, PR #31) the read after the wait for a moving target doesn't have it where it was aimed
+TARGET_MOVED = ("the target moved while the touch waited for it to stand still: it isn't where your list has it now{where}. "
+                "The touch wasn't made (a scroll or keyboard close on the way may have been); look again, then aim "
+                "again.")
+# (2.0.4 part 4, last review M1) a whole read after the wait has nothing of the target's role at its place, nor elsewhere
+TARGET_GONE = ("the target is gone: a read after the wait for it to stand still doesn't have it any more. The touch wasn't "
+               "made (a scroll or keyboard close on the way may have been); look again.")
+NOTE_MOVING = ("Note: the target was still moving when the {touch} went out, so the app may not have taken it yet. If "
+               "nothing happened, {touch} it once more.")
 NOTE_CAPPED = ("the screen was still changing after {cap:g} s (an animation or video); "
                "positions may be mid-change.")
 
@@ -364,6 +388,8 @@ _JOURNEY_OWN: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_j
 # the launch arguments it runs with stay on record (Codex, PR #7 cycle 1).
 _RESUME: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_resume_app", default=False)
 # True while a journey's `double_tap` stress makes its tap: the touch goes out twice, DOUBLE_TAP_GAP apart (§17.4)
+# (2.0.4 part 4, last review M1) a re-read for a moving target already made in this call: at most one per call
+_REREAD: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar("tapwright_reread", default=None)
 _DOUBLE: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_double_tap", default=False)
 # what the double tap found changed under its second touch (1.13.1, item 6), for the journey's stress line
 _DOUBLE_CHANGED: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("tapwright_double_changed", default=None)
@@ -1084,7 +1110,6 @@ def _said(text: str, known: list[str]) -> bool:
 KEYBOARD_NOT_SHOWN = ("no_action: this screen's elements weren't read, and its picture shows no keyboard, so no field is "
                       "known to have the focus. Nothing was typed. Tap the field first (by its text or its point), look "
                       "to see the keyboard, then type_text again.")
-TYPED_SHOWS_WAIT = 0.3  # (2.0.4) seconds before the picture is read a second time for the text just typed
 # (2.1.0 round PF3) type_text on a slow app's picture view
 PICTURE_NO_ACCOUNT = ("this screen was answered from its picture, so no field can be checked: a saved account's value is "
                       "typed only into a field Tapwright can read (look with elements: \"all\", then type by its ref). "
@@ -1107,9 +1132,31 @@ PICTURE_FRONT_MOVED = ("{front}, not {app}, where the tap at {where} was aimed. 
                        "then aim again.")
 PICTURE_NO_FOCUS = ("no_action: the picture shows a keyboard, but {why}. Nothing was typed; tap the field first, or pass it "
                     "as the target.")
+# (2.0.4 part 3, review M1 b) no keyboard is known and the picture couldn't be read (no reader, or the read had a note):
+# that is said, never "shows no keyboard"
+KEYBOARD_UNREAD = ("no_action: this screen's elements weren't read, and its picture couldn't be read either, so no field "
+                   "is known to have the focus. Nothing was typed. Tap the field first (by its text or its point), look "
+                   "to see the keyboard, then type_text again.")
+# (2.0.4 part 3, review M1 a) the typed text doesn't show: never "type again" on this path, which can't clear a field
+TYPED_UNSEEN = ("Sent {counted}, but the picture doesn't show the text: the field may format or hide what it holds, or be "
+                "under the keyboard, or no field had the keyboard's focus (this screen's elements weren't read, so no "
+                "field was checked). Look before typing anything more: this path can't clear a field, so typing again "
+                "may add a second copy.")
+# (CodeRabbit, PR #31) the keys went, and the picture after them couldn't be read: never "Typed", never "type again"
+TYPED_UNVERIFIED = ("Sent {counted} to whatever has the keyboard's focus, but the picture couldn't be read after the keys, so "
+                    "nothing shows whether a field took them (this screen's elements weren't read, so no field was checked). "
+                    "Look before typing anything more: this path can't clear a field, so typing again may add a second copy.")
+TYPED_FORMATTED = ("the field shows it formatted or hidden (its characters regrouped or as dots), as the picture reads it.")
 _KEY_ROWS = ("qwertyuiop", "asdfghjkl", "zxcvbnm", "qwertzuiop", "azertyuiop", "1234567890")
 _KEY_WORDS = frozenset({"space", "return", "go", "search", "done", "next", "send", "join", "123", "abc", "مسافة"})
 _BULLETS = "•●∙·*⚫"
+_SECURE_DOTS = _BULLETS + "."  # (part 3, M1: Vision reads a password's dots as full stops too)
+
+
+def _bare(text: str) -> str:
+    """(2.0.4 part 3, review M1) Text with its spaces and punctuation left out: a card number "4242 4242 4242 4242" and a
+    phone number "(555) 123-4567" as they were typed."""
+    return "".join(c for c in ui.norm_text(text) if c.isalnum())
 
 
 def keyboard_in_text(seen: "list[ocr.Seen]", screen: tuple[float, float]) -> bool:
@@ -1147,18 +1194,40 @@ def keys_top_in_text(seen: "list[ocr.Seen]", screen: tuple[float, float]) -> flo
     return min(tops) if tops else None
 
 
-def typed_shows(text: str, before: "list[ocr.Seen]", after: "list[ocr.Seen]") -> bool:
+def typed_shows(text: str, before: "list[ocr.Seen] | None", after: "list[ocr.Seen]",
+                held: "list[str] | None" = None) -> str:
     """(2.0.4) Does the picture after typing show `text` (or its last 8 characters, a long one wraps) more often than before
-    it, in the screen's words (Arabic folded), or, for a secure field, more bullets than before?"""
+    it, in the screen's words (Arabic folded): "as typed"? (Part 3, review M1) Else "formatted": with spaces and
+    punctuation left out on both sides (a card number regrouped, a phone number in brackets), or, for a secure field, more
+    dots than before (bullets, or Vision's full stops). "" when neither. `before` None: the picture before the keys wasn't
+    read: the text showing anywhere is enough, but dots count for nothing (CodeRabbit, PR #31: with no picture before, a
+    price's full stop, a menu's dots or a password line already there are no sign that the keys reached a field).
+    `held` (last review L3), with `before` None: the text that already showed (the agent's last answer's picture lines and
+    elements); the text must show more often than there ("John" already in a field is no proof the keys went in)."""
     want = ui.norm_text(text)
     if not want:
-        return True
+        return "as typed"
 
-    def count(seen: "list[ocr.Seen]", part: str) -> int:
-        return sum(ui.norm_text(line.text).count(part) for line in seen)
+    def count(seen: "list[ocr.Seen]", part: str, norm: "Callable[[str], str]" = ui.norm_text) -> int:
+        return sum(norm(line.text).count(part) for line in seen)
+    if before is None:
+        def had(part: str, norm: "Callable[[str], str]" = ui.norm_text) -> int:
+            return sum(norm(line).count(part) for line in held or [])
+        if any(count(after, part) > had(part) for part in {want, want[-8:]}):
+            return "as typed"
+        bare = _bare(text)
+        if bare and any(count(after, part, _bare) > had(part, _bare) for part in {bare, bare[-8:]}):
+            return "formatted"
+        # (CodeRabbit, PR #31, follow-up) dots prove nothing without a picture before the keys: a line of dots already
+        # there (a saved password) would pass for keys that reached no field; unverified, never "formatted"
+        return ""
     if any(count(after, part) > count(before, part) for part in {want, want[-8:]}):
-        return True
-    return sum(line.text.count(c) for line in after for c in _BULLETS) > sum(line.text.count(c) for line in before for c in _BULLETS)
+        return "as typed"
+    bare = _bare(text)
+    if bare and any(count(after, part, _bare) > count(before, part, _bare) for part in {bare, bare[-8:]}):
+        return "formatted"
+    dots = sum(line.text.count(c) for line in after for c in _SECURE_DOTS)
+    return "formatted" if dots > sum(line.text.count(c) for line in before for c in _SECURE_DOTS) else ""
 
 
 def _cut_short(tree: object) -> bool:
@@ -1170,7 +1239,13 @@ def _seen_text(want: str, seen: "list[ocr.Seen]") -> bool:
     """Does a line read from the picture show this text (the same words, or them inside a longer line)? wait_for's
     fallback on a screen that doesn't answer accessibility reads."""
     w = ui.norm_text(want)  # (2.0.4) Arabic written one way on both sides
-    return bool(w) and any(w in ui.norm_text(s.text) for s in seen)
+    if not w:
+        return False
+    if any(w in ui.norm_text(s.text) for s in seen):
+        return True
+    # (2.0.4 part 3, review L1) alef maqsura and ya, ta marbuta and ha one only when nothing matched as written, one line
+    letters = ui.norm_letters(want)
+    return len([s for s in seen if letters in ui.norm_letters(s.text)]) == 1
 
 
 # (2.0, review R200v H2) a condition (wait_for, expect, a step's `if`) that a cut-short tree can't decide: an id or label
@@ -1948,6 +2023,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         # screenshots: how long to wait for a stream frame before asking the phone, and how old one may be
         self.shot_wait, self.shot_fresh = shot_wait, shot_fresh
         self._read_root: tuple[tuple[str, str] | None, bool] | None = None  # the last silent read's root app, alert up
+        self._read_cut = False  # the last silent read was cut short (runner tiers shallow, root)
         self.unsettled = False  # the last action returned without a settle: the screen may still be moving, for every client
         # (2.0, worker I) that action's settle, owed: (the stream's (seq, frame) as its gesture went out, its cap, when it
         # returned (monotonic)); None when unknown (a timeout). See _settle_unsettled.
@@ -3021,6 +3097,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         utoken = uxcheck._RULES.set(ux_rules) if ux_rules is not None else None
         btoken = _BRIEF.set(wants) if top_level else None
         ftoken = _FIRED.set({}) if top_level else None
+        rtoken = _REREAD.set([])  # (every call, a batch's steps too, gets its own one re-read)
         # While a client records, or starts or stops a recording, its outer calls run one at a time (a batch's steps are
         # inside its call): a check's guard, its save and its registration are one step, and the recording a call checks
         # against is the one in force once it holds the lock, read inside it (Codex, PR #3 cycles 6 and 7: a call queued
@@ -3071,6 +3148,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 _BRIEF.reset(btoken)
             if ftoken is not None:
                 _FIRED.reset(ftoken)
+            _REREAD.reset(rtoken)
 
     def _redact(self, text: str) -> str:
         """A screen string without the test accounts' values (the call's accounts file, else the daemon's)."""
@@ -3513,7 +3591,14 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                         break
                     # the next shared answer, unless the stream ends first (a quiet phone's answer can be a while)
                     ask = asyncio.ensure_future(self._shared_procs(bundle, seen))
-                    await asyncio.wait({reader, ask}, return_when=asyncio.FIRST_COMPLETED)
+                    try:
+                        await asyncio.wait({reader, ask}, return_when=asyncio.FIRST_COMPLETED)
+                    except BaseException:
+                        # (CodeRabbit, PR #30) the watcher stopped here (restart_logs, the service stopping): its own
+                        # wait for the next answer goes with it (the shared question itself is shielded: others keep it)
+                        ask.cancel()
+                        await asyncio.gather(ask, return_exceptions=True)
+                        raise
                     if not ask.done():
                         ask.cancel()
                         await asyncio.gather(ask, return_exceptions=True)
@@ -4454,17 +4539,20 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     over = performance.failures(self._performed[client_id], under)
                     missed = f"{'; '.join(over)}." if over else None
                 else:
+                    found: list[str | None] = []  # (CodeRabbit, PR #30) the app of the read that found the element
                     if (step["tool"] == "open_url" and "expect" in step and self._hints_wanted()
                             and self._link_expect(step["expect"])):
                         # (1.9.0 round 2) a link's expect says when it waited out the app's loading screen
                         missed = await self._expect_after_link(view, scope, step["expect"], seen_notes)
+                        found.append(self._read_app_now())
                     else:
-                        missed = (await self._expect(client_id, view, scope, step["expect"], seen_notes, fold=recorded)
-                                  if "expect" in step else None)
-                        if "expect" in step and missed is None and batch.positive_expect(step["expect"]):
-                            # (review RP M4, RP2 H2) its read found text, an id or a label it named: the screen it expected
-                            read_app = getattr(self.session, "read_app", None)
-                            await self._record_front(view, read_app[1] if isinstance(read_app, tuple) else None)
+                        missed = (await self._expect(client_id, view, scope, step["expect"], seen_notes, fold=recorded,
+                                                     found=found) if "expect" in step else None)
+                    if "expect" in step and missed is None and batch.positive_expect(step["expect"]):
+                        # (review RP M4, RP2 H2) its read found text, an id or a label it named: the screen it expected.
+                        # (CodeRabbit, PR #30) a link's expect too; and the app is that read's: a later picture check's
+                        # read of another app makes the record unknown, never that app's
+                        await self._record_front(view, found[0] if found else self._read_app_now())
                 step_notes += [f"Note (step {i}): {note}" for note in seen_notes]
             except Refused as e:
                 if ran and step["tool"] == "wait_for" and step.get("optional") is True and e.code == "timeout":
@@ -4703,7 +4791,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             await self.control.sleep(0.25)
 
     async def _expect(self, client_id: str, view, scope: "Scope | None", expect: dict,
-                      notes: list[str] | None = None, fold: bool = False) -> str | None:
+                      notes: list[str] | None = None, fold: bool = False,
+                      found: "list[str | None] | None" = None) -> str | None:
         """Does the step's expectation hold (§9.2)? None when it did, else why not. A text, id or label is waited
         for up to the timeout; `matches` is then checked once, on the screen as it is by then (§14.2). `notes`
         collects what a picture check has to say (an ignored element that isn't there). While this client records,
@@ -4724,6 +4813,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 missed = batch.expect_failed(expect)  # (it ended at its default: said with the default's seconds)
             if missed is not None:
                 return missed
+            if found is not None:  # (CodeRabbit, PR #30: the app of the read that found it, before a picture check reads)
+                found.append(self._read_app_now())
         if expect.get("matches") is None:
             return None
         given = await self._given(scope) if scope is not None else None
@@ -5123,8 +5214,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         checked, lines = None, None
         if read_at is not None and isinstance(o_ref, str) and not args.get("force"):
             asked = self.hub.mono()  # (round P, review RO-L4: the check's age counts from before its read)
-            args, seen = await self._o_ref_still(client_id, name, o_ref, args)  # (round N, N-F7: `dry_run` checks too)
+            # (CodeRabbit, PR #30) the text the check judges, taken before it waits: the late check judges the same one
             text = self.control.client(client_id).ocr_text.get(o_ref)
+            args, seen = await self._o_ref_still(client_id, name, o_ref, args)  # (round N, N-F7: `dry_run` checks too)
             found = (float(args["target"]["x"]), float(args["target"]["y"]))
             checked = (o_ref, text, asked, found) if text is not None else None
             lines = (asked, list(seen)) if seen is not None else None
@@ -5408,6 +5500,26 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # agent's last answer showed, as rule B knows it (_meant_app), not an older read's
             own = self._read_root[0] if self._read_root is not None else None
             box["app"], s.top_touch = self._meant_app(view, own), False
+            if not dry and self._expects_change(name, args, waits=False):
+                # (2.0.4, drivers' 3a) a button that just appeared may not take touches while it still moves in
+                rect = self._aimed_rect(use, s.items)
+                if rect is not None:
+                    seen_before = self.hub.latest
+                    steady = await self._target_steady(rect)
+                    box["moving"] = steady is False
+                    # (CodeRabbit, PR #31 follow-up) still now, but moved since the list was read (it settled before the
+                    # wait began): the picture the list was read on, against the newest, around the target
+                    read_frame, latest = getattr(view, "read_frame", None), self.hub.latest
+                    moved_since_read = (steady is True and read_frame is not None and latest is not None
+                                        and self._alike_at(read_frame, latest, rect, TARGET_STILL_PAD) is False)
+                    if steady is False or moved_since_read or (steady and self.hub.latest is not seen_before):
+                        # (CodeRabbit, PR #31) the picture moved there while the touch waited: the list it was aimed
+                        # with is from before. Read again; the touch goes only where that read still has the target
+                        use, ticked = await self._aimed_again(view, use, rect)  # (its app is checked below, as every read's)
+                        if ticked:
+                            box["moving"] = False  # (its own label changed in place: a ticking label isn't moving)
+                        own = self._read_root[0] if self._read_root is not None else None
+                        box["app"] = self._meant_app(view, own)
             box["mark"] = self._mark()  # where the stream stands as the gesture goes out
             trace.baseline(box["mark"][1])
             trace.mark("resolved")
@@ -5427,6 +5539,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             box["back"] = None if unread else getattr(getattr(s, "last_tree", None), "back", None)  # what `back` would press
             box["title_before"] = None if unread else _title_of(getattr(s, "last_tree", None))  # the title before the touch
             box["began"] = time.monotonic()  # the note's "within N s" counts from here, not from the call's return
+            # (2.0.4 part 3, the lead, phone 2026-11-29 07:02) a point tap on a screen that stood still before it: one
+            # that changes nothing (still after it too) counts toward the touch connection's doubt (_judge_hands)
+            box["still_before"] = (not dry and name in HANDS_EXPECTED and isinstance(spot, tuple)
+                                   and _PICTURE_AIM.get() is None and self._still_before_point())
             if name in DELIVERED_TOOLS and not dry:
                 # what the touch was aimed at, as the list had it (PF1b, L15: no list on a picture answer)
                 box["hint"] = HINT_PICTURE_POINT if unread else self._delivered_hint(args)
@@ -5527,7 +5643,20 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             pictured_token = _PICTURED.set(None)  # (PF3b: act's decision lives as long as the action)
             fast_token = _TURNED_FAST.set(False)
             try:
-                return await act()
+                done = await act()
+                if name in ("open_app", "open_url") and not dry and self.control.holds_turn():
+                    # (CodeRabbit, PR #30 cycle 2) where it went, read in this action's own turn: a read in a turn of its
+                    # own, after, could find the app another agent's queued call brought forward meanwhile. A read that
+                    # fails is raised after the turn (_record_front); a turn given up between leaves no read (unknown)
+                    try:
+                        box["front"] = (await self._front_state_now(), None)  # (state None: no front route)
+                    except Exception as e:  # noqa: BLE001 (raised by _record_front, after the turn)
+                        box["front"] = (None, e)
+                if box.get("expect") is not None:
+                    # (CodeRabbit, PR #30) "nothing changed" isn't believed until EXPECT_CHANGE_WAIT after the touch
+                    # went out, not after the call began: a banner wait or a queue before it used up that time
+                    box["expect"] = time.monotonic() + self.settle_expect
+                return done
             finally:
                 _TURNED_FAST.reset(fast_token)
                 _PICTURED.reset(pictured_token)
@@ -5542,6 +5671,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     found = getattr(self.session, "found_front", None)
                     if isinstance(found, session_module.Front):  # (review RP2 M2: the system the agent saw has gone)
                         view.seen_front = found
+                    if (refused_by := getattr(self.session, "sheet_refused", None)) is not None:
+                        # (2.0.4, last review L1) a whole-screen sheet named to this agent: its next look reads it
+                        view.sheet_pending, self.session.sheet_refused = refused_by, None
                     self.session.touch_rules = self.session.found_front = None
                     self.session.late_check = None
                     self.session.before_input = None
@@ -5554,7 +5686,16 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 # (round S2: until a read of this agent's answers again; round T, review RS-L1: set before the front is
                 # recorded, which may raise)
                 view.left_by_call = True
-                await self._record_front(view)  # (review RP M4: where it went, as the agent's, `look: false` too)
+                # (CodeRabbit, PR #30) after open_app, the app it opened must be the one in front as the record is
+                # made (another agent's queued call may have brought another forward since): else unknown
+                opened = view.aimed_app[1] if name == "open_app" and isinstance(view.aimed_app, tuple) else None
+                # (review RP M4: where it went, as the agent's, `look: false` too; CodeRabbit, PR #30 cycle 2: as read
+                # in the action's own turn, or unknown when no read was made there)
+                # (2.0.4, last review L3) a front read that failed there leaves the open's success with a note
+                front_note = await self._record_front(view, opened, in_turn=True, taken=box.get("front"),
+                                                      opened="the app" if name == "open_app" else "the link")
+                if front_note:
+                    notes = [*notes, front_note]
         except Unanswered as e:
             # the line is alive and the session stays; the screen may or may not have changed under the agent's list
             view.moved = True
@@ -5730,13 +5871,23 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             done = await self._settle(self._mark()[0], cap=settle, since=mark[1],
                                       early=mark[0] if settle == CAP else None, expect=box.get("expect"),
                                       **({"bundle": self._opened} if name == "open_app" else {}))
+            if (not done.changed and box.get("expect") is not None and mark[1] is not None
+                    and await self._changed_late(mark[1])):
+                # (2.0.4, drivers' 3b) a change that showed after the wait (Settings > Language: the checkmark) is
+                # reported, never "No visible change": the answer reads the screen
+                done = done._replace(changed=True, still=False)
         trace.settled()
         if session_module.TRACE:
-            self.log(f"trace {name} settle {done.seconds:.2f} s, changed={done.changed}")
-        if (doubt := await self._judge_hands(name, box.get("began"), done, target, box.get("hands"))) is not None:
+            # (2.0.4 part 3) `still`: changed=True with still=False is the settle's "can't tell" (a stall, no frames, the
+            # cap), not a change seen; the answer's words come from the read after it (phone 2026-11-29 07:03:00)
+            self.log(f"trace {name} settle {done.seconds:.2f} s, changed={done.changed}, still={done.still}")
+        if (doubt := await self._judge_hands(name, box.get("began"), done, target, box.get("hands"),
+                                             still_before=bool(box.get("still_before")), since=mark[1])) is not None:
             notes = [*notes, doubt]
         if done.capped:
             notes = [*notes, NOTE_CAPPED.format(cap=settle)]
+        if not done.changed and box.get("moving"):
+            notes = [*notes, NOTE_MOVING.format(touch=touch_name(name))]  # (2.0.4, drivers' 3a: one retry, said)
         if name == "back" and not done.changed:
             view.swiped_from = None
             raise Refused("not_actionable", "no_action: nothing changed after back" + self._still_open())
@@ -7647,6 +7798,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         want = ui.norm_text(text)
         alike = sorted((s for s in seen if ui.norm_text(s.text) == want),
                        key=lambda s: math.dist(s.center, point))
+        if not alike:  # (2.0.4 part 3, review L1: the letters folded only as a fallback, and only one line)
+            alike = ui.folding_letters(lambda: [s for s in seen if ui.norm_text(s.text) == ui.norm_text(text)])
         if alike and math.dist(alike[0].center, point) <= O_REF_STILL:
             return alike[0].center
         if alike:
@@ -7681,15 +7834,53 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return None
         front = getattr(view, "seen_front", None)
         element = (target is not None and target.kind in ("ref", "id", "label") and not _PICTURE_TEXT.get())
-        aimed = None
+        aimed = raw = None
+        overlay = True
+        placed = False
         if element and target is not None:
             try:  # (round H, review RG M1) the element's frame as the agent's list has it
                 found = ui.resolve(getattr(view, "items", None) or [], target)
                 aimed = None if isinstance(found, tuple) else found.rect
+                overlay = isinstance(found, tuple) or not self._apps_own(view, found, front)
+                if not isinstance(found, tuple):  # (2.0.4 part 3, H1: a hosted view's element, its frame as XCTest gave it)
+                    placed, raw = bool(found.placed), found.raw_rect
             except Refused:
                 aimed = None
+        sheet = getattr(view, "sheet_read", None)
+        if sheet is not None and getattr(view, "sheet_gen", 0) != getattr(self.session, "sheet_gone", 0):
+            view.sheet_read = sheet = None  # (2.0.4 part 3, H1: the app answered a hit test since: the sheet went)
+        sheet_read = (sheet[0] if isinstance(sheet, tuple) and isinstance(front, session_module.Front)
+                      and front.app == sheet[1] else None)
         return session_module.TouchRules(front if isinstance(front, session_module.Front) else None, element,
-                                         name == "swipe" and _flick_up(args or {}), aimed)
+                                         name == "swipe" and _flick_up(args or {}), aimed, overlay, sheet_read,
+                                         placed, raw)
+
+    @staticmethod
+    def _apps_own(view, found: ui.Element, front: object) -> bool:
+        """(2.0.4, last review L2) Is an element of the agent's list proven the app's own, not of the system's part of a
+        list read with the system over the app? Its read named the app the front state names (not SpringBoard), and it
+        is in no alert and none of the alert's buttons. Anything else may be the system's (an alert's button, a Control
+        Center tile): its place is the app's once the system has gone."""
+        app = getattr(view, "app", None)
+        if not isinstance(front, session_module.Front) or not isinstance(app, tuple) or app[1] != front.app:
+            return False
+        if app[1] == SPRINGBOARD or found.in_alert:
+            return False
+        alert = getattr(view, "alert", None)
+        return not (alert and found.label and found.label in alert[1])
+
+    def _sheet_after_read(self, view) -> None:
+        """(2.0.4, last review L1) A read of the agent's answer was just made (`view.seen_front` set): a sheet a refusal
+        named to it since its last answer is read now, over the app this answer shows; a sheet read earlier stays while
+        the answers show that app in front, and is forgotten once another state is."""
+        front = getattr(view, "seen_front", None)
+        app = front.app if isinstance(front, session_module.Front) and front.kind == session_module.FRONT_APP else None
+        pending, view.sheet_pending = view.sheet_pending, None
+        if pending and app:
+            view.sheet_read = (pending, app)
+            view.sheet_gen = getattr(self.session, "sheet_gone", 0)  # (2.0.4 part 3, H1: until the app answers a hit)
+        elif view.sheet_read is not None and view.sheet_read[1] != app:
+            view.sheet_read = None
 
     def _meant_app(self, view, own: "tuple[str, str] | None" = None) -> "tuple[str, str] | None":
         """(2.0.3 round R, phone R-F1) The app an agent's touch is meant for, (name, bundle id): the one its last answer
@@ -7803,13 +7994,46 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     "app; a touch near the top waits for it to go.")
         return None
 
-    async def _record_front(self, view, read_bundle: str | None = None) -> None:
+    async def _record_front(self, view, read_bundle: str | None = None, in_turn: bool = False,
+                            taken: "tuple[session_module.Front | None, Exception | None] | None" = None,
+                            opened: str = "") -> str | None:
         """(2.0.3, review RP M4) What is in front now, as the agent's: after `open_app` and `open_url` (where they went,
         `look: false` too) and a run's step whose positive `expect` held (its read found what the agent expected; that
-        read's app, `read_bundle`, must be the one in front: review RP2 H2)."""
-        state = await self._read(self._front_state_now)
+        read's app, `read_bundle`, must be the one in front: review RP2 H2). (2.0.4, last review L3) The in-turn read of
+        `open_app` / `open_url` that failed after the open went out: the record is unknown and the open's own answer
+        stands, with the note this returns (`opened`: "the app" or "the link"); never an error that invites the open
+        again (a deep link opened twice). A dropped line still goes to the supervisor."""
+        # (CodeRabbit, PR #30) the record before this call is no answer of the agent's once the read below may fail: with
+        # none, _meant_app reaches left_by_call (no comparison) and a touch is refused no_look, never judged by it
+        view.seen_front = None
+        view.sheet_read = view.sheet_pending = None  # (2.0.4, L1: a sheet read before is no answer's of where it went)
+        if not in_turn:
+            state = await self._read(self._front_state_now)
+        elif taken is None:
+            # (CodeRabbit, PR #30 cycle 2) open_app and open_url read it inside the action's own turn (`taken`: the
+            # state, or the error that read raised); none was read there (the turn was given up between): what is in
+            # front now may be another agent's doing, so unknown
+            view.seen_front = session_module.Front(session_module.FRONT_UNKNOWN)
+            view.front_moved = ""
+            return None
+        else:
+            state, failed = taken
+            if failed is not None:
+                if not opened:
+                    raise failed
+                view.seen_front = session_module.Front(session_module.FRONT_UNKNOWN)
+                view.front_moved = ""
+                if isinstance(failed, ConnectionLost):
+                    self.lost(failed)  # (the supervisor reconnects, or holds a held runner, as for any dropped request)
+                why = ("the app in front stopped answering" if isinstance(failed, AppNotAnswering)
+                       else "the connection dropped" if isinstance(failed, ConnectionLost)
+                       else failed.code if isinstance(failed, Refused)
+                       else type(failed).__name__)
+                return (f"Note: {opened} was opened, but what is in front couldn't be read right after it ({why}). Don't "
+                        f"open it again: look before you touch anything.")
         view.seen_front = self._front_agreed(None, state, read_bundle, compare=False)
         view.front_moved = ""
+        return None
 
     async def _banner_shown(self) -> bool:
         """Is a notification banner over the app now (the runner names SpringBoard in front while the newest read is of
@@ -7857,8 +8081,17 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 return False
             await asyncio.sleep(LOCK_PRESS_POLL)
 
+    def _still_before_point(self) -> bool:
+        """(2.0.4 part 3) Did the screen stand still just before a point tap, as the settle's still window has it
+        (_proven_still)? A picture that can't be compared proves nothing."""
+        try:
+            return self._proven_still(noted=False)
+        except Exception:  # noqa: BLE001
+            return False
+
     async def _judge_hands(self, name: str, began: float | None, done: Settled, target: "ui.Target | None" = None,
-                           played: "tuple[float | None, int | None] | None" = None) -> str | None:
+                           played: "tuple[float | None, int | None] | None" = None,
+                           still_before: bool = False, since: "Frame | None" = None) -> str | None:
         """After the settle of a touchscreen gesture the hands played (`played`: Session.hands_at and
         Session.hands_connection as this action left them while it held its turn; the time is from this call): tell
         the hands whether the touch landed (Hands.judged), and give the note for the answer when they doubt their
@@ -7875,12 +8108,31 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         never stands still (a spinner, a video) it would prove a connection that reaches nothing with every touch.
         Not landed: the frames stood unchanged, the stream is the phone's own (a stalled AirPlay mirror repeats its
         last picture) and the touch is no toggle (the tree, not the stream, says whether a switch flipped). Anything
-        else says nothing, either way."""
+        else says nothing, either way.
+
+        (2.0.4 part 3, the lead) A tap at a point the agent chose counts against the connection when the screen stood
+        still before it (`still_before`) and after it: the phone, 2026-11-29 07:02, a driver's mix of element taps and
+        one point tap on a still screen never added up to the doubt while taps stopped landing and drags still moved.
+        (Last review M2) Such a miss counts only in a run that already holds a miss aimed at something (Hands.judged),
+        and only after the late look an element tap gets (EXPECT_CHANGE_WAIT from the touch, then one frame more):
+        a map's place card or a game's turn that shows after 0.8 s is no miss. `since`: the picture as it went out."""
         hands = getattr(self.session, "hands", None)
         at, connection = played if played is not None else (None, None)
         if name not in HANDS_GESTURES or hands is None or began is None or at is None or at < began:
             return None
         aimed = target is not None and (target.point is None or _PICTURE_AIM.get() is not None)
+        if name in HANDS_EXPECTED and target is not None and not aimed and still_before:
+            # (part 3) only "changed nothing", frames still after it too; one after which the screen changed, or on a
+            # moving screen (a canvas's own animation may be what changed), still says nothing, either way
+            if done.changed or not done.still or self._fed_by_video():
+                return None
+            if getattr(hands, "aimed_miss", True) and since is not None \
+                    and await self._changed_by(since, began + self.settle_expect):
+                return None  # (M2: the late look; only when the miss would count, so no time added otherwise)
+            point_miss = True
+            aimed = True
+        else:
+            point_miss = False
         if name not in HANDS_EXPECTED or target is None or not aimed:
             return None
         if done.changed and done.still:
@@ -7895,17 +8147,31 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         else:
             key = (name, "point", round(target.point[0]), round(target.point[1]))
         try:
-            verdict = await hands.judged(landed, key, connection)
+            verdict = await (hands.judged(landed, key, connection, point=True) if point_miss
+                             else hands.judged(landed, key, connection))
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001
             self.log(f"hands: judging a touch failed: {type(e).__name__}: {e}")
             return None
         if verdict == "reopened":
-            return NOTE_HANDS_REOPENED
+            return NOTE_HANDS_REOPENED_TOUCHES if getattr(hands, "doubt_by_points", False) else NOTE_HANDS_REOPENED
         if verdict == "runner":
             return NOTE_HANDS_RUNNER
         return None
+
+    async def _changed_by(self, since: Frame, until: float) -> bool:
+        """(2.0.4 last review M2) Does a fresh frame unlike `since` come by `until` (time.monotonic), or the one frame
+        after it (_changed_late)? The late look an element tap's settle gives, for a point tap's verdict."""
+        hub = self.hub
+        while True:
+            latest = hub.latest
+            if (latest is not None and latest is not since and hub.now_ms() - latest.at <= FRESH_FRAME * 1000
+                    and not self._alike(since, latest)):
+                return True
+            left = until - time.monotonic()
+            if left <= 0 or await hub.next_after(latest.seq if latest is not None else 0, timeout=left) is None:
+                return await self._changed_late(since)
 
     @staticmethod
     def _some_element_shows(view, target: ui.Target) -> bool:
@@ -7983,6 +8249,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             lines = [(s, text) for s, text in lines if not _said(s.text, known)
                      and (keys_top is None or s.rect[1] + s.rect[3] <= keys_top)]
         hits = [s for s, text in lines if text == want] or [s for s, text in lines if want in text]
+        if not hits:  # (2.0.4 part 3, review L1) alef maqsura and ya, ta marbuta and ha one: a fallback, and only one line
+            letters = ui.norm_letters(str(target.text))
+            folded = [(s, ui.norm_letters(s.text)) for s, _ in lines]
+            hits = ([s for s, text in folded if text == letters] or [s for s, text in folded if letters in text])
+            hits = hits if len(hits) == 1 else []
         said = ui.shown(str(target.text))
         covered = self._veil_note(VeilKept(veil=found, cut=len(hidden)))
         if not hits and covered:
@@ -8165,6 +8436,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         seen = veillib.cut(seen, found)[0]
         covered = "" if note else next(iter(self._veil_note(VeilKept(veil=found, cut=len(hidden)))), "")
         new = [s for s in seen if s.rect[1] >= top and not _said(s.text, known)]
+        view.picture_seen = list(seen)  # (last review L3) what showed, for a typing whose picture before isn't read
         view.ocr, view.ocr_gen = {f"o{n}": s.center for n, s in enumerate(new, 1)}, gen
         view.ocr_text = {f"o{n}": s.text for n, s in enumerate(new, 1)}
         lines = answer["text"].split("\n")
@@ -9054,7 +9326,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                                        "your last touch went. Nothing was typed; look, then pass a target.")
             inputs = [e for e in view.items if e.role == "input"]
             if not inputs and self._tier_now() != "full":
-                return await self._type_focused(a)  # (2.0) the screen gave no fields: the keys go to the focused one
+                return await self._type_focused(a, view)  # (2.0) the screen gave no fields: the keys go to the focused one
             if not inputs:
                 raise Refused("not_found", "No input on screen")
             if len(inputs) > 1 and sum(e.focused for e in inputs) == 1:
@@ -9176,7 +9448,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             self._audit_typed(using, field)
         if shown_before is not None and not a.get("submit"):
             before = self._typing_lines(shown_before, field.rect)
-            if not typed_shows(real, [], before):
+            # (merge of 2.0.4) the text showing before the keys, judged without dots: a full stop on the screen is no text
+            if not typed_shows(real, None, before, held=[]):
                 check = PictureTyped(str(done))
                 check.text, check.before, check.where = real, tuple(before), \
                     dataclasses.replace(field, value="").line(actions=False, place=False)
@@ -9186,7 +9459,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
 
 
 
-    async def _type_focused(self, a: dict) -> Noted:
+    async def _type_focused(self, a: dict, view) -> Noted:
         """(2.0) type_text without a target on a screen whose tree was cut short (runner route version 9) and showed no
         field: the keys go to whatever has the keyboard's focus (a field the agent tapped at its point first), as a
         hardware keyboard's would. Nothing can be read of the field: it isn't cleared first, and a saved account's
@@ -9200,10 +9473,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             raise Refused("not_actionable", "no_action: this screen's elements weren't read, so a field "
                                             "can't be cleared. Nothing was typed.")
         # (2.0.4, phone 2026-11-28) keys sent with no field in focus succeed and type nothing: the answer said "Typed". A
-        # keyboard must show (the read's keyboard region, or its keys in the picture's text) before any key is sent
-        before = await self._picture_text_or_none()
-        if not (getattr(self.session, "last_keyboard", False)
-                or (before is not None and keyboard_in_text(before, self.session.screen))):
+        # keyboard must show (the read's keyboard region, or its keys in the picture's text) before any key is sent.
+        # (Part 3, review M3) the picture is read first only when the read didn't show the keyboard already
+        known = bool(getattr(self.session, "last_keyboard", False))
+        before = None if known else await self._picture_text_or_none()
+        if not known and before is None:
+            raise Refused("not_actionable", KEYBOARD_UNREAD)  # (part 3, M1 b: it couldn't be read: said so)
+        if not known and not keyboard_in_text(before or [], self.session.screen):
             raise Refused("not_actionable", KEYBOARD_NOT_SHOWN)
         await self._last_checks("type_text", a, None, hit=False, police=False)
         self._dry(a, f"Would type {len(text)} character{'s' if len(text) != 1 else ''} into whatever has the "
@@ -9214,18 +9490,30 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         await self.session.type_text(text, replace=False, submit=submit)
         counted = f"{len(text)} character{'s' if len(text) != 1 else ''}"
         # (2.0.4) the typed text must show in the picture; a return key may have taken the screen elsewhere (nothing to prove)
-        shown = None if submit or not text or before is None else await self._typed_shows_in_picture(text, before)
-        if shown is False:
-            done = Noted(f"Sent {counted}, but the text doesn't show in the picture: no field may have had the keyboard's "
-                         "focus (this screen's elements weren't read, so no field was checked). Tap the field first, then "
-                         "look and type again.")
+        # (part 3, M3) at most two reads: one after the keys when `before` was read, else up to two
+        # (last review L3) with no picture before the keys, text that already showed is no proof: the last answer's
+        # picture lines and elements are what showed
+        held = (None if before is not None else
+                [*(line.text for line in view.picture_seen),
+                 *(k for e in view.items for k in (e.label, e.value, e.placeholder) if k)])
+        shown = (None if submit or not text
+                 else await self._typed_shows_in_picture(text, before, tries=1 if before is not None else 2, held=held))
+        notes = []
+        if shown == "":
+            done = Noted(TYPED_UNSEEN.format(counted=counted))
+        elif shown is None and text and not submit:
+            done = Noted(TYPED_UNVERIFIED.format(counted=counted))  # (CodeRabbit, PR #31: the picture couldn't be read after)
         else:
             done = Noted(f"Typed {counted}" + (" and pressed return" if submit else "")
                          + " into whatever has the keyboard's focus (this screen's elements weren't read, so no field was "
                          "checked).")
+            if shown == "formatted":
+                notes.append(TYPED_FORMATTED)
         if a.get("replace", True) and text:
-            done.note = ("the field wasn't cleared first: this screen's elements weren't read, so nothing "
+            notes.append("the field wasn't cleared first: this screen's elements weren't read, so nothing "
                          "could tell what it held.")
+        if notes:
+            done.note = " ".join(notes)
         return done
 
     async def _type_by_picture(self, view, a: dict, pictured: str) -> Noted:
@@ -9532,18 +9820,23 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return None
         return None if note else seen
 
-    async def _typed_shows_in_picture(self, text: str, before: "list[ocr.Seen]") -> bool | None:
-        """(2.0.4) Does the picture now show the text that was typed (typed_shows)? Read twice, the second after a short wait
-        (the app draws the keys a moment after they are sent). None: the picture can't be read."""
-        for attempt in range(2):
+    async def _typed_shows_in_picture(self, text: str, before: "list[ocr.Seen] | None", tries: int = 2,
+                                      held: "list[str] | None" = None) -> str | None:
+        """(2.0.4) Does the picture now show the text that was typed (typed_shows: "as typed", "formatted", or "")? Each read
+        waits for one new frame first (the app draws the keys a moment after they are sent; part 3, review M3: no fixed
+        pause), at most `tries` reads. `before` None: the picture before the keys wasn't read (the keyboard was known):
+        the text showing anywhere is enough. None: the picture can't be read."""
+        verdict = ""
+        for _ in range(tries):
+            latest = self.hub.latest
+            await self.hub.next_after(latest.seq if latest is not None else 0, timeout=LATE_CHANGE_LOOK)
             after = await self._picture_text_or_none()
             if after is None:
                 return None
-            if typed_shows(text, before, after):
-                return True
-            if attempt == 0:
-                await asyncio.sleep(TYPED_SHOWS_WAIT)
-        return False
+            verdict = typed_shows(text, before, after, held)
+            if verdict:
+                return verdict
+        return verdict
 
     def _typing_aim(self, point: tuple[float, float]) -> "Callable[[ui.Element], tuple[float, float]]":
         """The focusing tap of a type_text at a point: at that point, unless something is drawn over it there (the
@@ -10757,6 +11050,12 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         """The bundle id of the app the last read found in front, for the per-app policy."""
         return (self.session.app or (None, None))[1]
 
+    def _read_app_now(self) -> str | None:
+        """The app the newest read's root names (`Session.read_app`), or None: a run step's expect records the front by it.
+        """
+        read = getattr(self.session, "read_app", None)
+        return read[1] if isinstance(read, tuple) else None
+
     def _read_bundle(self) -> str | None:
         """The app the newest read names (`Session.read_app`: a live read's root, which `session.app` doesn't follow), else
         the last snapshot's (_app_bundle). What the skip floor judges a touch against (CodeRabbit, PR #20)."""
@@ -11294,8 +11593,17 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # (2.0.4, phone 2026-11-28) `back`'s own read was cut (a shopping app's product page): its own list can't prove
             # "exactly one", but the agent's last answer may have the button, and the picture shows one: a person taps that
             own, how, rtl = await self._own_back_elsewhere(view)
-        if rtl is None:
-            rtl = ui.is_rtl([t for e in (own_items or getattr(view, "items", None) or []) for t in (e.label, e.value, e.text) if t])
+        if own is not None:
+            rtl = own.center[0] > s.screen[0] / 2
+        elif rtl is None:
+            # (2.0.4 part 3, review H2) the swipe's edge from the layout only: the back controls the read (or the agent's
+            # list) has in a top corner (several, all on the right: right to left); with no such evidence the left edge,
+            # as 2.0.3. Never from the language of the words: on a list, a swipe from the wrong edge is a row's trailing
+            # swipe, which may delete it
+            side = ui.back_side(own_items or getattr(view, "items", None) or [], s.screen)
+            # (last review L2) no back control in either corner: the language the app in front runs in breaks the tie
+            # when the service knows it (open_app's `language`); unknown, the left edge, as 2.0.3
+            rtl = bool(side if side is not None else self._language_rtl(view))
         if own is not None and (word := self._needs_person(own)) is not None:
             # (review RF M1) a control a touch on which would need a person's OK is never `back`'s to tap
             raise Refused("not_actionable", f"no_action: the control in the corner, {self._own_back_line(view, own)}, "
@@ -11370,8 +11678,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return f"Tapped the screen's back control, read from its picture: {said}."
         # (PF3b, review PF3 finding 8, the lead's word) no blind edge swipe on a slow app: with nothing to pop it is the
         # app's own gesture (a drawer, a pager, a row's swipe action: Delete on a right-to-left screen's mirror). The agent
-        # aims at the screen's own way back
-        edge = "right" if rtl else "left"
+        # aims at the screen's own way back. (Merge of 2.0.4, last review L2) with no back control to place it, the app's
+        # language breaks the tie (open_app's `language`), never the words' language; unknown: left
+        edge = "right" if (rtl if rtl is not None else self._language_rtl(view)) else "left"
         if why in ("unproven", "covered"):
             # (PF2e, review PF2d L9) the corner's control is there but not shown yet: say so, not that there is none
             hidden = (BACK_UNPROVEN if why == "unproven" else
@@ -11414,11 +11723,23 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         s = self.session
         if _TOUCH_FLOOR.get() is not None:
             return None, "", None  # explore's and a repair's moves are aimed by their own gate
-        if view.items and view.seen == self.control.generation and not (view.moved or view.dropped or view.opened):
+        # (2.0.4 part 3, review L6) only an answer whose read was whole: "exactly one" can't be proven from a cut list
+        # (view.read_whole)
+        if (view.read_whole and view.items and view.seen == self.control.generation
+                and not (view.moved or view.dropped or view.opened)):
             mine = ui.own_back(view.items, s.screen)
             if mine is not None and await self._list_still_shows(view, mine):
-                return mine, "list", None
-        return await self._own_back_in_picture()
+                return mine, "list", mine.center[0] > s.screen[0] / 2
+        # (last review L1) a lone chevron in the top right corner is back only on a right-to-left layout by evidence: a
+        # back control there in the read or the agent's list (else it is a "next" arrow: onboarding, a pager)
+        lists = [*(getattr(s, "front_items", None) or []), *(view.items if view.seen == self.control.generation else [])]
+        return await self._own_back_in_picture(layout=ui.back_side(lists, s.screen))
+
+    def _language_rtl(self, view) -> bool | None:
+        """(2.0.4 last review L2) Does the app in front run in a right-to-left language, as far as the service knows (the
+        `language` open_app started it in)? None when unknown: the phone's own Settings language isn't read."""
+        bundle = (getattr(view, "app", None) or (None, None))[1] or getattr(self.session, "opened_app", None)
+        return ui.rtl_language(self._language.get(bundle)) if bundle else None
 
     async def _list_still_shows(self, view, element: ui.Element) -> bool:
         """(2.0.4) Is the agent's last answer still the screen at this element: the front is what the answer showed (when both
@@ -11429,8 +11750,131 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if isinstance(shown, session_module.Front) and now is not None and not now.same(shown):
             return False
         if self.control.clock() - view.read_at < LIVE_AGE:
-            return True
+            # (CodeRabbit, PR #31) as a touch by point: a fresh frame that changed around the control since the read
+            # says another may be there now (_moved_under); with no fresh frame, the list is taken as LIVE_AGE takes one
+            return not self._moved_under(view, *element.center)
         return self._screen_unchanged(view) or self._patch_alike(view, element.rect)
+
+    def _aimed_rect(self, args: dict, items: list) -> "tuple[float, float, float, float] | None":
+        """The frame of the element an action's target names in `items`, or None (a point, no single element)."""
+        target = args.get("target")
+        if not isinstance(target, ui.Target) or target.point is not None:
+            return None
+        try:
+            found = ui.resolve(items, target)
+        except Refused:
+            return None
+        return None if isinstance(found, tuple) else found.rect
+
+    async def _aimed_again(self, view, args: dict, rect: tuple[float, float, float, float]) -> tuple[dict, bool]:
+        """(CodeRabbit, PR #31; last review M1) After the wait for a moving target (_target_steady): read the screen again
+        (once per call) and find the target in that read by its role and identifier, else its role and frame (within a
+        point), whatever its label or ref. At its frame: the touch goes to that element of the new read (its hit test,
+        hosted proof and tap all resolve from that list). Elsewhere: refused `stale`, with where it is. Not in a cut read:
+        touched as aimed, from the list before (nothing says it moved). Not in a whole read: refused `stale`, gone.
+        Returns the args to touch with, and whether only its own label or value changed in place (not moving)."""
+        target = args.get("target")
+        done = _REREAD.get()
+        if not isinstance(target, ui.Target) or (done is not None and done):
+            return args, False
+        try:
+            was = ui.resolve(self.session.items, target)
+        except Refused:
+            return args, False
+        if not isinstance(was, ui.Element):
+            return args, False
+        if done is not None:
+            done.append(True)
+        before = list(view.items), list(self.session.items)
+        await self._silent_read(view)
+        items = self.session.items
+
+        def kin(e: ui.Element) -> bool:
+            return e.role == was.role and (not was.identifier or e.identifier == was.identifier)
+        here = next((e for e in items if kin(e) and ui._same_rect(e.rect, was.rect)), None)
+        if here is not None:
+            ticked = (here.label, here.value) != (was.label, was.value)
+            # (CodeRabbit, PR #31 follow-up) always by the found element's own ref: the agent's label or text may now
+            # name another control (this one's label changed in place, another took the old one)
+            return {**args, "target": ui.Target(ref=here.ref)}, ticked
+        if was.identifier:
+            moved = [e for e in items if kin(e)]
+        else:
+            try:
+                found = ui.resolve(items, target)
+            except Refused:
+                found = None
+            moved = [found] if isinstance(found, ui.Element) and found.role == was.role else []
+            if not moved and was.label:  # (a ref the read didn't carry: the same role and words elsewhere)
+                moved = [e for e in items if kin(e) and (e.label, e.value) == (was.label, was.value)]
+        if len(moved) == 1:
+            x, y = moved[0].center
+            raise Refused("stale", TARGET_MOVED.format(where=f" (a read after the wait has it at {x:g},{y:g}, "
+                                                             f"{moved[0].ref})"))
+        if moved:
+            raise Refused("stale", TARGET_MOVED.format(where=""))
+        if self._read_cut:
+            # (the read came back cut: it can't say the target went) touched as aimed, from the list it was aimed with
+            view.items, self.session.items = before
+            return args, False
+        raise Refused("stale", TARGET_GONE)
+
+    async def _target_steady(self, rect: tuple[float, float, float, float]) -> bool | None:
+        """(2.0.4, drivers' 3a) Has the picture around `rect` stood still for TARGET_STILL_SPAN (the kept frames
+        that came in that span, and the one before it, alike there with the newest)? Waits for new frames up to
+        TARGET_STILL_WAIT: True once it has, False when it still moved at the bound, None when the frames can't tell
+        (none fresh, too few kept, pictures that can't be compared, the stream stalled): no claim and no further wait."""
+        hub = self.hub
+        end = hub.mono() + TARGET_STILL_WAIT
+        while True:
+            now = hub.latest
+            if now is None or hub.now_ms() - now.at > FRESH_FRAME * 1000:
+                return None
+            kept = [(t, f) for t, f in hub.recent() if f.seq <= now.seq]
+            if not kept or kept[-1][1] is not now:
+                return None
+            newest = kept[-1][0]
+            older = [i for i, (t, _) in enumerate(kept) if t <= newest - TARGET_STILL_SPAN]
+            if not older:
+                return None  # (no frame from before the span: nothing says how long it stood)
+            verdicts = [self._alike_at(f, now, rect, TARGET_STILL_PAD) for _, f in kept[older[-1]:-1]]
+            if any(v is None for v in verdicts):
+                return None
+            if all(verdicts):
+                return True
+            left = end - hub.mono()
+            if left <= 0:
+                return False
+            if await hub.next_after(now.seq, timeout=left) is None:
+                return None if hub.mono() < end else False
+
+    async def _changed_late(self, since: Frame) -> bool:
+        """(2.0.4, drivers' 3b) Is the next fresh frame unlike `since` (the picture as the touch went
+        out)? The next frame, waited for at most LATE_CHANGE_LOOK (one frame gap on the phone's stream). No fresh frame,
+        nothing claimed."""
+        latest = self.hub.latest
+        now = await self.hub.next_after(latest.seq if latest is not None else 0, timeout=LATE_CHANGE_LOOK)
+        if now is None or now is since or self.hub.now_ms() - now.at > FRESH_FRAME * 1000:
+            return False
+        return not self._alike(since, now)
+
+    def _alike_at(self, a: Frame, b: Frame, rect: tuple[float, float, float, float],
+                  pad: float = BACK_PATCH_PAD) -> bool | None:
+        """Are two frames alike around `rect` (`pad` more on each side; less, when negative)? None when they can't be
+        compared (no picture, other sizes, another orientation than the screen's, a box off the picture)."""
+        if a is b:
+            return True
+        x_, y_ = a.thumb, b.thumb
+        w, h = self.session.screen
+        if x_ is None or y_ is None or x_.size != y_.size or (x_.width > x_.height) != (w > h):
+            return None
+        sx, sy = x_.width / w, x_.height / h
+        x, y, rw, rh = rect
+        box = (max(0, int((x - pad) * sx)), max(0, int((y - pad) * sy)),
+               min(x_.width, int((x + rw + pad) * sx) + 1), min(x_.height, int((y + rh + pad) * sy) + 1))
+        if box[2] <= box[0] or box[3] <= box[1]:
+            return None
+        return ImageChops.difference(x_.crop(box), y_.crop(box)).getextrema()[1] <= ALIKE_TOLERANCE
 
     def _patch_alike(self, view, rect: tuple[float, float, float, float]) -> bool:
         """(2.0.4) Is the picture around a rectangle, in the newest fresh frame, the one at the agent's last read? True only
@@ -11453,12 +11897,14 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return False
         return ImageChops.difference(a.crop(box), b.crop(box)).getextrema()[1] <= ALIKE_TOLERANCE
 
-    async def _own_back_in_picture(self) -> "tuple[ui.Element | None, str, bool | None]":
+    async def _own_back_in_picture(self, layout: bool | None = None) -> "tuple[ui.Element | None, str, bool | None]":
         """(2.0.4) A back control in the picture's text: the one line in the top corner (the right one on a right-to-left
         screen) that is "Back" or "رجوع" or "عودة", with or without a chevron, or only a chevron (ui.picture_back). Not the
         status bar's (the phone's own "return to the app" link), not while a notification banner is over the app, and not
         when two lines qualify. The control is an element of this answer only: no ref, a touch at the line's centre.
-        (None, "", right to left or None when the text said nothing of it)."""
+        (None, "", right to left or None when the text said nothing of it). (Last review L1) A chevron or arrow alone in
+        the top right corner counts only on a layout right to left by evidence: `layout` True (a back control there in a
+        list), or a back word in that corner of the picture; on a left-to-right screen `›`, `>`, `→` are never back."""
         if not self._ocr_possible():
             return None, "", None
         s = self.session
@@ -11472,23 +11918,34 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if note or not seen:
             return None, "", None
         width, height = s.screen
-        rtl = ui.is_rtl([line.text for line in seen])
         across, down = ui.OWN_BACK_LANDSCAPE if width > height else ui.OWN_BACK_UPRIGHT
         top = STATUS_BAR if height > width else 0.0
-        found = [line for line in seen
-                 if ui.picture_back(line.text) and line.rect[1] >= top and line.rect[1] + line.rect[3] <= down
-                 and ((line.rect[0] >= width - across and line.rect[0] + line.rect[2] <= width + 1) if rtl
-                      else line.rect[0] + line.rect[2] <= across)]
+
+        def corner(line: "ocr.Seen") -> bool | None:
+            """(2.0.4 part 3, review H2) True: in the top right corner, False: the top left, None: neither."""
+            if not (line.rect[1] >= top and line.rect[1] + line.rect[3] <= down):
+                return None
+            if line.rect[0] >= width - across and line.rect[0] + line.rect[2] <= width + 1:
+                return True
+            return False if line.rect[0] + line.rect[2] <= across else None
+        # (part 3, H2) both corners: the layout is where the back control is, never the language of the words; and (L2)
+        # a chevron counts only pointing toward its corner's edge
+        found = [(line, side) for line in seen
+                 if (side := corner(line)) is not None and ui.picture_back(line.text, right=side)]
+        right_to_left = layout is True or any(side and not ui.chevron_only(line.text) for line, side in found)
+        found = [(line, side) for line, side in found if not (side and ui.chevron_only(line.text) and not right_to_left)]
+        sides = {side for _, side in found}
+        rtl = next(iter(sides)) if len(sides) == 1 else None
         if len(found) != 1:
             return None, "", rtl
         layer = self._veil_now([line for line in seen if line.rect[1] >= top], seen)
-        if layer is not None and layer.covers(found[0].rect):
+        if layer is not None and layer.covers(found[0][0].rect):
             # (PF2: a system layer over that place: its words are no control of the app. PF2e, review PF2d L9: or the
             # line is only not proven the app's own yet: "unproven", said so)
             return None, ("unproven" if not layer.signal else "covered"), rtl
         if await self._banner_shown():
             return None, "", rtl  # (a banner's own words are no part of the app's screen)
-        line = found[0]
+        line = found[0][0]
         # (the visible text and, for the chevron alone, its own glyph: the element's label is what the answer shows)
         return ui.Element("", "button", line.text, "", "", line.rect, actions=("tap",), type="Button"), "picture", rtl
 
@@ -11644,6 +12101,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return "none"
         try:
             now = self.hub.latest
+            if now is not None and now.seq > before.seq and not self._alike(before, now):
+                return "moved"  # (CodeRabbit, PR #30) a frame that came during the read already shows the sheet moved
             after = await self.hub.next_after(max(before.seq, now.seq if now is not None else 0),
                                               timeout=BACK_STILL_PAUSE)
             if after is None:
@@ -11768,6 +12227,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 s.preread = None
         trace.mark("read")
         self._read_root = (tree.app, tree.alert is not None)  # what this read says is in front (_scope_from_read)
+        self._read_cut = _cut_short(tree)  # (last review M1: a cut read can't say a target went)
         view.alert_now = _alert_key(tree.alert)  # the alert as this read shows it, not as the last answer did
         view.read_keyboard = tree.keyboard
         known = {e.ref for e in view.items}  # what came back may get its old ref: look in both lists
@@ -11776,6 +12236,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         view.items = changes.carry_refs(held, s.items, view.top_ref, moves_content=None)
         view.top_ref = max(view.top_ref, changes.highest(view.items))
         view.read_at, view.read_mark = self.control.clock(), mark  # the next target in the same window needn't read again
+        # (CodeRabbit, PR #31) the list is this read's now: a cut one can't prove "exactly one" (back's fallback, L6)
+        view.read_whole = view.read_whole and not _cut_short(tree)
         s.items = view.items
         return done.capped or mark[1] is None or not self._alike(self._mark()[1], mark[1])
 
@@ -11859,12 +12321,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 f"the time given{picture}, so whether it did isn't known. Look (the text in the picture comes as o "
                 "refs), then wait for a text, or touch an o ref or a point.")
 
-    def _expects_change(self, name: str, a: dict) -> bool:
+    def _expects_change(self, name: str, a: dict, waits: bool = True) -> bool:
         """(2.0.3) Is this a touch the app is expected to answer, so "nothing changed" waits EXPECT_CHANGE_WAIT? A tap,
         long press or toggle aimed at an element of the agent's list that has an action. Not a point, an o ref (a point
-        by then) or a picture text (not in the list), nor an element that does nothing (a static text)."""
+        by then) or a picture text (not in the list), nor an element that does nothing (a static text). `waits` False
+        (2.0.4, drivers' 3a): such a touch, whether or not this daemon waits EXPECT_CHANGE_WAIT."""
         target = a.get("target")
-        if (name not in EXPECT_TOOLS or self.settle_expect <= 0 or not isinstance(target, ui.Target)
+        if (name not in EXPECT_TOOLS or (waits and self.settle_expect <= 0) or not isinstance(target, ui.Target)
                 or target.point is not None or _PICTURE_TEXT.get() or _PICTURE_AIM.get() is not None):
             return False
         try:
@@ -12076,6 +12539,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if latest.seq <= kept.frame.seq:
                 if session_module.TRACE:
                     self.log("trace no picture since the one a long read failed on: blocked")
+                return None
+            x, y = kept.frame.thumb, latest.thumb
+            if x is not None and y is not None and x.size != y.size and not self._alike(kept.frame, latest):
+                # (CodeRabbit, PR #30) two pictures of other sizes (the phone turned) can't be compared: that is no
+                # evidence of another screen, and the block holds (_change counts them as all of it, for the stillness)
+                if session_module.TRACE:
+                    self.log("trace the picture can't be compared with the one a long read failed on: blocked")
                 return None
             share, said = self._change(kept.frame, latest)
         except Exception:  # noqa: BLE001 - can't tell: the block holds
@@ -13620,6 +14090,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             app = getattr(self.session, "app", None)
             view.seen_front = self._front_agreed(before, front, app[1] if isinstance(app, tuple) else None)
             view.front_moved = self._front_moved(before, front)
+            self._sheet_after_read(view)
             view.items = view.shown = self.session.items
             view.shown_off = self._off_screen_now()
             view.top_ref, view.app, view.seen = changes.highest(view.items), self.session.app, self.control.generation
@@ -13630,6 +14101,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             view.unlooked = 0
             view.left_by_call = False  # (round S2)
             view.tree = getattr(self.session, "last_tree", None)  # (the place is worked out from it, below)
+            view.read_whole = self._tier_now() == "full"  # (2.0.4 part 3, L6)
             view.opened = False  # the agent's own look is later than the launch's
             named = view.seen_front
             if (self._tier_now() == "full" and not self._bannerish(getattr(self.session, "last_source", None), False)
@@ -13720,6 +14192,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             bundle = read_now.app[1] if isinstance(read_now.app, tuple) else None
             view.seen_front = self._front_agreed(before, front, bundle, compare=snap is None)
             view.front_moved = self._front_moved(before, front) if snap is None else ""
+            self._sheet_after_read(view)
             s.items = read_now.tree.items
             app_changed = read_now.app is not None and view.app is not None and read_now.app != view.app
             head = _furniture(view, read_now.tree.alert, read_now.tree.keyboard)
@@ -13764,6 +14237,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         over = [o] if (o := self._over_line(view)) is not None else []  # (2.0.3: SpringBoard over the app, said first)
         covered = not snap.tree.items and bool(view.shown) and not cut  # the agent saw elements; now there are none
         view.tree, view.place = snap.tree, None  # where the app is now is worked out by _learn, after this answer
+        view.read_whole = not cut  # (2.0.4 part 3, L6: the agent's list was read whole)
         s.items = view.items = view.shown = up.items
         if not cut and isinstance(snap.app, tuple) and not self._bannerish(getattr(s, "last_source", None), False):
             self._tree_learn(view, snap.app[1], snap.tree.items)  # (PF2d, decision 3: a whole tree of the app)

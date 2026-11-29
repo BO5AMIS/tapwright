@@ -395,8 +395,11 @@ def test_16_hit_at_sets_the_hold_by_the_phones_time(ms, link, held):
         async def routes(strict=False):
             return None
         s._fast_routes = routes
-        with pytest.raises(Exception):
+        with pytest.raises(session_module.Refused) as e:
             await s.hit_at(215.0, 600.0)
+        # (CodeRabbit, PR #30) the strict refusal, made by the point's own question
+        assert e.value.hit_check["gate"] == "hit_request_failed"
+        assert [p for _, p in s.device.asked] == ["x=215.00&y=600.00"]
         assert s._held() is held
     run(go)
 
@@ -483,7 +486,9 @@ def test_n_f5_a_tap_under_another_apps_sheet_is_refused_with_what_it_is():
         answers(s, hit_of(SHEET, [0, 0, 430, 932]), hit_of(SHEET, [0, 0, 430, 932]))
         e = await refused(d, "tap", {"target": {"x": 200, "y": 85}, "look": False})
         assert e.code == "not_actionable"
-        assert str(e) == "covered: another app's sheet (com.apple.ios.StoreKitUIService) is over the screen; look again."
+        assert str(e) == ("covered: another app's sheet (com.apple.ios.StoreKitUIService) is over the screen, so nothing was "
+                          "touched. If it is the view you mean (an in-app browser, a sign-in sheet), look again and aim at "
+                          "its elements from that look.")
         assert s.sent == []
         await finish(stop, task)
     run(go)

@@ -223,19 +223,46 @@ A hotfix for four findings of a phone run on a shopping app (2026-11-28). Runner
 - `back` no longer swipes from the edge when the screen's own back button was in your last answer. Its own read of a busy
   page is often cut; the button is now taken from your last answer's elements while nobody acted since, the app in front
   is the one it showed and the picture around the button is the one it was read against, else from the picture's text (a
-  chevron or "Back" / "رجوع" / "عودة" in the top corner, never the status bar's, never under a banner). On a
-  right-to-left screen the control is in the top right corner and the swipe starts at the right edge. A swipe on a cut
-  read that leaves the settled picture as it was says `no_action: the screen didn't change`, not a success.
+  chevron pointing toward its corner's edge, or "Back" / "رجوع" / "عودة", in a top corner, never the status bar's,
+  never under a banner); your last answer only when its read was whole. Both top corners are looked in: a right-to-left
+  layout has its control in the top right one. The swipe starts at the right edge only when the back controls found
+  are all on the right, never because the screen's words are Arabic (an English app with Arabic product names kept its
+  back on the left; a swipe from the right edge on a list is a row's trailing swipe). A swipe on a cut read that leaves
+  the settled picture as it was says `no_action: the screen didn't change`, not a success.
 - `type_text` without a target on a screen whose elements weren't read sends no key unless a keyboard shows (the read's
-  keyboard, or its keys in the picture's text) and says `Sent N characters, but the text doesn't show in the picture`
-  when the typed text isn't there afterwards. It answered `Typed` while no field had focus.
+  keyboard, or its keys in the picture's text) and says `Sent N characters, but the picture doesn't show the text`
+  (look before typing anything more: this path can't clear a field) when the typed text isn't there afterwards. It
+  answered `Typed` while no field had focus. A value the field shows regrouped or hidden (a card number, a phone number,
+  a password's dots) answers `Typed` with a note; a picture that couldn't be read is said so. Two picture reads at most.
 - A tap by text is no longer refused `closing the keyboard opened another screen` on the screen it was made on. After the
   keyboard closes, "another screen" is judged by the picture above the keyboard when a read was cut, not by a cut list.
 - A tap by the words an empty field shows (its placeholder) finds the field, after its label and value; a placeholder
-  shown in the picture can be matched there too.
-- The phone's text reading defaults to English and Arabic (`TAPWRIGHT_OCR_LANGUAGES` unset; empty means Vision's default,
-  and a phone that can't read a default language is read without languages). Text matching folds Arabic: short vowels,
-  tatweel and bidi marks left out, alef, ya, ta marbuta and kaf forms one, Arabic-Indic digits as ASCII.
+  shown in the picture can be matched there too. A field holding a value doesn't match by its placeholder.
+- The phone's text reading defaults to English and Arabic (`TAPWRIGHT_OCR_LANGUAGES` unset; empty means Vision's default).
+  `wait_for`'s fast polls read the default with no languages and stay fast; a read the phone answers with its language
+  error is made again without languages, that read only. Text matching folds Arabic: short vowels, tatweel and bidi marks
+  left out, alef and kaf forms one, Arabic-Indic digits as ASCII; alef maqsura and ya, ta marbuta and ha (word pairs such
+  as على and علي) only when nothing matched as written, and only to one thing.
+- A button tapped as it appears (a summary's Done sliding in) no longer takes the tap and does nothing: an element touch
+  waits, at most 0.5 s, for the picture of its target's own box to stand still for 0.15 s (an animation beside it
+  doesn't hold it up). When it was still moving and the tap changed nothing, the answer says so and suggests one more
+  tap.
+- A change that shows after the 1.5 s an element touch waits (a selection's checkmark) is reported: the picture is
+  compared once more as the answer is made, and a change found then is read, never `No visible change`.
+- `type_text` no longer passes on WebDriverAgent's raw "stale element reference … not present in the current view
+  anymore": it is `stale`, saying the field was redrawn and whether any keys went out.
+- An in-app browser or a sign-in sheet that another process draws over the whole screen no longer blocks element
+  touches near the top for good. The `covered` refusal names the process and says to look again; that view's own
+  elements of a look made after it are touched, while the app's elements it hides stay covered (a point there is still
+  refused, another process's sheet is covered as before, and once the sheet has gone a later one is refused again).
+- An element of the app's own list is no longer refused `stale` because a banner the look saw over the app has gone;
+  only an element of the system's part (an alert's button, a tile of a system read) is.
+- `open_app` and `open_url` whose open went out but whose read of what is in front failed answer the open's success
+  with a note (look before touching; don't open it again), never an error that invites opening a link twice. The next
+  touch is refused until a look.
+- The touch connection's safeguard also counts a tap at a point on a screen that stood still before and after it and
+  changed nothing: taps had stopped landing while drags still moved, and a mix of element taps and a point tap never
+  added up to the reconnect.
 
 ## 2.0.3
 
@@ -303,10 +330,10 @@ A hotfix for four findings of a phone run on a shopping app (2026-11-28). Runner
     first, and if it stays the answer says so in its first line;
   - right before each touch goes out, the same question is asked again, and then whether a pause, a lock or a person's
     touch came meanwhile. The touch goes only when it finds what the agent was shown: the same app, or the home screen
-    it saw (a point in its top 200 pt is refused there: a notification over the home screen looks like the home
-    screen), or the system over the app it saw, for a touch aimed at an element of that answer. A point on the system
-    over an app is refused `covered`; in the top 200 pt a notification is waited out (up to 8 s) first. Another app is
-    refused `stale` ("Nothing was touched; look again.");
+    it saw (a point in its top 200 pt is refused there unless the hit test finds nothing of SpringBoard's at it, below:
+    a notification over the home screen looks like the home screen), or the system over the app it saw, for a touch
+    aimed at an element of that answer. A point on the system over an app is refused `covered`; in the top 200 pt a
+    notification is waited out (up to 8 s) first. Another app is refused `stale` ("Nothing was touched; look again.");
   - when Tapwright can't tell what is in front (asked twice), the touch is refused `unknown_front`, nothing touched;
     on a screen where the runner can't name the app, `open_app` names it. A runner whose version question failed is
     refused the same way, never treated as an old one. No look yet: `no_look`;
@@ -341,10 +368,11 @@ A hotfix for four findings of a phone run on a shopping app (2026-11-28). Runner
     its 8 s for its next screen). A warm read still takes what it takes (0.4-0.7 s);
   - an 8 s read that is cut, or gets no answer, is never asked again (one the runner gave up within its first quarter,
     with nothing to answer yet, is asked again within what is left of the 8 s, as any read is), and blocks that app's
-    next 8 s read, for longer each time in a row: for an app that never read whole with 8 s, 5 minutes, then 10, 20,
-    40 and so on; for an app that has, 1 minute, then 2, 4, 8 and so on (so one screen of it doesn't leave its readable
-    ones unread for long); up to 6 hours either way. A whole 8 s read ends it. The 2.0.2 rules apply meanwhile. The
-    block holds across a reconnect to the phone (a service restart starts afresh);
+    next 8 s read on the screen it failed on (another screen of the app still gets its 8 s; every screen of it only
+    after three in a row that weren't whole, below), for longer each time in a row: for an app that never read whole
+    with 8 s, 5 minutes, then 10, 20, 40 and so on; for an app that has, 1 minute, then 2, 4, 8 and so on (so one screen
+    of it doesn't leave its readable ones unread for long); up to 6 hours either way. A whole 8 s read ends it. The
+    2.0.2 rules apply meanwhile. The block holds across a reconnect to the phone (a service restart starts afresh);
   - a screen whose picture changes by more than the box across the read gets the same reads as in 2.0.2, plus a wait
     of up to 1 s (about 0.3 s on the phone) for one fresh picture after each cut 3 s read;
   - a read that could lead to an 8 s one, made while the picture stream has sent nothing for half a second (it closes
@@ -529,6 +557,19 @@ A hotfix for four findings of a phone run on a shopping app (2026-11-28). Runner
   a scroll, a swipe or a drag keep their times, and so does an app whose screen never stands still (its 0.5 s cap).
   What it costs: a touch on a button that does nothing now answers in about 1.5 s instead of 0.3 s (0.9 s with a touch
   from the computer); a touch whose screen changes costs nothing more.
+- Touches and the front record, tightened (CodeRabbit's second review of 2.0.3): a touch aimed at an element of the
+  agent's list in the top 200 pt is refused `covered` when the hit test finds another app's sheet over the whole screen
+  there, as a point is; an element of a list read with the system over the app (an alert's button, a Control Center
+  tile) is refused `stale` once the app is alone in front again (its place is the app's now); a fast touch the runner
+  refuses before playing it is checked again before it is played another way. `open_app` and `open_url` read what is in
+  front inside their own action, right after the open, so another agent's call can't come in before the record;
+  `open_app` records it only when it is the app it opened, else the next touch is refused `unknown_front`; a front record whose read fails leaves none (`no_look`), never the app before. A `run` step's
+  `expect` credits the app whose read found its text, id or label (a picture check read in another app makes it
+  unknown), and an `open_url` step's link `expect` records its app as other steps' do (its next touch was refused
+  `stale`). `type_text` without a target reads its field with a real normal-budget read (it could get the short budget,
+  or no read at all, and type into whatever had focus). `back` reads again when a picture that came during its read
+  shows the sheet moved. The 1.5 s in which "No visible change." isn't believed after an element touch counts from the
+  touch, not from the call's start (a banner wait before the touch used it up).
 
 ## 2.0.2
 

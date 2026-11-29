@@ -137,16 +137,24 @@ OCR_WAIT = 8.0  # seconds the runner's OCR may take (Vision's accurate level: ab
 # "en-US,ar-SA"; empty: Vision's default (English). Vision's fast level reads Latin script only; a language the level
 # doesn't support fails the read, and the picture is then read on this computer instead.
 # (2.0.4) Unset: English and Arabic (an Arabic screen read with English alone gave nothing); set to an empty value: Vision's
-# default. A phone whose Vision can't read a default language fails the read: it is made again with no languages, and
-# the default isn't sent again by that session (Session._read_text)
+# default. A phone whose Vision can't read a default language fails the read with the runner's `unknown error`: that read
+# is made again with no languages (2.0.4 part 3, review L4: that read only, and no other error). The fast level (wait_for's
+# polls) reads the default with no languages (part 3, review M2): Latin, fast, as 2.0.3; the accurate reads (a look, an o
+# ref's check) send English and Arabic (Session._read_text)
 DEFAULT_OCR_LANGUAGES = "en-US,ar-SA"
 OCR_LANGUAGES = os.environ.get("TAPWRIGHT_OCR_LANGUAGES", DEFAULT_OCR_LANGUAGES).strip()
+# (CodeRabbit, PR #31 follow-up) the user set the languages, even to the default's own value: never dropped, never left out
+OCR_LANGUAGES_SET = "TAPWRIGHT_OCR_LANGUAGES" in os.environ
 TIERS = ("full", "shallow", "root")
 _TIER_RANK = {"root": 0, "shallow": 1, "full": 2}  # (2.0.3) how much of the tree a read got
 # (review R200v M4) the languages Vision's fast level reads (Latin script; Apple's fast revision lists English, French,
 # Italian, German, Spanish and Portuguese), by their primary subtag. A fast read asked in any other language fails with
 # `unknown error` (RUNNER-V9-PROTOCOL §4), so wait_for's polls read at the accurate level then.
 FAST_LANGUAGES = frozenset({"en", "fr", "it", "de", "es", "pt"})
+# (2.0.4 part 3, review L4) the runner's words for a language Vision can't read. (CodeRabbit, PR #31) The OCR route's own
+# Vision error only (RUNNER-V9-PROTOCOL §4: `unknown error` with the message `tapwright ocr: <Vision's reason>`), never
+# any `unknown error` (XCTest's own carry that word too); the contract gives a language no code of its own
+OCR_LANGUAGE_ERROR = "unknown error: tapwright ocr:"
 
 
 def fast_reads(languages: str) -> bool:
@@ -248,6 +256,8 @@ OCR_LIMIT: contextvars.ContextVar[float | None] = contextvars.ContextVar("tapwri
 # (round S, S-F1) the words of a tree read cut while the app was busy redrawing (XCTest lost the application element
 # mid-read): it says nothing about whether the screen reads, so a long read cut so isn't counted in the app's row
 BUSY_WHY = "is not present in the current view anymore"
+# (2.0.4) WebDriverAgent's words for an element of an earlier question that the app has redrawn since
+STALE_WHY = "stale element reference"
 
 
 def read_wait(budget_ms: int | None, long: bool = False) -> float:
@@ -869,11 +879,22 @@ class TouchRules:
     ref, id or label from the agent's list (it may then touch SpringBoard's own UI it saw, a banner's row included).
     `flick` (round G): the action is the agent's `swipe` up off the top edge (FLICK_TOP), the way a person sends a banner
     away: on a banner it goes at once. `aimed` (round H): the frame of the element aimed at, as the agent's list has it
-    (a hit inside it is that element, not a banner over it)."""
+    (a hit inside it is that element, not a banner over it). `overlay` (2.0.4, last review L2): the element may be of the
+    system's part of a list read with the system over the app (an alert's button, a tile of SpringBoard's read); False only
+    when it is proven the app's own (Daemon._touch_rules). `sheet_read` (2.0.4, L1): the process whose whole-screen view the
+    agent's last look was made after a refusal named (an in-app browser, a sign-in sheet): its own elements (`placed`, or
+    a frame the hit test answers), not covered."""
     seen: Front | None
     element: bool = False
     flick: bool = False
     aimed: "tuple[float, float, float, float] | None" = None
+    overlay: bool = True
+    sheet_read: str | None = None
+    # (2.0.4 part 3, review H1) the aimed element is in a view another process draws (Element.placed), and its frame as
+    # the hit test gives it (`raw_rect` for a placed one): only such an element, or one whose frame the hit test's answer
+    # is, is the sheet's own. XCTest also lists the app's elements the sheet hides; those stay covered
+    placed: bool = False
+    raw: "tuple[float, float, float, float] | None" = None
 
 
 # (round G, phone 2026-11-27, iOS 26.5) the hit test at a point of the banner zone: what is there, by SpringBoard's own
@@ -979,7 +1000,10 @@ COVERED_UNSURE = ("covered: can't tell whether a notification is over the top of
 # (round N, phone 2026-11-28 N-F5) the hit test answered another process's whole screen, neither SpringBoard nor the app
 # in front: a system sheet over the app (a rating prompt's, every point answering it in 11-13 ms). Refused as before,
 # with what it is
-COVERED_SHEET = "covered: another app's sheet ({bundle}) is over the screen; look again."
+# (2.0.4, last review L1) named, and how out: an in-app browser or a sign-in sheet is such a view; a look made with it in
+# front reads it, and its elements of that look are touched (TouchRules.sheet_read)
+COVERED_SHEET = ("covered: another app's sheet ({bundle}) is over the screen, so nothing was touched. If it is the view "
+                 "you mean (an in-app browser, a sign-in sheet), look again and aim at its elements from that look.")
 SHEET_NOTE = "Note: another app's sheet ({bundle}) is over the screen; look again."
 COVERED_HOME = ("covered: a notification may be over the top of the home screen, so nothing was touched; aim at an "
                 "element (by ref, id or label), or look again.")
@@ -1213,6 +1237,7 @@ class Session:
         # before each one goes out (_gate); None: no check (a person's input, an action that changes the app on purpose)
         self.touch_rules: TouchRules | None = None
         self._gate_at: tuple[float, float] | None = None  # the point of the touch whose check is still to come
+        self._gate_spent: tuple | None = None  # (CodeRabbit, PR #30) the touch's check that ran, for _regate
         self.found_front: Front | None = None  # (review RP2 M2) the app alone in front, as a touch of this action found it
         self.tw_answered: int | None = None  # (review RP2 M1) the last route version a runner answered (kept across starts)
         self.opened_app: str | None = None  # (review RP2 M4) the app the agent's newest open_app named
@@ -1407,6 +1432,7 @@ class Session:
         self.sid = None
         self.runner_held = None  # (round N: a new runner holds nothing)
         self._hold_carried = False  # (round T: nor a hold carried from the old one)
+        self._held_until = 0.0  # (CodeRabbit, PR #30: nor the old runner's hold still under HIT_HELD; a new one sets its own)
         self.scale = self.app = self.read_app = None
         self.scale_read = False
         self.items, self.offscreen, self.behind = [], [], []
@@ -1587,7 +1613,12 @@ class Session:
         """One read of the tree as /source's XML: through the fork's compact read when this runner has it (FAST_READ),
         else /source itself. `center` (Notification Center's read, review R200v L4): with the normal budget, outside the
         budget memory and the "unchanged" token."""
+        held, began = self._held(), time.monotonic()
         await self.channel_free()  # (round K: the runner held by the app's pending request: wait for it)
+        if held:
+            # (CodeRabbit, PR #30 cycle 2) the wait for the held runner came off the caller's time (wait_for's deadline):
+            # the read gets what is left, so a long read isn't planned on time that has gone and cut in flight
+            timeout = max(0.1, timeout - (time.monotonic() - began))
         self.last_tier, self.last_why = "full", ""
         if FAST_READ != "0" and self.fast_read is not False:
             await self.ensure()  # (2.0: a session's start learns the runner's version: no second question then)
@@ -1645,6 +1676,10 @@ class Session:
         long_ok = slow and not plays and self.still_mark is not None and \
             timeout - (time.monotonic() - began) >= long_wait
         budget, unasked = self.budgets.plan(bundle, still=self.screen_still, long_ok=long_ok)
+        if NO_LONG.get():
+            # (CodeRabbit, PR #30) type_text's own read for its field: a real read with the normal budget, never the
+            # short one nor the root made here without asking (it would find no field and type into whatever has focus)
+            budget, unasked = normal, False
         if cap is not None:
             budget, unasked = min(budget, cap), False
         if bundle_long and not slow and budget == normal and not unasked:
@@ -1677,7 +1712,10 @@ class Session:
         named = _root_bundle(source)
         if (source is not None and self.last_tier != "full" and budget < normal and cap is None
                 and named is not None and named != bundle):
-            if self.budgets.long_on and self.budgets.long_try(named) and timeout >= long_wait:
+            # (CodeRabbit, PR #30) whether a long read may follow is the named app's, not the one the read was planned for
+            bundle_long = (self.budgets.long_on and timeout >= long_wait and not NO_LONG.get()
+                           and (self.budgets.slow(named) or self.budgets.long_try(named)))
+            if bundle_long:
                 mark, _ = await self._still_mark(check=False)  # (this read has the normal budget: a long one may follow)
             self.budgets.tried(named)
             source = await self._compact_tree(timeout, budget_ms=normal, budget_for=named,
@@ -2262,9 +2300,11 @@ class Session:
         if level not in ("fast", "accurate"):
             raise ValueError(f"level must be fast or accurate, not {level!r}")
         languages = ",".join(p.strip() for p in OCR_LANGUAGES.split(",") if p.strip())
-        by_default = languages == DEFAULT_OCR_LANGUAGES  # (2.0.4) not the user's choice: a phone that can't read it falls back
-        if by_default and getattr(self, "default_languages_failed", False):
-            languages = ""
+        # (2.0.4) not the user's choice: a phone that can't read it falls back (CodeRabbit, PR #31: by whether the variable
+        # was set, not by its value)
+        by_default = not OCR_LANGUAGES_SET and languages == DEFAULT_OCR_LANGUAGES
+        if by_default and level == "fast":
+            languages = ""  # (part 3, review M2: the default never makes a poll an accurate read; Latin, as 2.0.3)
         if level == "fast" and not fast_reads(languages):
             level = "accurate"  # (review R200v M4) the fast level would fail every read in these languages
 
@@ -2277,11 +2317,14 @@ class Session:
             answer = await self._call("GET", path_of(languages), timeout=OCR_LIMIT.get() or OCR_WAIT, again=False)
         except (ConnectionLost, Unanswered):
             raise
-        except DeviceError:
-            if not (by_default and languages):
-                raise
-            # (2.0.4) this phone's Vision can't read a default language (an iOS before Arabic): English alone from now on
-            self.default_languages_failed = True
+        except DeviceError as e:
+            if not (by_default and languages and OCR_LANGUAGE_ERROR in str(e)):
+                raise  # (part 3, review L4: a failed shot or a busy runner is no word on the languages)
+            # (2.0.4) this phone's Vision can't read a default language (an iOS before Arabic): this read in English alone
+            # (part 3, L4: this read only; said once in the trace)
+            if not getattr(self, "default_languages_noted", False):
+                self.default_languages_noted = True
+                trace.note("ocr_languages_fallback", {"languages": languages})
             answer = await self._call("GET", path_of(""), timeout=OCR_LIMIT.get() or OCR_WAIT, again=False)
         value = answer.get("value", answer) if isinstance(answer, dict) else None
         if isinstance(value, dict) and isinstance(value.get("ms"), dict):
@@ -2394,6 +2437,7 @@ class Session:
         # (review RP M3) the check of the app in front comes after the hook and right before the touch: the hands' `before`
         # (just before the first HID report) or the runner's touch request (_timed), never earlier
         self._gate_at = at if self.touch_rules is not None and at is not None else None
+        self._gate_spent = None
         trace.mark("guard")
 
     async def _gate(self, wait: bool = True) -> None:
@@ -2406,6 +2450,8 @@ class Session:
         at = self._gate_at
         if at is None or self.touch_rules is None:
             return
+        # (CodeRabbit, PR #30) what this check was, for a fast touch the runner refuses unplayed (_regate)
+        self._gate_spent = (at, getattr(self, "late_check", None))
         try:
             await self._front_rules(at, wait)
             # (round O, review RN-M4) an o ref's text, read again when its check is old. (Round P, review RO-M2) A read
@@ -2424,6 +2470,14 @@ class Session:
             raise
         self._gate_at, self._banner_seen, self._banner_until = None, False, None
         self.late_check = None  # (round P, review RO-M1: once an action; a scroll's later drags don't run it again)
+
+    def _regate(self) -> None:
+        """(CodeRabbit, PR #30) The runner's fast route refused a touch that the gate passed, before anything was played
+        ("invalid argument"): the W3C actions that play it instead are checked again (the app in front, an o ref's text),
+        as the time since may have brought another app or a sheet."""
+        spent, self._gate_spent = getattr(self, "_gate_spent", None), None
+        if spent is not None and self.touch_rules is not None:
+            self._gate_at, self.late_check = spent
 
     async def _wait_banner(self) -> None:
         """(review RP2 H1) Wait a banner out with no lock held, up to BANNER_WAIT; refused `covered` if it stays.
@@ -2578,6 +2632,7 @@ class Session:
         that answered the status bar but not promptly still lets the point decide, except that its "nothing" is slow. `hands`: the touch goes by the hands; the runner's touch goes through XCTest, held now,
         and would land late (M2): no clear then, slow."""
         self.sheet_over = None  # (round N: another app's sheet over the screen, as this check found it; round O, RN-L1)
+        self.sheet_frame = None  # (2.0.4 part 3, H1: that sheet's frame as the hit test answered it)
         if HIT_CHECK == "0" or self.tw_version < 6:
             return BANNER_UNASKED
         point = self._portrait_point(at)
@@ -2847,9 +2902,12 @@ class Session:
             if guard is not None:
                 await guard()
             asked = time.monotonic()
-            if await self._free_step():
+            if await self._free_step(until=until):
                 trace.note("runner_free", round(time.monotonic() - began, 1))
                 return True
+            if until is not None and time.monotonic() >= until:  # (the touch's deadline came while the lock was busy)
+                trace.note("runner_free", {"touch_deadline": round(time.monotonic() - began, 1)})
+                return False
             asked_once = True
             now = time.monotonic()
             limit = min(getattr(self, "_held_until", 0.0), began + HIT_HELD)
@@ -2955,10 +3013,11 @@ class Session:
             self._gate_at, self._banner_seen, self._banner_until = None, False, None
             raise Refused("not_actionable", COVERED_SLOW)
 
-    async def _free_step(self, wait: float | None = None, quiet: bool = True) -> bool:
+    async def _free_step(self, wait: float | None = None, quiet: bool = True, until: float | None = None) -> bool:
         """(round L) One question at the clock while a hold is known, under the hit lock: True when it ended the hold (a
         real answer; or no such route, where nothing could be asked again). `wait`: the question's bound (HIT_FREE_WAIT).
-        (Round N) A real answer ends a given-up hold (RunnerHeld) too."""
+        (Round N) A real answer ends a given-up hold (RunnerHeld) too. `until` (CodeRabbit, PR #30): a touch's deadline,
+        checked again once the lock is held (another question may have held it that long): past it, nothing is asked."""
         wait = HIT_FREE_WAIT if wait is None else wait
         lock = getattr(self, "_hit_lock", None)
         if lock is None:
@@ -2966,6 +3025,8 @@ class Session:
         async with lock:
             if not self._held():
                 return True
+            if until is not None and time.monotonic() >= until:
+                return False
             kind, _, _ = await self._hit_once(HIT_WITNESS, time.monotonic() + wait, {"at": [66, 22]}, wait=wait,
                                               sets_quiet=quiet)
         if kind in ("answer", "unasked"):
@@ -3009,12 +3070,26 @@ class Session:
         if not hit.bundle:
             trace.note("banner_other", where)  # (review RH L2) no process named: it can't be told, home screen too
             return BANNER_UNSURE
+        if app is not None and hit.bundle == app:
+            # (2.0.4 part 3, review H1) the app itself answers there: a sheet another process had over it has gone
+            self.sheet_gone = getattr(self, "sheet_gone", 0) + 1
         if app is None or hit.bundle == app or hit.bundle.startswith(WEB_CONTENT) or hit.bundle in ui.KEYBOARD_HOSTS:
             return BANNER_CLEAR  # (the home screen's widgets; the app itself; a web page's content; the keyboard)
         trace.note("banner_other", where)  # (review RG H2) another process over the app: it can't be told
         if x <= 1 and y <= 1 and w >= pw - 1 and h >= ph - 1:
             self.sheet_over = hit.bundle  # (round N, N-F5: its whole screen: a sheet over the app; said so)
+            self.sheet_frame = hit.rect
         return BANNER_UNSURE
+
+    def _sheets_own(self, rules: TouchRules) -> bool:
+        """(2.0.4 part 3, review H1) Is the aimed element proven of the sheet's own view, not the app's under it? Placed
+        in a view another process draws (Element.placed), or its frame (as the hit test gives it) is the hit test's
+        answer at the point, or holds it."""
+        if rules.placed:
+            return True
+        frame = getattr(self, "sheet_frame", None)
+        mine = rules.raw or rules.aimed
+        return frame is not None and mine is not None and (ui._same_rect(frame, mine) or _rect_within(frame, mine))
 
     async def front_state(self) -> "Front | None":
         """(2.0.3) What is in front now (FRONT_*): one question to the front route, and iOS's process list only when it
@@ -3104,7 +3179,9 @@ class Session:
                 front = fresh[1]
                 seen = rules.seen
                 if (isinstance(front, Front) and isinstance(seen, Front)
-                        and (front.kind == FRONT_APP and seen.kind in (FRONT_APP, FRONT_OVER) and seen.app == front.app
+                        and (front.kind == FRONT_APP and seen.app == front.app
+                             and (seen.kind == FRONT_APP
+                                  or seen.kind == FRONT_OVER and not (rules.element and rules.overlay))
                              or front.kind == FRONT_HOME and seen.kind == FRONT_HOME)):
                     trace.note("gate_fresh", {"at": [round(at[0]), round(at[1])]})
                     if front.kind == FRONT_APP:
@@ -3148,6 +3225,13 @@ class Session:
         while True:
             if now.kind == FRONT_APP:
                 if seen.kind in (FRONT_APP, FRONT_OVER) and seen.app == now.app:
+                    if seen.kind == FRONT_OVER and rules.element and rules.overlay:
+                        # (CodeRabbit, PR #30) the element was of the list the agent read with the system over the
+                        # app (an alert's button, a Control Center tile): that has gone, and its place is the app's now.
+                        # (2.0.4, last review L2) only an element of the system's part: one proven the app's own (its
+                        # list was the app's, a banner over it) is aimed at the app, which is alone in front now
+                        raise Refused("stale", f"{self._words(now)} now, not {self._words(seen)} as your last look "
+                                               "showed. Nothing was touched; look again.")
                     if now.guessed and zone and not rules.element:
                         # (review RF H1) only the process list says so: a banner over the top can't be ruled out
                         raise Refused("not_actionable", COVERED_GUESS.format(app=self._words(now)))
@@ -3166,8 +3250,17 @@ class Session:
                         continue
                     elif said == BANNER_SLOW:
                         raise Refused("not_actionable", COVERED_SLOW)  # (round I: an element too, review RH M2)
-                    elif said == BANNER_UNSURE and not rules.element:
+                    elif said == BANNER_UNSURE and (not rules.element or (
+                            (sheet := getattr(self, "sheet_over", None))
+                            and not (sheet == rules.sheet_read and self._sheets_own(rules)))):
+                        # (CodeRabbit, PR #30) another app's whole-screen sheet: an element of the app under it too.
+                        # (2.0.4, last review L1) not an element of a look made after this sheet was named to the agent:
+                        # that look read the sheet's view (an in-app browser's title bar), and it can't be touched else.
+                        # (2.0.4 part 3, review H1) and only the sheet's own element of it: that look lists the app's
+                        # elements the sheet hides too (a cart icon under the browser's bar), and they stay covered
                         sheet = getattr(self, "sheet_over", None)
+                        if sheet and rules.element:
+                            self.sheet_refused = sheet  # (the agent's next look is made with it in front: Daemon)
                         raise Refused("not_actionable", COVERED_SHEET.format(bundle=sheet) if sheet else COVERED_UNSURE)
                     self.found_front = now  # (review RP2 M2: what the agent saw over the app has gone)
                     return
@@ -3301,6 +3394,7 @@ class Session:
                 self.fast_tap = False  # not this runner's route after all
             elif not ("invalid argument" in said or "too many touches" in said):
                 raise  # it may have been played (a timeout, XCTest's own error): touching again could do it twice
+            self._regate()  # (nothing was played: the W3C actions are checked again)
             getattr(self.device, "log", lambda *a: None)(f"fast tap refused ({e}): W3C actions instead")
             return False
         if checked:
@@ -3671,6 +3765,7 @@ class Session:
                 self.fast_drag = False  # not this runner's route after all
             elif not ("invalid argument" in said or "too many touches" in said):
                 raise  # it may have been played (a timeout, XCTest's own error): dragging again could do it twice
+            self._regate()  # (nothing was played: the W3C actions are checked again)
             getattr(self.device, "log", lambda *a: None)(f"fast drag refused ({e}): W3C actions instead")
             return False
         return True
@@ -3678,6 +3773,23 @@ class Session:
     async def type_text(self, text: str, replace: bool = False, submit: bool = False,
                         target: ui.Target | None = None, at: tuple[float, float] | None = None,
                         no_tap: bool = False) -> str:
+        """_type_text, with WebDriverAgent's raw "stale element reference ... not present in the current view anymore"
+        said in words (2.0.4, the drivers on 2.0.3: it reached the agent as it was): an element of an earlier question
+        (the field, the focused one) was redrawn by the app before the keys, `stale`, saying whether keys went out."""
+        self._keys_sent = False
+        try:
+            return await Session._type_text(self, text, replace, submit, target, at, no_tap)  # (a fake may borrow type_text)
+        except DeviceError as e:
+            if STALE_WHY not in str(e).lower():
+                raise
+            sent = getattr(self, "_keys_sent", True)  # (not known: say keys may have gone out)
+            raise Refused("stale", "the field was redrawn by the app while it was typed into; look again. "
+                          + (f"Some of the {len(text)} characters may have gone out: check what it holds before typing "
+                             "again." if sent else "Nothing was typed.")) from None
+
+    async def _type_text(self, text: str, replace: bool = False, submit: bool = False,
+                         target: ui.Target | None = None, at: tuple[float, float] | None = None,
+                         no_tap: bool = False) -> str:
         """Type into the target (tapped first to focus it, at `at` when given: the part of it that shows),
         or into whatever has focus. A point names the input under it, not a touch: with none there,
         nothing is typed. `no_tap`: the read said the target has the focus, and no focusing tap may be made (something
@@ -3802,6 +3914,7 @@ class Session:
         list (an empty text with replace only clears the field: review R179 M3)."""
         if not keys:
             return
+        self._keys_sent = True  # (2.0.4: from here on, keys may have gone out whatever the answer)
         await self._touching(KEY_MS * len(keys))
         await self._call("POST", "/session/{sid}/wda/keys", {"value": list(keys)})
 

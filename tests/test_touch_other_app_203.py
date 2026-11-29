@@ -68,6 +68,7 @@ class PointSession(DescribingSession):
     _free_step = _real("_free_step")
     _held_wait = _real("_held_wait")
     _covered_at_bound = _real("_covered_at_bound")
+    _sheets_own = _real("_sheets_own")
 
     def __init__(self, app=SHOP) -> None:
         super().__init__()
