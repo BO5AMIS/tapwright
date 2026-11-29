@@ -5,11 +5,14 @@ language error.)"""
 import asyncio
 
 import pytest
-from test_vision_200 import V9Runner, state  # noqa: F401
+import test_vision_200
+from test_vision_200 import V9Runner
 
 from tapwright import session as session_module
 from tapwright.device import DeviceError
 from tapwright.session import Session
+
+state = test_vision_200.state  # (the fixture)
 
 LINES = {"screen": [430, 932], "lines": [{"text": "مرحبا Hello", "rect": [20, 61, 70, 20], "confidence": 1.0}]}
 
@@ -29,6 +32,7 @@ class PickyRunner(V9Runner):
 def test_the_default_is_english_and_arabic(state, monkeypatch):
     assert session_module.DEFAULT_OCR_LANGUAGES == "en-US,ar-SA"
     monkeypatch.setattr(session_module, "OCR_LANGUAGES", session_module.DEFAULT_OCR_LANGUAGES)  # (as when unset)
+    monkeypatch.setattr(session_module, "OCR_LANGUAGES_SET", False)  # (CodeRabbit, PR #32: whatever the shell has)
     runner = V9Runner()
     runner.ocr_value = LINES
     s = Session(runner)
@@ -52,6 +56,7 @@ def test_set_empty_means_vision_s_default(state, monkeypatch):
 
 def test_a_phone_that_cant_read_a_default_language_is_read_without_languages(state, monkeypatch):
     monkeypatch.setattr(session_module, "OCR_LANGUAGES", session_module.DEFAULT_OCR_LANGUAGES)
+    monkeypatch.setattr(session_module, "OCR_LANGUAGES_SET", False)  # (CodeRabbit, PR #32: whatever the shell has)
     runner = PickyRunner()
     runner.ocr_value = LINES
     s = Session(runner)
