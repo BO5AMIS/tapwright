@@ -216,6 +216,23 @@ Picture first, round 1. Runner 15 as before.
   An app that reads fast again by then: a point of `type_text`, `toggle` or `scroll` reads its elements (cheap now) and
   acts on the one under it. A fast app's actions are as before.
 - Round PF4 (the first phone session's findings):
+  - A top line is also proven by its own pixels (finding 3). The top-band rule's age proof was for a group: a line
+    with an unproven line within 40 pt was not proven, and any sign within 40 pt started it again, so a header beside
+    a promo that turns every few seconds showed in 1 look of 10. Now a line that has held still 8 s is proven by
+    itself whatever its neighbours do: the same words, its box within 4 pt, the picture 6 pt around its box alike, in
+    reads at most 3 s apart. A banner's second preview lies 4 pt under its sender's line, so it changes the sender's
+    pixels and the sender waits again; a line that came new to the band with a layer's sign (a banner's own lines)
+    keeps the group rule; a line that isn't holding still drawn into another's box (a banner's line over a field)
+    keeps that one from proving. A line that holds still since a read proved it, or that proves so, is in no region
+    of a detector that judges the picture (a plate, text that appeared, the carry): a promo's new lines beside a
+    header no longer cut the header. The hit test's layer, a kept one and Notification or Control Center cut it all
+    the same.
+  - The carry lets go once the pictures show the banner left (finding 1). After the last banner the top stayed cut for
+    minutes, and came back with no banner at all: a promo turning in the band made "text appeared", the lines beside
+    it that weren't proven yet were taken for the layer's, and each later look that showed them carried the cut again;
+    only the clock's SpringBoard word let go, and it never came on that screen. Now a carried line lets go once it has
+    held still 8 s (no banner rests so), and every carried line once the band below the status bar has held still
+    8 s with no sign but the carry. A line let go is still cut until proven; nothing shows by the release alone.
   - A look (or an action's answer) on a slow app while SpringBoard is over it took 8-12 s: a 3.8 s tree read that
     SpringBoard answered, then the wait for the banner to pass. It now answers from the picture at once (about 0.5 s)
     when something shows a banner there: the hit test at the status bar's clock gives a frame (Notification or Control

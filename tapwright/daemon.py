@@ -714,6 +714,59 @@ class OwnLine:
     spellings: "tuple[tuple[bytes, float], ...]" = ()
 
 
+@dataclasses.dataclass(frozen=True, eq=False)
+class StillLine:
+    """(2.1.0 round PF4, findings 1 and 3) A top-band line holding still in an agent's reads of an app: its mark (never
+    its text; `rect` where it stood when the run began), the picture around its box then (veil.patch: one pixel per
+    point, the line's box and STILL_PAD around it), when the run began and when it was last seen so, whether it came new
+    with a layer's sign (`signed`: then the group rule judges it, never its stillness alone), and whether a read proved
+    it the app's own during this run (`proven`). A run ends when a read doesn't show the line so (other words, its box
+    moved, the picture around it changed, more than STILL_GAP s since), when it is a detector's own line, when the hit
+    test's layer or a kept one lies over it, and every run of every app at a whole layer."""
+    mark: "veillib.Mark"
+    patch: "Image.Image"
+    since: float
+    last: float
+    signed: bool = False
+    proven: bool = False
+    # (as OwnLine's spellings, PF2f) the other readings of it in this run, one letter otherwise: (keyed digest, since,
+    # proven). Each reading holds still from its own first sighting and is proven by itself: the tolerance keeps the run
+    readings: "tuple[tuple[bytes, float, bool], ...]" = ()
+
+    def reading(self, digest: bytes, now: float) -> "tuple[float, bool]":
+        """(since, proven) of the reading `digest` in this run: never seen, it begins now."""
+        if digest == self.mark.digest:
+            return self.since, self.proven
+        return next(((since, proven) for d, since, proven in self.readings if d == digest), (now, False))
+
+    def read_as(self, mark: "veillib.Mark", now: float) -> "StillLine":
+        """The run, read now as `mark` (its words as read now; the run's place kept)."""
+        if mark.digest == self.mark.digest:
+            return self
+        others = {d: (since, proven) for d, since, proven in self.readings}
+        others[self.mark.digest] = (self.since, self.proven)
+        since, proven = others.pop(mark.digest, (now, False))
+        return dataclasses.replace(self, mark=dataclasses.replace(mark, rect=self.mark.rect), since=since,
+                                   proven=proven,
+                                   readings=tuple((d, t, ok) for d, (t, ok) in others.items())[:OWN_SPELLINGS])
+
+
+@dataclasses.dataclass(frozen=True, eq=False)
+class StillJudged:
+    """(PF4) What a read's judging (_veil) leaves for the still tracker (_still_after): the top of its picture at one
+    pixel per point (veil.points), the lines a detector holds as its own (`owned`: the appeared lines, a plate's,
+    those under the hit test's or a kept layer: their runs end; a carried line's goes on), the lines new to the band
+    since the last answer (`new`), the lines proven, the marks of the carried lines the carry let go (`released`),
+    whether a sign of a layer was found (`signed`) and one other than the carry (`loud`: it breaks the band's run)."""
+    top: "Image.Image | None"
+    owned: "tuple[ocr.Seen, ...]" = ()
+    new: "tuple[ocr.Seen, ...]" = ()
+    proven: "tuple[ocr.Seen, ...]" = ()
+    released: "tuple[veillib.Mark, ...]" = ()
+    signed: bool = False
+    loud: bool = False
+
+
 @dataclasses.dataclass(frozen=True)
 class VeilKept:
     """(PF2b, review PF2 L12) What an answer keeps of the top band and of a system layer for the next one (PictureSeen's
@@ -13252,12 +13305,91 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             clock = (session_module.BANNER_OVER, None)  # (the caller's hit test said a banner is over the app: a sign)
         found = self._veil(lines, picture, before, list(getattr(view, "acted", ()) or ()), clock,
                            typed=self._typed_now(view, bundle), own=self._own_marks(view, bundle),
-                           tree=self._tree_shown(view, bundle, picture))
+                           tree=self._tree_shown(view, bundle, picture), **self._still_inputs(view, bundle))
         # (PF2d, the lead's decision 4; PF2e, decision 5) a read that is no answer (a poll of wait_for or of a step's
         # expect, back's or a {text} touch's read) is a read of the chain too (decision 1): a sighting where it shows the
         # line, and the end of one where it doesn't
         self._own_after(view, bundle, lines, found, before, judged=picture is not None)
+        self._still_after(view, bundle, lines, found)
         return found
+
+    def _still_inputs(self, view, bundle: "str | None") -> dict:
+        """(PF4) What _veil judges stillness by, of this agent's reads of `bundle`: its runs of top lines and the band's
+        run."""
+        if view is None or bundle is None:
+            return {}
+        stills, band = getattr(view, "still_top", None), getattr(view, "band_still", None)
+        return {"stills": stills.get(bundle, ()) if isinstance(stills, dict) else (),
+                "band_ref": band.get(bundle) if isinstance(band, dict) else None}
+
+    def _still_after(self, view, bundle: "str | None", listed: "list[ocr.Seen]", found: "veillib.Veil | None") -> None:
+        """(2.1.0 round PF4, findings 1 and 3) What a read teaches of the lines holding still at the top (per agent, per
+        app; StillLine). Judged on the read's own capture only (`found.judged`): a run goes on where the line shows the
+        same words, its box within STILL_BOX points and the picture STILL_PAD around it alike, at most STILL_GAP s after
+        it was last seen so, and it isn't a detector's own line; else it begins anew (`signed` when the line is new to
+        the band within STILL_SIGN s of a sign, or a detector holds it). A read judged on no capture ends every run of
+        the app, a whole layer every run of every app (as the sightings, decision 1). The band below the status bar has
+        one run too: it begins anew at each read where it changed or a sign other than the carry was found."""
+        if view is None or bundle is None:
+            return
+        for name in ("still_top", "band_still", "sign_at"):
+            if not isinstance(getattr(view, name, None), dict):
+                setattr(view, name, {})
+        if found is not None and found.whole:
+            view.still_top, view.band_still = {}, {}
+            return
+        judged = found.judged if found is not None else None
+        if not isinstance(judged, StillJudged) or judged.top is None:
+            for name in ("still_top", "band_still"):
+                getattr(view, name).pop(bundle, None)  # (nothing judged on a picture: nothing holds still)
+            return
+        if not listed:
+            return  # (an empty read witnesses nothing)
+        screen = self.session.screen
+        now = self._own_now()
+        if judged.signed:
+            view.sign_at[bundle] = now
+        last_sign = view.sign_at.get(bundle)
+        owned = {id(line) for line in judged.owned}
+        new = {id(line) for line in judged.new}
+        proven = {id(line) for line in judged.proven}
+        old = view.still_top.get(bundle, ())
+        used: "set[int]" = set()
+        out: "list[StillLine]" = []
+        for line in listed:
+            if not veillib.in_band(line, screen):
+                continue
+            m = veillib.own_mark(line)
+            run = next((e for e in old if id(e) not in used and now - e.last <= veillib.STILL_GAP
+                        and veillib.alike(e.mark, m) and veillib.same_box(e.mark.rect, tuple(line.rect))
+                        and veillib.patch_alike(e.patch, veillib.patch(judged.top, e.mark.rect))), None)
+            if run is not None and id(line) not in owned:
+                used.add(id(run))
+                run = run.read_as(m, now)
+                out.append(dataclasses.replace(run, last=now, proven=run.proven or id(line) in proven))
+                continue
+            picture = veillib.patch(judged.top, tuple(line.rect))
+            if picture is None:
+                continue
+            # (a line there in the last read, its pixels changed or a detector's own now: what it came with stays)
+            prior = run if run is not None else next(
+                (e for e in old if id(e) not in used and now - e.last <= veillib.STILL_GAP
+                 and veillib.alike(e.mark, m) and veillib.same_box(e.mark.rect, tuple(line.rect))), None)
+            if prior is not None:
+                used.add(id(prior))
+            signed = (id(line) in owned or (prior is not None and prior.signed)
+                      or (id(line) in new and last_sign is not None and now - last_sign <= veillib.STILL_SIGN))
+            out.append(StillLine(m, picture, now, now, signed, id(line) in proven and id(line) not in owned))
+        view.still_top[bundle] = tuple(out[:OWN_KEEP])
+        reach = veillib.band(screen)
+        was = view.band_still.get(bundle)
+        if judged.loud:
+            view.band_still[bundle] = (judged.top, None, now)
+        elif (isinstance(was, tuple) and was[1] is not None and now - was[2] <= veillib.STILL_GAP
+              and veillib.band_alike(was[0], judged.top, STATUS_BAR, reach)):
+            view.band_still[bundle] = (judged.top, was[1], now)
+        else:
+            view.band_still[bundle] = (judged.top, now, now)
 
     def _own_now(self) -> float:
         """(PF2d) The sightings' clock: the controller's (monotonic seconds; a wait's polls run on it), and `_own_skew`
@@ -13595,7 +13727,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
               touches: "Iterable[object]" = (), clock: "tuple[str, list | None] | None" = None,
               typed: "Iterable[tuple[tuple[float, float, float, float], str]]" = (),
               own: "Iterable[veillib.Mark]" = (),
-              tree: "Iterable[tuple[str, tuple[float, float, float, float]]]" = ()) -> "veillib.Veil":
+              tree: "Iterable[tuple[str, tuple[float, float, float, float]]]" = (),
+              stills: "Iterable[StillLine]" = (), band_ref: "tuple | None" = None) -> "veillib.Veil":
         """(2.1.0 rounds PF2, PF2b, PF2c, PF2d) What of this picture (`listed`: its lines below the status bar; `picture`:
         the very capture they were read from, None when none could be had) is cut. The lead's rule: a line of the top
         band is shown only when proven the app's own: (PF2d) the app's own elements say its words at its place (`tree`,
@@ -13615,9 +13748,65 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
           (one appeared line unexplained, every appeared line within APPEARED_NEAR of it is unexplained too);
         - no capture at all: nothing is proven (fail closed: nothing judged it).
         A proven line inside a detector's region is cut all the same. The layer is never None (the band is always cut but
-        for what is proven); `by`: the marks of the lines inside a detector's region (the layer's own, carried)."""
+        for what is proven); `by`: the marks of the lines inside a detector's region (the layer's own, carried).
+
+        (2.1.0 round PF4, findings 1 and 3; the reasoning, for review) A line is also judged by its own
+        pixels: `stills`, this agent's runs of top lines holding still in its reads of the app (_still_after: the same
+        words, the box within STILL_BOX points, the picture STILL_PAD points around the box alike, reads at most
+        STILL_GAP s apart; each reading of a line one letter otherwise holds still from its own first sighting).
+        - Proof alone (finding 3): a line that has held still OWN_AGE s and did not come new with a layer's sign is
+          proven by itself, whatever its neighbours within APPEARED_NEAR do. The group rule was there because a second
+          banner brings a new preview under its sender's unchanged line: that preview lies within STILL_PAD of the
+          sender (about 4 pt), so it changes the sender's own pixels and ends its run; a header beside a turning promo
+          keeps its pixels. A line that came new to the band within STILL_SIGN s of a sign, or was a detector's own
+          line (a banner's own lines, `signed`; a run begun anew while the line stayed keeps it), keeps the group rule.
+          The age rule's assumption is the same one: no banner rests OWN_AGE s unchanged.
+        - A layer over a line changes the pixels around it. So a line that holds still since a read proved it, or that
+          proves alone, is not inside the region of a detector that judges the picture (a plate, appeared lines, the
+          carry): such a region found beside it (a promo's new lines next to a header) neither cuts it nor ends its
+          run. The hit test's layer, a kept one and a whole layer cut it all the same: a layer never lets go while the
+          phone says it is there. (This is the lead's "a detector that fires on a band the picture shows unchanged
+          since a proven-own read is no new layer", judged line by line: a whole-band comparison would take a promo's
+          turn for a change, and a fake's blank picture for no change.)
+        - A steady line is one whose own pixels prove it: none while a line that isn't holding still lies in the
+          picture around its box (a banner's line drawn into a field's box changes it).
+        - The carry lets go (finding 1) of a line that has held still OWN_AGE s (no banner rests so; a carried line's
+          run goes on while it is carried), and of every line once the band below the status bar has held still
+          OWN_AGE s with no sign but the carry (`band_ref`). Neither shows a line by itself: what is not proven stays
+          cut."""
         screen = self.session.screen
         reach = veillib.band(screen)
+        now = self._own_now()
+        img = self._veil_image(picture) if picture is not None else None
+        top = veillib.points(img, screen, reach)
+        stills = tuple(stills)
+
+        def holding(line: "ocr.Seen") -> "StillLine | None":
+            if top is None or not stills or not veillib.in_band(line, screen):
+                return None
+            m = veillib.own_mark(line)
+            return next((e for e in stills if now - e.last <= veillib.STILL_GAP and veillib.alike(e.mark, m)
+                         and veillib.same_box(e.mark.rect, tuple(line.rect))
+                         and veillib.patch_alike(e.patch, veillib.patch(top, e.mark.rect))), None)
+        held_by = {id(line): e for line in listed if (e := holding(line)) is not None}
+        readings = {id(line): held_by[id(line)].reading(veillib.mark(line).digest, now) for line in listed
+                    if id(line) in held_by}
+        moving = [line for line in listed if veillib.in_band(line, screen) and id(line) not in held_by]
+
+        def overlapped(line: "ocr.Seen") -> bool:
+            """a line not holding still lies in the picture around this one's box: its pixels can't have stayed"""
+            x, y, w, h = _grown(tuple(line.rect), veillib.STILL_PAD)
+            return any(ox < x + w and x < ox + ow and oy < y + h and y < oy + oh
+                       for ox, oy, ow, oh in (tuple(other.rect) for other in moving))
+        # (proven since the run began, or holding still OWN_AGE s with no sign at its coming: no picture detector's)
+        steady = {id(line) for line in listed if id(line) in held_by and not overlapped(line) and (
+            readings[id(line)][1] or (not held_by[id(line)].signed and now - readings[id(line)][0] >= OWN_AGE))}
+        rested = {id(line) for line in listed if id(line) in held_by and not overlapped(line)
+                  and now - readings[id(line)][0] >= OWN_AGE}  # (no carried layer's line)
+        band_rested = (top is not None and isinstance(band_ref, tuple) and band_ref[1] is not None
+                       and now - band_ref[1] >= OWN_AGE and now - band_ref[2] <= veillib.STILL_GAP
+                       and veillib.band_alike(band_ref[0], top, STATUS_BAR, reach))
+        released: "tuple[veillib.Mark, ...]" = ()
         own = tuple(own)
         tree = tuple(tree)
         typed = list(typed)
@@ -13665,7 +13854,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             below = [line for line in base.values() if not veillib.in_band(line, screen)]
             still = veillib.stayed(below, listed, self._same_line, screen)
             appeared = veillib.appeared(before.band, below, listed, self._same_line, base.values(), screen)
-        new = [line for line in appeared if line not in typing]
+        fresh = [line for line in band_lines if before is not None and not veillib.matches(line, before.band)]
+        new = [line for line in appeared if line not in typing and id(line) not in steady]
         # (PF2d, the lead's decision 2, review PF2c finding 2) a touch explains a line only in place, on a screen that
         # stayed: inside its target's box, where a line of about its size and length stood before (a count, the
         # target's own words changed). After a touch that opened another screen it explains nothing
@@ -13687,10 +13877,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             touched = [line for line in touched if line not in lost]
             unexplained += [line for line in lost if line in appeared and line not in unexplained]
         spare_typed = tuple(tuple(line.rect) for line in typing)
-        found = veillib.plate(self._veil_image(picture), screen) if picture is not None else None
+        found = veillib.plate(img, screen) if picture is not None else None
+        plate_box = None
         if found is not None and (found.at_banner or any(
                 veillib.Veil(found.box, "plate").covers(line.rect) for line in unexplained)):
             regions.append(("plate", found.box[1], found.box[1] + found.box[3]))
+            plate_box = found.box
+        carried: "list[ocr.Seen]" = []
         if unexplained:
             box = veillib.box_of(unexplained, screen)
             regions.append(("appeared", box[1], box[1] + box[3]))
@@ -13700,15 +13893,39 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # (a line of the last answer's layer still there, by its words anywhere in the band: mid-slide it sits lower)
             carried = [line for line in listed if veillib.in_band(line, screen)
                        and any(veillib.mark(line).digest == m.digest for m in before.veiled)]
+            # (PF4, finding 1) the carry lets go of a line that held still OWN_AGE s, of one proven since its run began,
+            # and of all once the band held still so with no other sign
+            letgo = [line for line in carried if id(line) in rested or id(line) in steady]
+            if band_rested:
+                letgo = list(carried)
+                released = tuple(before.veiled)
+            else:
+                released = veillib.marks(letgo)
+            carried = [line for line in carried if line not in letgo]
             if carried:
                 regions.append(("carried", 0.0, max(reach, before.veil.reach if before.veil is not None else reach)))
         cut_to = max([reach, *(bottom for _, _, bottom in regions)])
+        pictured = ("plate", "appeared", "carried")  # (PF4: the detectors that judge the picture)
+        carried_now = carried
 
         def in_region(line: "ocr.Seen") -> bool:
-            return any(top <= line.center[1] <= bottom for _, top, bottom in regions)
+            # (PF4) a line steady by its own pixels lies under no picture detector's region; the phone's word stands
+            return any(upper <= line.center[1] <= lower and (why not in pictured or id(line) not in steady)
+                       for why, upper, lower in regions)
+
+        def owned(line: "ocr.Seen") -> bool:
+            """(PF4) a detector's own line (its run ends): under the hit test's or a kept layer, or (not steady) one
+            that appeared, a carried one, or one inside the plate."""
+            if any(why not in pictured and upper <= line.center[1] <= lower for why, upper, lower in regions):
+                return True
+            if id(line) in steady:
+                return False
+            return (line in unexplained or line in carried_now
+                    or (plate_box is not None and veillib.Veil(plate_box, "plate").covers(line.rect)))
+        # (PF4) the layer's own lines, carried by their words: not a line beside a region that holds still in its run
         by = veillib.marks(line for line in listed if line.center[1] < cut_to and in_region(line)
-                           and line not in typing)
-        signs = tuple((top, bottom) for _, top, bottom in regions)
+                           and line not in typing and (owned(line) or id(line) not in held_by))
+        signs = tuple((upper, lower) for _, upper, lower in regions)
         if picture is None:
             # (fail closed: nothing judged this read: nothing is proven; the last answer's layer and a witness's frame
             # are painted too, review PF2b L11)
@@ -13719,9 +13936,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # (a detector's word is said as such; nothing found: "unseen")
             return veillib.Veil(None, regions[0][0] if regions else "unseen", by=by, reach=cut_to, spare=spare_typed,
                                 signs=signs, held=held)
-        # (PF2d) a line in a detector's region is never proven (a sign wins over every proof)
+        # (PF2d) a line in a detector's region is never proven (a sign wins over every proof); (PF4) a line steady by
+        # its own pixels is proven alone, whatever its neighbours
         free = [line for line in listed if line.center[1] < cut_to and not in_region(line)]
-        firm = [line for line in free if line in touched or self._tree_proves(line, tree)]
+        firm = [line for line in free if line in touched or self._tree_proves(line, tree) or id(line) in steady]
         aged = [line for line in free if line not in firm and veillib.matches(line, own)]
         while True:
             # (PF2e, the lead's decision 1) lines proven by age are proven as a group: one with a line of the band within
@@ -13734,8 +13952,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 break
             aged = [line for line in aged if line not in lost]
         why = regions[0][0] if regions else veillib.UNPROVEN
+        # (a carried line's run goes on: the carry lets go of it once it rested; the other detectors' lines begin anew)
+        judged = StillJudged(top, tuple(line for line in listed if veillib.in_band(line, screen) and owned(line)
+                                        and line not in carried_now),
+                             tuple(fresh), tuple(proven), released, bool(regions),
+                             any(kind != "carried" for kind, _, _ in regions))
         return veillib.Veil(None, why, by=by, reach=cut_to, spare=(*spare_typed, *(tuple(line.rect) for line in proven)),
-                            signs=signs, held=held)
+                            signs=signs, held=held, judged=judged)
 
     def _veil_cut(self, view, listed: "list[ocr.Seen]", seen: "TextRead | list | None", before: "PictureSeen | None",
                   read: "PictureRead | None" = None, bundle: "str | None" = None) -> "tuple[list[ocr.Seen], VeilKept]":
@@ -13750,7 +13973,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         bundle = bundle or (before.bundle if before is not None else None)
         found = self._veil(listed, picture, before, list(getattr(view, "acted", ()) or ()), clock,
                            typed=self._typed_now(view, bundle), own=self._own_marks(view, bundle),
-                           tree=self._tree_shown(view, bundle, picture))
+                           tree=self._tree_shown(view, bundle, picture), **self._still_inputs(view, bundle))
         shown, hidden = veillib.cut(listed, found)
         screen = self.session.screen
         unread = read is not None and read.slow and not listed
@@ -13760,6 +13983,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # (PF2d) what this answer teaches of the app's own top, and what it unlearns (a sign, a line that left; PF2e:
             # one with no capture only unlearns)
             self._own_after(view, bundle, listed, found, before, judged=picture is not None)
+            self._still_after(view, bundle, listed, found)
         self._shown_veil(found)
         trace.note("veil", {"why": found.why, "cut": len(hidden), "reach": round(found.reach), "whole": found.whole})
         if found.whole or unread:
@@ -13788,6 +14012,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             at = before.veil_at if carried and before is not None else time.monotonic()
             if carried and before is not None:
                 veiled = veillib.joined(veiled, before.veiled)
+            # (PF4, finding 1) the lines the carry let go are no layer's any more
+            gone = {m.digest for m in getattr(found.judged, "released", ())}
+            veiled = tuple(m for m in veiled if m.digest not in gone)
             return shown, VeilKept(band, found, veiled, None, len(hidden), at)
         return shown, VeilKept(veillib.marks(line for line in listed if veillib.in_band(line, screen)), found, (), None,
                                len(hidden))

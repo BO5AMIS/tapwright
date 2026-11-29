@@ -133,6 +133,13 @@ class ClientView:
     # whether a later sighting proved it). A line of the band is shown only when proven the app's own: seen again at the
     # same place OWN_AGE s or more after its first sighting, said there by the app's own tree, or explained by a touch
     own_top: dict = field(default_factory=dict)
+    # (2.1.0 round PF4) bundle id -> the top lines holding still in this agent's reads of that app (daemon.StillLine: a
+    # keyed digest, a place and the picture around it, never the text); `band_still`: bundle id -> (the band's picture
+    # below the status bar, since when it held so with no sign but the carry, last seen); `sign_at`: bundle id -> when a
+    # sign of a layer was last found
+    still_top: dict = field(default_factory=dict)
+    band_still: dict = field(default_factory=dict)
+    sign_at: dict = field(default_factory=dict)
     # (PF2d, the lead's decision 3) bundle id -> what the app's own elements said where, from this agent's whole tree reads
     # of that app ((normalised words, rect) pairs; the app's own text, as its element list is): a top line they say is proven
     tree_words: dict = field(default_factory=dict)

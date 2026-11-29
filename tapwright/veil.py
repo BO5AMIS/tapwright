@@ -30,7 +30,7 @@ import os
 import re
 from typing import Callable, Iterable
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
 
 from . import ocr, ui
 
@@ -90,6 +90,19 @@ WITNESS_FOR = BANNER_REST
 # line for the age rule: one misread doesn't restart it
 MISREAD_MIN = 6
 
+# (2.1.0 round PF4, findings 1 and 3) a line that holds still: the same words, its box within STILL_BOX points each way,
+# and the picture around its box (STILL_PAD points around it, at one pixel per point) alike within STILL_TOLERANCE grey
+# levels, in reads at most STILL_GAP s apart. A banner's line over it, or a neighbour line within STILL_PAD that
+# changed, changes those pixels. (A banner's sender sits about 4 pt over its preview: a second preview under it changes
+# its patch.)
+STILL_PAD = 6.0
+STILL_BOX = 4.0
+STILL_TOLERANCE = 24
+STILL_GAP = 3.0
+# seconds: a line that first held still within this long of a layer's sign, while new to the band, came with that layer
+# (a banner's own lines): the group rule judges it, never its stillness alone
+STILL_SIGN = 1.0
+
 # a key for this process only: a Mark's digest can't be looked up against a list of likely words elsewhere
 _KEY = os.urandom(16)
 
@@ -124,6 +137,9 @@ class Veil:
     # banner), kept as a cut while the clock gives no word (decision 7, review PF2c finding 5); 0: none
     signs: "tuple[tuple[float, float], ...]" = ()
     held: float = 0.0
+    # (PF4) what the read's judging found of each line's stillness, for the daemon's still tracker (daemon.StillJudged;
+    # None: nothing judged on a picture). Never compared: two layers are alike by what they cut
+    judged: object = dataclasses.field(default=None, compare=False, repr=False)
 
     @property
     def signal(self) -> bool:
@@ -425,6 +441,61 @@ def plate(picture: "Image.Image | None", screen: "tuple[float, float]") -> "Plat
             return got
         start, gap = None, 0
     return None
+
+
+def points(img: "Image.Image | None", screen: "tuple[float, float]", reach: float) -> "Image.Image | None":
+    """(PF4) The top of an upright picture at one pixel per point, grey: the rows down to `reach` + STILL_PAD points.
+    None: no picture, landscape, or one that can't be read (nothing holds still then)."""
+    if img is None or not screen or not screen[0] or not screen[1] or screen[0] > screen[1]:
+        return None
+    try:
+        grey = img if img.mode == "L" else img.convert("L")
+        width, height = screen
+        rows = min(height, reach + STILL_PAD)
+        if grey.width < 20 or grey.height < 40:
+            return None
+        return grey.crop((0, 0, grey.width, min(grey.height, int(round(rows * grey.height / height))))).resize(
+            (max(1, int(round(width))), max(1, int(round(rows)))), Image.BOX)
+    except Exception:  # noqa: BLE001 - a picture that can't be read holds nothing still
+        return None
+
+
+def patch(top: "Image.Image | None", rect: "tuple[float, float, float, float]") -> "Image.Image | None":
+    """(PF4) The picture around a line's box (STILL_PAD points around it) in points(): None when it can't be cut."""
+    if top is None:
+        return None
+    x, y, w, h = rect
+    box = (max(0, int(x - STILL_PAD)), max(0, int(y - STILL_PAD)), min(top.width, int(round(x + w + STILL_PAD))),
+           min(top.height, int(round(y + h + STILL_PAD))))
+    if box[2] <= box[0] or box[3] <= box[1] or y + h > top.height:
+        return None
+    return top.crop(box)
+
+
+def patch_alike(a: "Image.Image | None", b: "Image.Image | None") -> bool:
+    """(PF4) Two patches of one place alike: the same size, no pixel more than STILL_TOLERANCE grey levels apart."""
+    if a is None or b is None or a.size != b.size:
+        return False
+    try:
+        return ImageChops.difference(a, b).getextrema()[1] <= STILL_TOLERANCE
+    except Exception:  # noqa: BLE001 - patches that can't be compared are unlike
+        return False
+
+
+def same_box(a: "tuple[float, float, float, float]", b: "tuple[float, float, float, float]") -> bool:
+    """(PF4) One box read twice: each of its x, y, width and height within STILL_BOX points."""
+    return all(abs(p - q) <= STILL_BOX for p, q in zip(a, b))
+
+
+def band_alike(a: "Image.Image | None", b: "Image.Image | None", top: float, reach: float) -> bool:
+    """(PF4) The top band of two points() pictures alike below the status bar (`top`: its clock and battery change by
+    themselves) down to `reach`."""
+    if a is None or b is None or a.size != b.size:
+        return False
+    box = (0, int(top), a.width, min(a.height, int(round(reach))))
+    if box[3] <= box[1]:
+        return False
+    return patch_alike(a.crop(box), b.crop(box))
 
 
 def appeared(before: "Iterable[Mark]", before_below: "list[ocr.Seen]", now: "list[ocr.Seen]",

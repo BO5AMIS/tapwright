@@ -5,14 +5,12 @@ pictures show it left (finding 1). Every banner word is made up; no real app is 
 import asyncio
 import time
 
-import pytest
-
 from test_slow_readable_203 import state  # noqa: F401 - the fixture
 from test_vision_200 import V9Runner
 
 from tapwright import daemon as daemon_module
 from tapwright import session as session_module
-from tapwright.session import Front, FRONT_APP, FRONT_OVER, Session
+from tapwright.session import Front, FRONT_OVER, Session
 
 
 def run(go):
@@ -74,14 +72,14 @@ def test_the_front_questions_banner_wait_ends_by_the_clock_and_counts_the_reads_
     async def go(session):
         d.session = session
         began = time.monotonic()
-        state, left = await d._front_answer(False, True)
-        return time.monotonic() - began, state, left
+        front, left = await d._front_answer(False, True)
+        return time.monotonic() - began, front, left
 
-    took, state, left = run(lambda: go(_Over(0.05)))
+    took, front, left = run(lambda: go(_Over(0.05)))
     assert took < 0.3 + 0.15, took  # (old: 15 polls of 0.07 s: about 1.1 s)
-    assert state.kind == FRONT_OVER and not left
+    assert front.kind == FRONT_OVER and not left
     spent = _Over(0.05, waited=0.3)  # (the read waited the whole of it already)
-    took, state, left = run(lambda: go(spent))
+    took, front, left = run(lambda: go(spent))
     assert spent.asks == 1 and took < 0.1, took
     half = _Over(0.0, waited=0.15)
     took, _, _ = run(lambda: go(half))
@@ -180,5 +178,219 @@ def test_F2_with_nothing_that_shows_a_banner_the_tree_is_read_as_before():
         r = await d.run_tool("a", "look", NOSHOT)
         assert s.tree_reads() >= 1 and 'e1 button "Groceries"' in r["text"] and not leaked(r["text"])
         assert s.text_levels == []  # (nothing of the screen's text read for it)
+        await finish(stop, task)
+    run(go)
+
+
+# ---- findings 3 and 1: lines judged by their own pixels ----
+
+from PIL import Image, ImageDraw  # noqa: E402
+
+from tapwright import ocr  # noqa: E402
+
+AGE = daemon_module.OWN_AGE
+STEP = 1.5  # (seconds between the session's looks on the phone)
+HEADER = ocr.Seen("Home address", (60.0, 66.0, 120.0, 16.0), 1.0)  # the app's header in the band
+# a promo under it that turns every 3 s: its line's centre 40 pt below the header's (the group's reach), 18 pt clear of
+# the header's box (outside the pixels around it)
+SLIDES = [ocr.Seen("Deals you love", (20.0, 100.0, 220.0, 28.0), 1.0),
+          ocr.Seen("New flavors here", (20.0, 100.0, 180.0, 28.0), 1.0),
+          ocr.Seen("Order today", (20.0, 100.0, 140.0, 28.0), 1.0)]
+
+
+def drawn(lines, plate=None) -> Image.Image:
+    """The screen as its lines draw it: each line's box filled with stripes its words decide (other words, other
+    pixels), and a banner's plate when `plate` (x, y, w, h)."""
+    img = Image.new("L", (400, 800), 255)
+    draw = ImageDraw.Draw(img)
+    if plate is not None:
+        x, y, w, h = plate
+        draw.rounded_rectangle([x, y, x + w, y + h], radius=20, fill=228)
+    for line in lines:
+        x, y, w, h = line.rect
+        code = sum(ord(c) * (i + 1) for i, c in enumerate(line.text))
+        for k in range(int(w)):
+            if (k * 7 + code) % 5 < 2:
+                draw.line([x + k, y, x + k, y + h], fill=(code % 120) + 20)
+    return img
+
+
+class DrawnSession(ShotSession):
+    """The runner's picture is drawn from the lines it reads now (`plate`: a banner's plate in it too)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.plate = None
+
+    async def read_text_and_picture(self, level="accurate", width=None):
+        self.runner_picture = drawn([line for line in self.runner_text if line.rect[1] >= 50], self.plate)
+        return await super().read_text_and_picture(level, width)
+
+
+def later(d, seconds: float) -> None:
+    d._own_skew += seconds
+
+
+def shows(r, line) -> bool:
+    return f'"{line.text}"' in r["text"]
+
+
+def test_F3_a_header_beside_a_turning_promo_is_proven_once_it_held_still_8_s():
+    """(phone 2026-11-29: the header beside the promo proved in 1 look of 10) the promo within 40 pt turns every 3 s;
+    the header's own pixels never change: it shows from 8 s on, in every look, the promo's words never."""
+    async def go():
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        t = 0.0
+        seen_at = []
+        while t <= 3 * AGE:
+            s.runner_text = [LINES[0], HEADER, SLIDES[int(t // 3) % 3], *BELOW]
+            r = await d.run_tool("a", "look", NOSHOT)
+            assert not any(shows(r, slide) for slide in SLIDES), (t, r["text"])
+            if shows(r, HEADER):
+                seen_at.append(t)
+            later(d, STEP)
+            t += STEP
+        assert seen_at and seen_at[0] >= AGE, seen_at  # (never before it held still 8 s)
+        assert seen_at == [x * STEP for x in range(int(seen_at[0] / STEP), int(3 * AGE / STEP) + 1)], seen_at
+        await finish(stop, task)
+    run(go)
+
+
+SENDER = ocr.Seen("Someone Private", (64.0, 62.0, 180.0, 18.0), 1.0)
+
+
+def test_F3_a_second_preview_under_an_unchanged_sender_changes_its_pixels_so_the_sender_waits_again():
+    """The group rule's case, judged by pixels: the preview 4 pt under the sender lies in the picture around the
+    sender's box, so a new preview ends the sender's run (looks every 1.5 s, no sign, no plate)."""
+    async def go():
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        first = ocr.Seen("Meet at the station at six", (64.0, 84.0, 260.0, 18.0), 1.0)
+        second = ocr.Seen("Bring the blue bag along", (64.0, 84.0, 240.0, 18.0), 1.0)
+        t = 0.0
+        while t <= 6.0 + AGE - STEP:
+            s.runner_text = [LINES[0], SENDER, first if t < 6.0 else second, *BELOW]
+            r = await d.run_tool("a", "look", NOSHOT)
+            assert not leaked(r["text"]) and "Bring" not in r["text"], (t, r["text"])
+            later(d, STEP)
+            t += STEP
+        await finish(stop, task)
+    run(go)
+
+
+def test_F3_a_line_that_came_with_a_layers_sign_keeps_the_group_rule():
+    """(a banner's own lines: new to the band with a sign) still pixels alone never prove them: a banner's plate seen
+    as they came, then no sign; its lines rest unchanged while a line within 40 pt keeps changing."""
+    d = make(DrawnSession())
+    preview = ocr.Seen("Meet at the station", (64.0, 84.0, 200.0, 18.0), 1.0)
+    ticker = [ocr.Seen(f"{n} new deals today", (64.0, 120.0, 200.0, 16.0), 1.0) for n in range(3, 20)]
+
+    def read_now(lines, with_plate):
+        token = daemon_module._CALLER.set("a")
+        try:
+            img = drawn([line for line in lines if line.rect[1] >= 50], BANNER_PLATE if with_plate else None)
+            seen = daemon_module.TextRead.of(list(lines), jpeg(img))
+            return d._veil_now(d._picture_lines(list(lines)), seen, view=d.control.client("a"))
+        finally:
+            daemon_module._CALLER.reset(token)
+    read_now([LINES[0], *BELOW], False)
+    later(d, STEP)
+    read_now([LINES[0], SENDER, preview, ticker[0], *BELOW], True)  # (it comes, with its plate)
+    for n in range(1, 12):
+        later(d, STEP)
+        got = read_now([LINES[0], SENDER, preview, ticker[n], *BELOW], False)
+        assert got.covers(SENDER.rect) and got.covers(preview.rect), n
+
+
+BANNER_PLATE = (8.0, 56.0, 384.0, 73.0)
+PROMO = ocr.Seen("Fresh deals daily", (20.0, 160.0, 200.0, 20.0), 1.0)  # (lower in the band: clear of the banner)
+
+
+def test_F1_the_carry_lets_go_once_the_pictures_show_the_banner_left_with_no_clock_word():
+    """(phone 2026-11-29 13:56-13:59: the band cut for minutes after the last banner; the clock's SpringBoard word never
+    came) a promo line new to the band as a banner came was carried as the banner's; once it has held still 8 s it is
+    no layer's, the carry ends and the header shows again."""
+    async def go():
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        t = 0.0
+        s.runner_text = [LINES[0], HEADER, *BELOW]
+        while t < AGE + 2 * STEP:  # (the header proven)
+            r = await d.run_tool("a", "look", NOSHOT)
+            later(d, STEP)
+            t += STEP
+        assert shows(r, HEADER)
+        s.plate = BANNER_PLATE  # (a banner over the header; the promo turns to a new line at the same moment)
+        s.runner_text = [LINES[0], *BANNER, PROMO, *BELOW]
+        for _ in range(3):
+            r = await d.run_tool("a", "look", NOSHOT)
+            assert not leaked(r["text"]) and not shows(r, PROMO)
+            later(d, STEP)
+        s.plate = None  # (the banner left; no clock word ever comes)
+        s.runner_text = [LINES[0], HEADER, PROMO, *BELOW]
+        left, kept = 0.0, []
+        while left <= 2 * AGE:
+            r = await d.run_tool("a", "look", NOSHOT)
+            assert not leaked(r["text"])
+            kept.append(daemon_module.VEIL_KEPT in r["text"])
+            later(d, STEP)
+            left += STEP
+        assert not any(kept[-4:]), kept  # (the carry ended)
+        assert shows(r, HEADER), r["text"]
+        # (the promo line came with the banner's sign: it waits its own 8 s from the end of the signs, as a group)
+        for _ in range(int(AGE / STEP) + 1):
+            r = await d.run_tool("a", "look", NOSHOT)
+            later(d, STEP)
+        assert shows(r, HEADER) and shows(r, PROMO) and not leaked(r["text"]), r["text"]
+        await finish(stop, task)
+    run(go)
+
+
+def test_F1_a_carried_line_whose_pixels_keep_changing_stays_carried():
+    """The carry lets go only of what held still: a banner's line that stays (its plate gone from the picture, its
+    preview's pixels changing as a timer counts) is still the layer's."""
+    async def go():
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text = [LINES[0], *BELOW]
+        await d.run_tool("a", "look", NOSHOT)
+        later(d, STEP)
+        s.plate = BANNER_PLATE
+        s.runner_text = [LINES[0], *BANNER, *BELOW]
+        await d.run_tool("a", "look", NOSHOT)
+        s.plate = None
+        for n in range(12):
+            later(d, STEP)
+            count = ocr.Seen(f"0:{59 - n:02d} left", (64.0, 106.0, 80.0, 18.0), 1.0)
+            s.runner_text = [LINES[0], *BANNER, count, *BELOW]
+            r = await d.run_tool("a", "look", NOSHOT)
+            assert not leaked(r["text"]), (n, r["text"])
+        await finish(stop, task)
+    run(go)
+
+
+def test_F1_a_text_tap_on_a_proven_top_line_beside_the_turning_promo_goes():
+    """(phone 2026-11-29: `tap {text: "Search for stores or products"}` at y 149 was refused while the band stayed cut)
+    the search line held still 8 s beside the turning promo: a tap by its words goes, the promo turning meanwhile."""
+    async def go():
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        search = ocr.Seen("Search for stores", (20.0, 150.0, 300.0, 24.0), 1.0)
+        t = 0.0
+        while t <= AGE + 2 * STEP:
+            s.runner_text = [LINES[0], HEADER, SLIDES[int(t // 3) % 3], search, *BELOW]
+            r = await d.run_tool("a", "look", NOSHOT)
+            later(d, STEP)
+            t += STEP
+        assert shows(r, search), r["text"]
+        s.runner_text = [LINES[0], HEADER, SLIDES[int(t // 3 + 1) % 3], search, *BELOW]  # (the promo turned again)
+        r = await d.run_tool("a", "tap", {"target": {"text": "Search for stores"}, **NOSHOT})
+        assert r["text"].startswith("Tapped"), r["text"]
         await finish(stop, task)
     run(go)
