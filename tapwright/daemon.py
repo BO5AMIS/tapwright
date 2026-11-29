@@ -10457,7 +10457,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return None
         self._touch_in_scope()  # (it goes out with no touch hook: checked here)
         listed = collections.Counter((e.role, e.label, e.identifier) for e in view.items)
-        closed = await s.dismiss_keyboard(DONE_KEYS)
+        # (the runner's own word on whether the keyboard closed isn't used: the read back decides, CodeRabbit, PR #22)
+        await s.dismiss_keyboard(DONE_KEYS)
         await self._silent_read(view)
         if view.read_keyboard:
             self._no_done.add(where)
