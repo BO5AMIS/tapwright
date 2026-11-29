@@ -557,3 +557,24 @@ def test_a_submit_only_typing_by_the_picture_says_it_pressed_return(monkeypatch)
         assert got[0] == "ok" and got[1].startswith("Pressed return in the field at (195, 128)"), got
         assert "Cleared" not in got[1] and s.focus_asks == [(None, False)], (got, s.focus_asks)
     run(go)
+
+
+# ==== minor daemon.py:10272-10273: a dry run of a scroll to a text already on screen is a dry run's answer ====
+
+@pytest.mark.usefixtures("paced")
+def test_a_dry_scroll_to_a_text_already_on_screen_says_would(monkeypatch):
+    from test_picture_first_210c import ActSession, picture_view
+    _quick(monkeypatch)
+
+    async def go():
+        s = ActSession()
+        d = make(s)
+        stop, task = await started(d)
+        await picture_view(s, d)
+        view = d.control.client("a")
+        refs = dict(view.ocr)
+        r = await d.run_tool("a", "scroll", {"target": {"text": "Groceries"}, "to": "target", "dry_run": True})
+        await finish(stop, task)
+        assert r["text"].startswith('Would not scroll: "Groceries" is already on screen'), r["text"]
+        assert "scroll" not in s.calls and view.ocr == refs  # (nothing dragged; the agent's o refs stand)
+    run(go)

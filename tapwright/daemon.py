@@ -10314,6 +10314,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     hit = hits[target.index or 0]
                     at = f"({round(hit.center[0])}, {round(hit.center[1])})"
                     if not drags:
+                        # (CodeRabbit, PR #32) a dry run says so, as any dry run does: nothing would be dragged
+                        self._dry(a, f'Would not scroll: "{said}" is already on screen at {at} (read from the picture).')
                         return Scrolled(f'"{said}" is already on screen at {at} (read from the picture).')
                     done = Scrolled(f'Scrolled the screen {direction} to "{said}" at {at} (read from the picture).')
                     done.drags = drags
