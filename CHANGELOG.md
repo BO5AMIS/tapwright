@@ -8,7 +8,7 @@ Picture first, round 1. Runner 15 as before.
   does), listed as `o` refs, with no tree read in the call. The answer says plainly what it is (`Read from the picture:
   …`), never `Elements: none`. It has no `Alert:` or `Keyboard:` line and no counts of what lies off screen: those come
   from the elements (`look {"elements": "all"}`). If the text isn't read within 1.5 s, the answer is the picture alone,
-  with a line that says so. `TAPWRIGHT_PICTURE_FIRST=0` turns all of this off (2.0.4's looks and reads, the 8 s read
+  with a line that says so. `TAPWRIGHT_PICTURE_FIRST=0` turns all of this off (the looks and reads of the elements, the 8 s read
   included).
 - Which apps are slow: Tapwright keeps, per app, how its last three tree reads came back. An app is fast while two of
   them were whole within 1 s; it turns slow after a read that was cut, or two slow ones in a row. A fast app's look and
@@ -17,7 +17,7 @@ Picture first, round 1. Runner 15 as before.
   (bundle ids and read kinds only, nothing of the screens), so a restart doesn't make every app new.
 - `look {"elements": "all"}` reads the elements and waits for them (the 8 s read for a slow app). Where the picture can
   answer, a plain look and an action's answer no longer make the 8 s read; `audit`, `wait_for`, `explore`, journeys,
-  `drive`, `replay` and the look after `unlock` or after a permission prompt read as in 2.0.4, never from the picture.
+  `drive`, `replay` and the look after `unlock` or after a permission prompt read the elements, never the picture.
   (Round PF3: `wait_for` a text answers from the picture too, see below.)
 - After a picture answer, with nothing else going on (no call, no settle owed, not inside a `run`, the runner not held,
   nobody driving the phone or being asked to confirm), and only while that app is still in front, one tree read of at
@@ -75,7 +75,7 @@ Picture first, round 1. Runner 15 as before.
   text of the top band unless the app's elements say it; it shows from the first answer 8 s later (`Note: text at the
   top isn't shown until it's proven the app's own (the app's own elements say it there, or it stays at the same place
   for 8 seconds or more) …`; `Note: text appeared at the top; …` when it appeared while the rest stayed). On a fast app
-  read whole, `{text}` on the top's text works as in 2.0.4 when an element says it (a field's placeholder), else once
+  read whole, `{text}` on the top's text works as without picture first when an element says it (a field's placeholder), else once
   the age rule proves it.
   The signs of a layer only ever cut more, and a read with one proves none of its lines. They are judged on the very
   picture the text was read from (the runner sends both in one request), never on a stream frame from another moment:
@@ -204,7 +204,7 @@ Picture first, round 1. Runner 15 as before.
     "target"` with a `{text}` drags until the picture shows it (`not_found` when the screen stops moving first, or when
     `index` is past its matches); each of its reads is asked about the front before and after, as `wait_for`'s: another
     app in front is `stale`, its text never said.
-  - `back` taps the picture's own back control (2.0.4's rule). With none in the picture it no longer swipes from the
+  - `back` taps the picture's own back control (the rule below, under the fixes first built as 2.0.4). With none in the picture it no longer swipes from the
     edge: `no_action`, nothing touched, saying to tap the screen's back control (a sheet's Cancel or close) by its `o`
     ref or text, or to swipe from the edge yourself if the app has none.
   - `wait_for` a text and a `run` step's `if` (or `optional`) on a text poll the picture's text while the app is in
@@ -283,9 +283,9 @@ Picture first, round 1. Runner 15 as before.
     the words (this process's random key) and the box, the whole of it is dropped once the read is judged, and a
     detector's own line keeps no picture of its place.
 
-## 2.0.4
+### Also in 2.1.0: the fixes first built as 2.0.4 (never released on their own)
 
-A hotfix for four findings of a phone run on a shopping app (2026-11-28). Runner 15 as before.
+Four findings of a phone run on a shopping app (2026-11-28).
 
 - `back` no longer swipes from the edge when the screen's own back button was in your last answer. Its own read of a busy
   page is often cut; the button is now taken from your last answer's elements while nobody acted since, the app in front
@@ -339,7 +339,7 @@ A hotfix for four findings of a phone run on a shopping app (2026-11-28). Runner
   known hold out (below), never repeats the question, and a hold that outlasts 12 s is answered `not_answering` with
   the connection kept (the next entry). A fix in the runner was tried and isn't shipped (runner 16: on iOS 26.5 Apple's
   own client lookup raises on every call, and the accessibility timeout doesn't bound the request); it is planned
-  another way for 2.0.4. 2.0.3 stays on runner 15 (`tw-16.15.3.15`).
+  another way for 2.1.0. 2.0.3 stays on runner 15 (`tw-16.15.3.15`).
   Measured on a phone (iPhone 14 Pro Max, iOS 26.5, runner 15, 2026-11-28): a shopping app 1.5 s after a fresh open held for about 4 s, waited out, then tapped, the connection kept; a video app's feed, eight touches at its top over 20 s after a fresh open: the first 3.9 s, then 0.5 to 1.2 s, its list read whole after them in 0.6 s; a timer's banner over a system app, the home screen and the shopping app: refused `covered` after about 8 s, a flick sent it away; on runner 16 one point question held the shopping app's channel 3.4 to 4.6 s whatever the accessibility timeout (0.3 s or 3 s).
 - A runner held by an app no longer costs the connection. On a video feed opened a second time, the runner stayed held
   after a touch for more than 80 s; the wait for it gave up after 12 s, its next question went into the held runner,

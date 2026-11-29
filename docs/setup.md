@@ -194,7 +194,7 @@ so the next call starts a new daemon). None is needed for normal use.
 | `TAPWRIGHT_TREE_PATH=direct` or `xctest` | force the runner's way of reading (for measuring) |
 | `TAPWRIGHT_TREE_PATH=lean` | every screen read is the runner's fast direct read, as in 2.0.0: quicker looks, but a view another process draws inside an app (an in-app browser sheet) lists no elements |
 | `TAPWRIGHT_RUNNER_OCR=0` | read the picture's text on this computer only (RapidOCR), never on the phone |
-| `TAPWRIGHT_OCR_LANGUAGES` | languages the phone reads in the picture; unset: `en-US,ar-SA` (2.0.4), empty: Vision's default |
+| `TAPWRIGHT_OCR_LANGUAGES` | languages the phone reads in the picture; unset: `en-US,ar-SA` (2.1.0), empty: Vision's default |
 | `TAPWRIGHT_TRACE=1` | log the time of each touch and each request to the phone |
 
 ### Keeping it working
