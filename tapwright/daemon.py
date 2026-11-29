@@ -14104,14 +14104,16 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         STILL_GAP s apart; each reading of a line one letter otherwise holds still from its own first sighting).
         - Proof alone (finding 3): a line that has held still OWN_AGE s and did not come new with a layer's sign is
           proven by itself, whatever its neighbours within APPEARED_NEAR do, (PF4b, review PF4 H2, the lead's decision)
-          but not alone in its block: lines stacked as one block of text (veil.blocks: left edges within STACK_EDGE, a
-          gap under STACK_GAP) hold still as one, by the block's youngest run, and a new or changed line in it restarts
-          every run of the block (_still_after). A banner's second preview under its sender's unchanged line restarts
-          the sender (a line's box holds its ascenders' room: the new preview need not touch the sender's pixels); a
-          header beside a turning promo with another left edge keeps its run. A line that came new to the band within
-          STILL_SIGN s of a sign, a detector's own line, and (PF4b, H1) a carried line or one inside a plate begin
-          their runs `signed` and keep the group rule. The age rule's assumption is the same one: no banner rests
-          OWN_AGE s unchanged.
+          but not alone in its block: lines stacked as one block of text (veil.blocks: a gap under STACK_GAP, and left
+          edges within STACK_EDGE or, PF4d, review PF4b Q2, heights within a factor STACK_SIZE) hold still as one, by the
+          block's youngest run, and a new or changed line in it restarts every run of the block (_still_after). A
+          banner's second preview under its sender's unchanged line restarts the sender (a line's box holds its
+          ascenders' room: the new preview need not touch the sender's pixels), right-aligned or not; a header beside a
+          turning promo with another left edge and a taller promo line keeps its run. A line that came new to the band
+          within STILL_SIGN s of a sign, a detector's own line, and (PF4b, H1) a carried line or one inside a plate begin
+          their runs `signed` and keep the group rule; (PF4d, Q1c, the lead's choice) so does a young line nothing
+          proved, of one size with a sign's own line and within SIGN_NEAR of its region: the layer takes it. The age
+          rule's assumption is the same one: no banner rests OWN_AGE s unchanged.
         - A layer over a line changes the pixels around it. So a line that holds still since a read proved it, or that
           proves alone, is not inside the appeared or the carried region (a promo's new lines next to a header neither
           cut it nor end its run); (PF4b, H1) inside a plate only a line proven since its run began is. The hit test's
@@ -14121,12 +14123,12 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
           picture around its box (a banner's line drawn into a field's box changes it).
         - (PF4b, H1; PF4c, the lead's release rule) The carry lets go of no line by its own stillness. It lets go of
           every line once the band below the status bar RETURNED to what it was before the carry's first sign
-          (ClientView.band_pre, veil.band_returned: the layer left) and then held still OWN_AGE s with no sign other
-          than the carry (`band_ref`; any other change begins no run: a banner that stays, a call's card, one that
-          slid in during the sign read and rests, the app's promo turning stay cut until the clock's SpringBoard word),
-          and of a line the app's own whole tree read says at its place (`tree`). Neither shows a line by itself: what
-          is not proven stays cut.
-          cut."""
+          (ClientView.band_pre, veil.band_returned: the layer left), (PF4d, review PF4b Q1) after it was seen unlike it
+          since that sign (ClientView.band_left: a read, or a stream frame against the frame at that read), and then
+          held still OWN_AGE s with no sign other than the carry (`band_ref`; any other change begins no run: a banner
+          that stays, a call's card, one that slid in during the sign read and rests, the app's promo turning stay cut
+          until the clock's SpringBoard word), and of a line the app's own whole tree read says at its place (`tree`).
+          Neither shows a line by itself: what is not proven stays cut."""
         screen = self.session.screen
         reach = veillib.band(screen)
         now = self._own_now()
@@ -14152,9 +14154,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         # (proven since the run began, or holding still OWN_AGE s with no sign at its coming: no picture detector's).
         # (PF4b, review PF4 H1, the lead's decision) stillness by age lifts a line out of the appeared and carried regions
         # only, never out of a plate found in this picture: there only a line proven since its run began stays steady
-        # (PF4b, review PF4 H2, the lead's decision) lines stacked as one block (veil.blocks: left edges within
-        # STACK_EDGE, a gap under STACK_GAP) hold still as one: a line is steady only while every line of its block
-        # holds still, by the block's youngest run, and none of them came with a sign
+        # (PF4b, review PF4 H2, the lead's decision) lines stacked as one block (veil.blocks: a gap under STACK_GAP, and
+        # left edges within STACK_EDGE or, PF4d, heights within STACK_SIZE) hold still as one: a line is steady only
+        # while every line of its block holds still, by the block's youngest run, and none of them came with a sign
         in_band_now = [line for line in listed if veillib.in_band(line, screen)]
         block_of = dict(zip((id(line) for line in in_band_now), veillib.blocks([tuple(line.rect) for line in in_band_now])))
         block_since: "dict[int, float]" = {}
@@ -14266,8 +14268,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                        and any(veillib.mark(line).digest == m.digest for m in before.veiled)]
             # (PF4b, review PF4 H1; PF4c, the lead's release rule) no line is let go by its own stillness. The carry lets
             # go of all once the band below the status bar RETURNED to what it was before the carry's first sign (the
-            # layer left) and then held still OWN_AGE s with no sign (band_ref: _still_after begins that run only at a
-            # return; any other change, a banner that stays or slid in and rests, never begins one); and of a line the
+            # layer left; PF4d: after a departure) and then held still OWN_AGE s with no sign (band_ref: _still_after
+            # begins that run only at such a return; any other change, a banner that stays or slid in and rests, a band
+            # that never left, never begins one); and of a line the
             # app's own whole tree read says at its
             # place, the picture there unchanged since (`tree`, _tree_shown: the app's top proven)
             letgo = [line for line in carried if self._tree_proves(line, tree)]

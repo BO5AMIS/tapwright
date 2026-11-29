@@ -221,14 +221,22 @@ Picture first, round 1. Runner 15 as before.
     a promo that turns every few seconds showed in 1 look of 10. Now a line that has held still 8 s is proven by
     itself whatever its neighbours do: the same words, its box within 4 pt, the picture 6 pt around its box alike, in
     reads at most 3 s apart, or further apart while the live stream's own frames (no picture is asked for) showed its
-    place still: at least one frame per 1.5 s of the gap, each alike around its box; too few frames or one unlike
-    frame and it starts again, as before. Lines stacked as one block of text (left edges within 4 pt, less than
-    12 pt between their boxes: a banner's sender over its preview) hold still as one: a new or changed line in the
-    block starts every line of it again, so a second message under an unchanged sender restarts the sender too (a
-    line's box holds its letters' room above and below, so the new preview need not touch the sender's own
-    pixels). The header beside the promo stands at another left edge and proves alone. A line that came new to the
-    band with a layer's sign (a banner's own lines), a line the carry holds and a line inside a banner's plate keep
-    the group rule, also after a pause between reads; a line that isn't holding still drawn into another's box (a
+    place still: at least one frame per 1.5 s of the gap, each alike around its box with the stream's frame at the
+    read (the newest when its picture was taken, at most 1.5 s old; round PF4d: not the first frame after it); no
+    frame at the read, too few frames, one unlike frame or one of another size or turned, and it starts again, as
+    before. Which app a frame shows can't be known from the stream: a line's run goes on across frames of another app
+    in front whose place there looks the same (not covered). Lines stacked as one block of text (less than 12 pt
+    between their boxes, and left edges within 4 pt or (round PF4d) heights within a factor 1.3: a banner's sender
+    over its preview, also a right-aligned preview under a name or one whose box starts after an emoji) hold still as
+    one: a new or changed line in the block starts every line of it again, so a second message under an unchanged
+    sender restarts the sender too (a line's box holds its letters' room above and below, so the new preview need not
+    touch the sender's own pixels). The header beside the promo stands at another left edge with a taller promo line,
+    and proves alone (the factor is to be measured on the phone). A line that came new to the band with a layer's sign
+    (a banner's own lines), a line the carry holds and a line inside a banner's plate keep the group rule, also after
+    a pause between reads; (round PF4d) a line younger than 8 s that nothing proved, of about one size (1.3) with a
+    sign's own line and within 40 pt of its region (for the carry: of a carried line), is taken into that layer, cut
+    and carried with it (a banner's sender beside a line of it the OCR read late), while a line proven before the sign
+    (the header already shown) is untouched; a line that isn't holding still drawn into another's box (a
     banner's line over a field) keeps that one from proving. A line that holds still since a read proved it, or that
     proves so, is in no region of text that appeared or of the carry: a promo's new lines beside a header no longer
     cut the header. Inside a banner's plate only a line proven since it began holding still stays shown: holding
@@ -239,8 +247,11 @@ Picture first, round 1. Runner 15 as before.
     it that weren't proven yet were taken for the layer's, and each later look that showed them carried the cut again;
     only the clock's SpringBoard word let go, and it never came on that screen. Now the carry lets go of every line
     once the band below the status bar is again what it was in the last picture before the carry's first sign (the
-    banner left; compared at the stream thumbnail's coarseness, 3 points to a pixel) and then held still 8 s with no
-    sign (between reads more than 3 s apart, witnessed by the stream's frames as above), and of a line the app's own
+    banner left; compared at the stream thumbnail's coarseness, 3 points to a pixel), after it was seen otherwise
+    since that sign (round PF4d: a return needs a departure, in a read or in a stream frame, compared with the
+    stream's frame at that last picture; the last picture before the sign is one with no sign and no line in the band
+    younger than 8 s, so a first look that may already show a banner nothing signed is none) and then held still 8 s
+    with no sign (between reads more than 3 s apart, witnessed by the stream's frames as above), and of a line the app's own
     whole tree read says at its place, the picture there unchanged since. No line is let go by its own stillness, and
     no other change of the band counts: a band that never changed since the sign (a banner that stays, a call's
     card, a timer's banner at rest), a banner that slid in during the read that found it and then rests, a banner
@@ -253,7 +264,10 @@ Picture first, round 1. Runner 15 as before.
     something shows a banner there: the hit test at the status bar's clock gives a frame (Notification or Control
     Center's whole screen lists nothing), a touch's hit test said "over" with a frame in the last 2 s, or the phone's
     own shot (about 50 ms) shows a banner's plate; and only when every line below the top band is one your last
-    answer from the picture of the app listed at the same place (within 4 pt, the same words). A banner shows that a
+    answer from the picture of the app listed at the same place (within 4 pt, the same words), and (round PF4d) every
+    line that answer listed below the band is read again there, at least one: a layer that hides the app and shows no
+    text below the band (a photo in an expanded notification, Control Center's tiles) is read from the tree. A banner
+    shows that a
     banner is there, not that only a banner is: anything else below the band (an expanded notification, Notification
     Center's cards, an alert's buttons), or no such answer before, and the tree is read as before (an alert gets its
     `Alert:` line, another app's screen is withheld). The top band is cut with its note, and the agent's record says
