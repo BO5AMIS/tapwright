@@ -246,6 +246,9 @@ NO_LONG: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_no_lon
 # the 8 s read stays for audit, explore, wait_for and `look {"elements": "all"}`, whose callers wait for it knowingly.
 # Unlike NO_LONG, the read budgets learn from such a read as from any
 LONG_READS: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_long_reads", default=True)
+# (CodeRabbit, PR #32) does this front question record its app for the next read's plan (Session.front_seen)? The short
+# read after a picture answer asks with it False: an app forward for a moment then must not plan a call's read
+FRONT_RECORDS: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_front_records", default=True)
 # (PF1b, review PF1 H4 option 1) the probe: a read of an app with no speed record yet, capped at this budget (ms), with no
 # long try, no read left unasked and no second read for another app. ReadBudget takes it as any short-budget read (a cut
 # below the normal budget isn't remembered; a whole one clears the app's cut memory). None: no cap
@@ -1957,7 +1960,8 @@ class Session:
         bundle, pid = value.get("b"), value.get("pid")
         if not isinstance(bundle, str) or not bundle or bundle == "unknown":
             return None
-        self.front_seen = (bundle, time.monotonic())  # (round G: the read after it is planned by this app)
+        if FRONT_RECORDS.get():  # (CodeRabbit, PR #32: the short read's own question plans nothing)
+            self.front_seen = (bundle, time.monotonic())  # (round G: the read after it is planned by this app)
         return bundle, pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
 
     async def _compact_tree(self, timeout: float, since: bool = True, budget_ms: int | None = None,
@@ -2094,12 +2098,15 @@ class Session:
         if self.tw_version >= FRONT_VERSION:
             # (PF1b, review PF1 M8) what is in front first (a few ms): another app that came forward meanwhile is never
             # read (in personal mode, an app that wasn't given)
+            records = FRONT_RECORDS.set(False)  # (CodeRabbit, PR #32: an app forward a moment plans no call's read)
             try:
                 front = await self.front_app()
             except (ConnectionLost, AppNotAnswering):
                 raise
             except Exception as e:  # noqa: BLE001 - no read, as when it names another app
                 return BonusRead(None, 0.0, f"front unknown ({type(e).__name__})")
+            finally:
+                FRONT_RECORDS.reset(records)
             if front is None or front[0] != bundle:
                 return BonusRead(None, 0.0, f"another app in front ({front[0] if front else 'unknown'})")
         normal = self.budgets.normal_ms

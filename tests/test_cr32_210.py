@@ -612,3 +612,23 @@ def test_the_banner_wait_asks_the_process_list_once_a_read_and_never_after_it(st
         assert asks[0] == reads[0], (asks, reads)  # (each read judged once; the log says the last verdict)
         assert time.monotonic() - began < 0.3 + 0.25
     run(go)
+
+
+# ==== minor session.py:2095: the short read's front question plans no later read ====
+
+def test_the_short_reads_front_question_records_no_app_for_read_planning():
+    from test_vision_200 import V9Runner
+
+    async def go():
+        s = session_module.Session(V9Runner())
+        s.sid, s.tw_version = "S", 11
+
+        async def call(method, path, timeout=None, once=False, **kwargs):
+            assert path == session_module.FRONT_PATH, path
+            return {"value": {"b": "com.example.other", "pid": 2}}
+        s._call = call
+        got = await s.bonus_tree(SHOP, 500, 1.0)
+        assert got.source is None and "another app in front" in got.why
+        assert s.front_seen is None  # (the planning of the next read is untouched)
+        assert await s.front_app() == ("com.example.other", 2) and s.front_seen[0] == "com.example.other"
+    run(go)
