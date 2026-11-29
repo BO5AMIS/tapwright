@@ -326,3 +326,67 @@ def test_H3_a_hit_frame_3_s_old_is_no_evidence_of_a_banner_now():
         await finish(stop, task)
         assert s.tree_reads() > trees, s.calls
     run(go)
+
+
+# ---- H1: a banner that stays; the carry's release rule ----
+
+def test_H1_a_band_unchanged_since_the_sign_keeps_the_carry_for_as_long_as_it_stays():
+    """The lead's release rule: a band that never changed since the last layer sign (a banner that stays, no plate, no
+    clock word) never begins the run the release waits on. 30 s of looks every 1.5 s: the "seen earlier" note in each."""
+    async def go():
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text = [LINES[0], *BELOW]
+        await d.run_tool("a", "look", NOSHOT)
+        later(d, STEP)
+        s.runner_text = [LINES[0], *BANNER, *BELOW]
+        await d.run_tool("a", "look", NOSHOT)
+        notes = []
+        for _ in range(20):
+            later(d, STEP)
+            r = await d.run_tool("a", "look", NOSHOT)
+            notes.append((daemon_module.VEIL_KEPT in r["text"], leaked(r["text"])))
+        await finish(stop, task)
+        assert all(kept and not leak for kept, leak in notes), notes
+    run(go)
+
+
+def test_H1_a_run_on_a_carried_line_begins_signed_after_a_pause():
+    """R1's mark: the carry holds the banner's lines; after 5 s with no read their runs begin again, signed."""
+    async def go():
+        s = DrawnSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text = [LINES[0], *BELOW]
+        await d.run_tool("a", "look", NOSHOT)
+        later(d, STEP)
+        s.runner_text = [LINES[0], *BANNER, *BELOW]
+        await d.run_tool("a", "look", NOSHOT)
+        later(d, 5.0)
+        await d.run_tool("a", "look", NOSHOT)
+        runs = d.control.client("a").still_top[SHOP]
+        await finish(stop, task)
+        banner_runs = [e for e in runs if e.mark.rect[1] < 140 and e.mark.rect[1] > 50]
+        assert banner_runs and all(e.signed for e in banner_runs), runs
+    run(go)
+
+
+def test_H1_a_carried_line_the_apps_own_tree_says_at_its_place_is_let_go():
+    """The other release: a whole tree read of the app (its words at their place, the picture there unchanged since:
+    _tree_shown) proves a carried line the app's own; the carry lets go of it."""
+    d = make(DrawnSession())
+    from tapwright import ui, veil as veillib
+    from tapwright.daemon import PictureSeen
+    promo = ocr.Seen("Fresh deals daily", (20.0, 160.0, 200.0, 20.0), 1.0)
+    lines = [promo, *BELOW]
+    pic = jpeg(drawn([line for line in lines if line.rect[1] >= 50]))
+    layer = veillib.Veil(None, "appeared", reach=veillib.TOP_BAND)
+    before = PictureSeen(SHOP, {f"o{n}": line for n, line in enumerate(BELOW, 1)}, 0,
+                         veillib.marks([promo, *BELOW]), layer, (veillib.mark(promo),), frozenset(), 0.0)
+    held = d._veil(lines, pic, before)
+    assert held.why == "carried" and held.covers(promo.rect)
+    said = ((veillib.digest(ui.norm_text(promo.text)), (18.0, 158.0, 204.0, 24.0)),)
+    got = d._veil(lines, pic, before, tree=said)
+    assert got.why != "carried" and not got.covers(promo.rect), got
+    assert veillib.mark(promo).digest in {m.digest for m in got.judged.released}
