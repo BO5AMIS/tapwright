@@ -443,3 +443,25 @@ def test_the_row_rule_never_takes_a_switch_whose_track_misses_the_aimed_rows_mid
         assert got[0] == "ok" and "tap" in s.calls and s.tree_reads() == before, got
         await finish(stop, task)
     run(go)
+
+
+# ==== minor switchlook.py:83: two switches in one column, 44 pt apart, are two tracks ====
+
+def test_two_switches_one_above_the_other_are_found_apart():
+    from PIL import Image, ImageDraw
+    from test_picture_first_210c import GREEN, WHITE
+    from tapwright import switchlook
+
+    img = Image.new("RGB", (400, 800), WHITE)
+    draw = ImageDraw.Draw(img)
+    for top in (206, 250):
+        draw.rounded_rectangle((330, top, 381, top + 31), radius=15, fill=GREEN)
+        draw.ellipse((352, top + 2, 379, top + 29), fill=WHITE)
+    lower = switchlook.pills(img, 265.5)
+    upper = switchlook.pills(img, 221.5)
+    assert len(lower) == 1 and abs(lower[0][1] - 250) <= 1, lower
+    assert len(upper) == 1 and abs(upper[0][1] - 206) <= 1, upper
+    alone = Image.new("RGB", (400, 800), WHITE)
+    ImageDraw.Draw(alone).rounded_rectangle((330, 250, 381, 281), radius=15, fill=GREEN)
+    ImageDraw.Draw(alone).ellipse((352, 252, 379, 279), fill=WHITE)
+    assert len(switchlook.pills(alone, 265.5)) == 1  # (one switch alone: as before)

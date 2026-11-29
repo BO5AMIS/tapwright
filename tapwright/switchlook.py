@@ -16,6 +16,7 @@ PILL_ASPECT = (1.3, 2.6)  # its width over its height
 PILL_FILL = 0.45  # the share of its box that is green (the knob covers a third; a green word's strokes much less)
 ROW_REACH = 24.0  # points between a row's middle (the agent's point) and its switch's middle
 COLUMN_GAP = 3  # columns with no green inside one pill (the knob's edge)
+ROW_GAP = 2  # (CodeRabbit, PR #32) rows with no green between two tracks in the same columns
 # (PF3b, review PF3 finding 1) an on switch's knob: a white disc at one end of the track (the inner square of its place
 # KNOB_WHITE bright, at least KNOB_BRIGHT grey), and the rest of the track KNOB_GREEN green. A green button or badge of a
 # switch's size has a word in its middle, no knob
@@ -79,11 +80,7 @@ def pills(img: "Image.Image | None", y: float, reach: float = ROW_REACH,
                 start = gap = None
     texts = [(lx + lw / 2, ly + lh / 2) for lx, ly, lw, lh in lines]
     found: list[Rect] = []
-    for x0, x1 in runs:
-        box = mask.crop((x0, 0, x1, mask.height)).getbbox()
-        if box is None:
-            continue
-        left, upper, right, lower = x0 + box[0], box[1], x0 + box[2], box[3]
+    for left, upper, right, lower in _tracks(mask, runs):
         w, h = right - left, lower - upper
         if not (PILL_W[0] <= w <= PILL_W[1] and PILL_H[0] <= h <= PILL_H[1] and PILL_ASPECT[0] <= w / h <= PILL_ASPECT[1]):
             continue
@@ -96,6 +93,29 @@ def pills(img: "Image.Image | None", y: float, reach: float = ROW_REACH,
             continue
         found.append(rect)
     return found
+
+
+def _tracks(mask: "Image.Image", runs: "list[tuple[int, int]]") -> "list[tuple[int, int, int, int]]":
+    """(CodeRabbit, PR #32) The boxes (left, upper, right, lower) of the green in each run of columns, split where rows
+    with no green lie between (ROW_GAP of them): two switches one above the other in the same columns (rows 44 pt
+    apart) are two tracks, never one box too tall for a switch."""
+    boxes: "list[tuple[int, int, int, int]]" = []
+    for x0, x1 in runs:
+        part = mask.crop((x0, 0, x1, mask.height))
+        rows = part.resize((1, part.height), Image.BOX).tobytes()
+        start = gap = None
+        for y, value in enumerate([*rows, 0]):
+            if value > 0:
+                start = y if start is None else start
+                gap = None
+            elif start is not None:
+                gap = y if gap is None else gap
+                if y - gap >= ROW_GAP or y == len(rows):
+                    box = part.crop((0, start, part.width, gap)).getbbox()
+                    if box is not None:
+                        boxes.append((x0 + box[0], start + box[1], x0 + box[2], start + box[3]))
+                    start = gap = None
+    return boxes
 
 
 def knob(img: "Image.Image", rect: Rect) -> str | None:
