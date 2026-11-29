@@ -541,7 +541,14 @@ def test_a_look_false_action_ends_the_picture_view(quick_bonus):
         d = make(s)
         stop, task = await started(d)
         await d.run_tool("a", "look", {"screenshot": False})
-        d._bonus_off[SHOP] = (10 ** 9, daemon_module.BONUS_OFF)  # (proven slow: on its picture view an id is not_found)
+        d._bonus_off[SHOP] = (10 ** 9, daemon_module.BONUS_OFF)
+        # (CodeRabbit, PR #32) proven slow (a read at the normal budget was cut): on its picture view an id is not_found
+        # without a read, as the control shows; the stopped short reads alone prove nothing of it
+        s.speed.note(SHOP, False, 3000.0, normal=True)
+        assert s.speed.proven_slow(SHOP)
+        with pytest.raises(Refused) as e:
+            await d.run_tool("a", "tap", {"target": {"id": "groceries"}, "look": False})
+        assert e.value.code == "not_found"
         r = await d.run_tool("a", "run", {"steps": [{"tool": "tap", "target": {"x": 72, "y": 250}},
                                                     {"tool": "tap", "target": {"id": "groceries"}}]})
         assert r["text"].startswith("Ran 2 of 2 steps")
