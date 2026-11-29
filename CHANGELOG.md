@@ -45,12 +45,17 @@ Picture first, round 1. Runner 15 as before.
     and never a tree that held SpringBoard's banner) or of the short read after a picture answer while the screen is
     still the one it was read on (not one that held SpringBoard's banner). Its label, value (never a password field's)
     or placeholder says the line's words whole, or one line of it does (a label with line breaks), never a part of a
-    longer label; and its frame holds the line's whole box. Only keyed digests of those words are kept, never the words;
+    longer label; and its frame holds the line's whole box. Only keyed digests of those words are kept, never the words,
+    and only those of the app's latest whole tree answer, until any action (round PF2f: words of an earlier screen prove
+    nothing on a later one);
   - the age rule: the same text at the same place seen in every one of your reads of this app from its first sighting,
     8 s or more before, with no sign of a system layer, and proven as a group: a line with a line of the band within
     40 pt of it that isn't proven is not proven either (a second banner of the same sender brings a new preview under
     the old sender's line: both are cut, and the sender's line is seen anew with it). One letter read otherwise, on a
-    line of 6 characters or more, doesn't restart it (the misread itself shows once it is read again). Reads that are no
+    line of 6 characters or more, doesn't end the sighting, but each reading ages by itself (round PF2f): a reading
+    proves only 8 s after its own first sighting, so a title misread once shows again when read right, and a second
+    banner one letter from the first ("4 new messages" after "3 new messages") is new words that wait their own 8 s.
+    Reads that are no
     answers count: `wait_for` and a step's `expect` polls, `back`'s and a `{text}` touch's reads; an answer read from
     the app's whole tree counts too (a sighting lasts across it only where its elements say the line). 8 s is one
     constant with the carry's 8 s, a hit test's 8 s and the touches' banner wait. Another agent's reads prove nothing
@@ -73,7 +78,9 @@ Picture first, round 1. Runner 15 as before.
   picture the text was read from (the runner sends both in one request), never on a stream frame from another moment:
   - the hit test at the status bar's clock, asked at most once a call (never in `wait_for`'s or the keyboard's polls,
     not while the runner waits on the app, not in landscape, and for 5 minutes not of an app whose own element answered
-    at the clock point in a whole picture read of it, the front route naming it: its status bar is hidden; another
+    at the clock point in a whole picture read of it, the front route naming it: its status bar is hidden (only that
+    answer marks it, a read that asks nothing never renews it, and a read of the app that shows the status bar's own
+    time ends it at once); another
     process's element there, Spotlight's or Siri's, marks no app, nor does a slow "no element answered", which a layer
     coming in over a slow app gives too). SpringBoard's whole screen there is Notification or Control Center; a timer's,
     an alarm's, a call's or a banner's frame there is cut with the band, and keeps being cut down to its bottom while
@@ -104,10 +111,13 @@ Picture first, round 1. Runner 15 as before.
   text (the typed check reads only what is shown), and nothing of their words is kept (only a keyed digest, its length
   and the place). A `wait_for {gone}` text, or a step's `if`, while lines are cut can't be told (the time runs out as
   `timeout`, never `Done`); a `wait_for` for a new screen's title that no element says ends once the age rule proves
-  it, so give it more than 8 s; a step's `expect` on a text with no timeout of its own waits 9 s, not 2, while your
-  view is a slow app's picture (its note says so when it waited past 2 s). `back` whose corner control isn't proven
+  it, so give it more than 8 s; a step's `expect` on a text with no timeout of its own waits up to 9 s, not 2, while
+  your view is a slow app's picture and a poll had lines cut (else it ends at its 2 s; its note says so when it waited
+  past 2 s). `back` whose corner control isn't proven
   yet says so (`unproven`), not that the screen has none. The answer says which: `Note: a notification or a system
-  panel covers the top of the screen …` when a sign found a layer, `Note: Notification Center, Control Center or the lock screen covers the app …`
+  panel covers the top of the screen …` when a sign found a layer now, `Note: a notification or a system layer seen
+  earlier is still taken to cover the top of the screen: the phone hasn't said it left …` while a layer found earlier
+  is kept (a hit frame's, carried lines, SpringBoard's banner in a tree: waiting alone may not end it), `Note: Notification Center, Control Center or the lock screen covers the app …`
   (no line listed, the picture all black), or one of the proof notes above. The picture an answer made from the picture
   sends is that capture with the cut painted black (the lines proven the app's own keep their pixels); a cut-short
   look's (`ocr: true` too) is the capture its text was read from, painted the same way, never the stream's frame from
@@ -116,15 +126,16 @@ Picture first, round 1. Runner 15 as before.
   your last answer's layer and the whole band; a picture whose sides don't run the screen's way is painted whole. A fast
   app's picture (read from its tree) is painted too while a sign stands: a hit test's "over" of the last 8 s (its frame,
   else the band), or SpringBoard's banner in the tree or over the app as it was read (the band); and, with no sign, a
-  banner's plate found in that picture itself (its box). The live view to the
+  banner's plate found in that picture itself (its box); a layer kept across answers read from the tree is painted on
+  their pictures too (the band, down to its bottom). The live view to the
   person is not changed. An `o` ref a layer covers now is refused `covered`; a `{text}` not shown while lines are cut is
   `not_found` with the same words whether or not they hold it.
   Not covered: a banner no sign sees that stays 8 s or more at the same place (a persistent banner, one the person
   holds, an ordinary banner over an app where its plate isn't found, a call's banner while no clock word comes:
   landscape, a held runner, an app whose status bar is hidden) shows from the read 8 s after its first; two banners of
   one sender whose lines are all alike, or a one-line banner that repeats the last, at the same place, with no read
-  between that missed them; a line one letter from a line that stayed at its place takes on that line's age (a count
-  changing by one digit); a banner's one read line about a title's size in the box of a title you touched, on a screen
+  between that missed them; a banner whose sender line sits in the frame of an element that says the sender's name,
+  read from the app's tree on that same screen with no action since (a conversation's header); a banner's one read line about a title's size in the box of a title you touched, on a screen
   that stayed, shows as your touch's change; a layer's line carried as such, a hit frame's layer and the band after
   SpringBoard's banner in a tree stay cut while no clock word comes (landscape, a runner held, an app whose status bar
   is hidden), also over the app's own text, for as long as that lasts; a tall layer's text below the band with no hit
