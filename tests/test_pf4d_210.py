@@ -10,7 +10,7 @@ from test_daemon import finish, make, started
 from test_picture_first_210 import LINES, SHOP
 from test_pf4_210 import AGE, HEADER, PROMO, STEP, DrawnSession, ShotSession, later
 from test_pf4b_210 import _screen
-from test_slow_readable_203 import state  # noqa: F401 - the fixture
+import test_slow_readable_203
 from test_veil_210 import BANNER, BELOW, picture
 from test_veil_210b import NOSHOT, leaked
 
@@ -18,6 +18,8 @@ from tapwright import daemon as daemon_module
 from tapwright import ocr
 from tapwright import veil as veillib
 from tapwright.session import FRONT_OVER, Front
+
+state = test_slow_readable_203.state  # (the fixture)
 
 
 def run(go):
