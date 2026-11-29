@@ -304,6 +304,11 @@ TARGET_MOVED = ("the target moved while the touch waited for it to stand still: 
 # (2.0.4 part 4, last review M1) a whole read after the wait has nothing of the target's role at its place, nor elsewhere
 TARGET_GONE = ("the target is gone: a read after the wait for it to stand still doesn't have it any more. The touch wasn't "
                "made (a scroll or keyboard close on the way may have been); look again.")
+# (CodeRabbit, PR #32) the element at the target's frame after the wait, with no identifier, says other words than the
+# target did (digits aside: a ticking timer or count is the same control): nothing proves it is the control aimed at
+TARGET_CHANGED = ("the target changed while the touch waited for it to stand still: a read after the wait has another "
+                  "control at its place{where}. The touch wasn't made (a scroll or keyboard close on the way may have "
+                  "been); look again, then aim again.")
 NOTE_MOVING = ("Note: the target was still moving when the {touch} went out, so the app may not have taken it yet. If "
                "nothing happened, {touch} it once more.")
 NOTE_CAPPED = ("the screen was still changing after {cap:g} s (an animation or video); "
@@ -1296,6 +1301,12 @@ _KEY_ROWS = ("qwertyuiop", "asdfghjkl", "zxcvbnm", "qwertzuiop", "azertyuiop", "
 _KEY_WORDS = frozenset({"space", "return", "go", "search", "done", "next", "send", "join", "123", "abc", "مسافة"})
 _BULLETS = "•●∙·*⚫"
 _SECURE_DOTS = _BULLETS + "."  # (part 3, M1: Vision reads a password's dots as full stops too)
+
+
+def _no_digits(text: str) -> str:
+    """(CodeRabbit, PR #32) A label in the screen's words with its digits left out: a timer's "Stop 0:12" and "Stop 0:13"
+    are one control's label ticking; "Save" and "Delete" are not."""
+    return "".join(c for c in ui.norm_text(text) if not c.isdigit())
 
 
 def _bare(text: str) -> str:
@@ -11974,6 +11985,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return e.role == was.role and (not was.identifier or e.identifier == was.identifier)
         here = next((e for e in items if kin(e) and ui._same_rect(e.rect, was.rect)), None)
         if here is not None:
+            if not was.identifier and _no_digits(here.label) != _no_digits(was.label):
+                # (CodeRabbit, PR #32) role and frame alone are no identity: "Save" whose place now holds "Delete" is
+                # another control. Only digits may change in place with no identifier (a timer, a count ticking)
+                raise Refused("stale", TARGET_CHANGED.format(where=f" ({here.ref})"))
             ticked = (here.label, here.value) != (was.label, was.value)
             # (CodeRabbit, PR #31 follow-up) always by the found element's own ref: the agent's label or text may now
             # name another control (this one's label changed in place, another took the old one)

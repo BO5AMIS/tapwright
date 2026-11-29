@@ -115,3 +115,28 @@ def test_a_scroll_to_an_id_on_a_picture_view_goes_by_the_tree(target, by_picture
             daemon_module._PICTURED.reset(token)
         assert went == ["picture" if by_picture else "tree"]
     run(go)
+
+
+# ==== 4733607763: after the wait for a moving target, role and frame alone never retarget a touch ====
+
+def test_a_target_with_no_id_whose_place_now_holds_another_control_is_refused():
+    from test_204b import _steady_daemon
+    from test_204d import OTHER_RECT, STOP_RECT, _waits_then
+    from tapwright.session import Refused
+
+    async def go():
+        d, s = _steady_daemon()
+        s.tree = [button("e1", "Save", rect=STOP_RECT), button("e2", "Other", rect=OTHER_RECT)]
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        _waits_then(d, s, [button("e1", "Delete", rect=STOP_RECT), button("e2", "Other", rect=OTHER_RECT)])
+        for target in ({"ref": "e1"}, {"label": "Save"}):
+            with pytest.raises(Refused) as e:
+                await d.run_tool("a", "tap", {"target": target, "look": False})
+            assert e.value.code == "stale" and "changed while the touch waited" in str(e.value)
+            s.tree = [button("e1", "Save", rect=STOP_RECT), button("e2", "Other", rect=OTHER_RECT)]
+            await d.run_tool("a", "look", {"screenshot": False})
+            _waits_then(d, s, [button("e1", "Delete", rect=STOP_RECT), button("e2", "Other", rect=OTHER_RECT)])
+        assert s.tap_points == []
+        await finish(stop, task)
+    run(go)
