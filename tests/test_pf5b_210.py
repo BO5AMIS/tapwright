@@ -245,3 +245,44 @@ def test_L2_one_miss_at_s2a4s_pace_keeps_the_age(monkeypatch):
 
 def test_L2_the_bound_is_two_reads_and_two_gaps():
     assert veil.STILL_MISSES == 2 and veil.STILL_DROPOUT == veil.STILL_MISSES * veil.STILL_GAP
+
+
+# ==== re-check L3: the timer path after an answer that read no text keeps a lookalike line's letters out ====
+
+def test_L3_after_an_unread_answer_a_lookalike_line_under_a_timer_is_never_listed_by_its_own_words():
+    """The last answer read no text (its lines empty; the answer before it is the base): the timer path's bound must
+    not take a line the one-letter tolerance accepts against that base as the app's, since no words the agent was shown
+    replaced its own. Made-up words."""
+    async def go():
+        s = ShotSession()
+        d = make(s)
+        stop, task = await started(d)
+        mine = ocr.Seen("Meet Sam at five", (24.0, 330.0, 200.0, 20.0), 1.0)
+        theirs = ocr.Seen("Meet Sal at five", (24.0, 330.0, 200.0, 20.0), 1.0)
+        s.runner_text, s.runner_picture = [LINES[0], *BELOW, mine], picture(plate=False)
+        await d.run_tool("a", "look", NOSHOT)
+        s.runner_text = session_module.Unanswered("no answer")
+        await d.run_tool("a", "look", NOSHOT)
+        s.clock_said = (session_module.BANNER_OVER, TIMER_FRAME)
+        s.runner_text = [LINES[0], *PILL, *BELOW, theirs]
+        r = await d.run_tool("a", "look", NOSHOT)
+        await finish(stop, task)
+        assert "Sal" not in r["text"], r["text"]
+    run(go)
+
+
+def test_L3_guard_with_the_last_answer_read_the_shown_words_are_listed():
+    async def go():
+        s = ShotSession()
+        d = make(s)
+        stop, task = await started(d)
+        mine = ocr.Seen("Meet Sam at five", (24.0, 330.0, 200.0, 20.0), 1.0)
+        theirs = ocr.Seen("Meet Sal at five", (24.0, 330.0, 200.0, 20.0), 1.0)
+        s.runner_text, s.runner_picture = [LINES[0], *BELOW, mine], picture(plate=False)
+        await d.run_tool("a", "look", NOSHOT)
+        s.clock_said = (session_module.BANNER_OVER, TIMER_FRAME)
+        s.runner_text = [LINES[0], *PILL, *BELOW, theirs]
+        r = await d.run_tool("a", "look", NOSHOT)
+        await finish(stop, task)
+        assert "Sal" not in r["text"] and "Meet Sam at five" in r["text"], r["text"]
+    run(go)

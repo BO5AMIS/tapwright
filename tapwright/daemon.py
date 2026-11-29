@@ -13352,7 +13352,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     trace.note("over", unknown)
                     return None  # (PF4b, review PF4 H3: something below the band the agent wasn't shown: the tree's)
                 seen = self._read_again_words(view, before.app, seen)  # (PF5b, L1: the words the agent was shown)
-                said =clock if isinstance(clock, tuple) and clock and clock[0] == session_module.BANNER_OVER else (
+                said = clock if isinstance(clock, tuple) and clock and clock[0] == session_module.BANNER_OVER else (
                     session_module.BANNER_OVER, None)
                 # (PF5) a line across the band's edge is the band's: cut whole with it, the picture painted to its bottom
                 return PictureRead(session_module.Front(session_module.FRONT_OVER, before.app),
@@ -14537,7 +14537,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         known = list((before.base if before.base is not None else before.lines).values())
         inside = [line for line in listed if not veillib.in_band(line, screen) and line.center[1] <= bottom
                   and x <= line.center[0] <= x + w]
-        again = [line for line in inside if any(self._over_same(old, line) for old in known)]
+        # (PF5b re-check L3) the same words exactly: a line the one-letter tolerance accepted was given the words the
+        # agent was shown (_read_again_words) before this; one it wasn't (its reference another answer) is not the app's
+        again = [line for line in inside
+                 if any(ui.norm_text(old.text) == ui.norm_text(line.text) and self._over_same(old, line) for old in known)]
         if not again:
             return box
         first = min(line.rect[1] for line in again)
