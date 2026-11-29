@@ -724,14 +724,17 @@ class OwnLine:
 class StillWatch:
     """(2.1.0 round PF4b, review PF4 H4, the lead's decision) The live stream's witness of one run between two reads:
     the place watched (`rect`, points; `pad` around it), the read it starts from (`since`, the sightings' clock), the
-    thumb of the place in the first frame looked at after it (`ref`), when the first and the last frames were looked
-    at, the longest step between two of them, and whether any frame there was unlike the first (`broken`; also when a
-    frame couldn't be compared, or was private). Mutable: Daemon._witness_frame fills it as frames arrive; nothing of
-    a line's words is in it."""
+    thumb of the place in the frame at that read (`ref`; PF4d, review PF4b Q4: the stream's frame nearest the read's
+    capture, at or just before it, TextRead.frame; and that frame's thumb size, `size`), when the first and the last
+    frames after the read were looked at, the longest step between two of them, and whether any frame there was unlike
+    the read's (`broken`; also when a frame couldn't be compared, was private, or of another size or orientation, and
+    from the start when no frame came at the read). Mutable: Daemon._witness_frame fills it as frames arrive; nothing
+    of a line's words is in it."""
     rect: "tuple[float, float, float, float]"
     since: float
     pad: float = veillib.STILL_PAD
     ref: "Image.Image | None" = None
+    size: "tuple[int, int] | None" = None
     first: "float | None" = None
     last: "float | None" = None
     most: float = 0.0
@@ -851,12 +854,16 @@ class TextRead(list):
     `clock`, the hit test's word at the status bar's clock in the same turn (Session.clock_layer; None: not asked)."""
     picture: "bytes | None" = None
     clock: "tuple[str, list | None] | None" = None
+    # (2.1.0 round PF4d, review PF4b Q4) the live stream's frame nearest the capture: the newest when the capture was
+    # asked (at or just before it; Daemon._frame_at_read), None when no frame came in the last WITNESS_EVERY s. What
+    # the stream's witness compares every later frame with
+    frame: "Frame | None" = None
 
     @classmethod
     def of(cls, lines: "Iterable[ocr.Seen]", picture: "bytes | None" = None,
-           clock: "tuple[str, list | None] | None" = None) -> "TextRead":
+           clock: "tuple[str, list | None] | None" = None, frame: "Frame | None" = None) -> "TextRead":
         read = cls(lines)
-        read.picture, read.clock = picture, clock
+        read.picture, read.clock, read.frame = picture, clock, frame
         return read
 
 
@@ -2158,6 +2165,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         self.hub = FrameHub()
         # (2.1.0 round PF4b, H4) the still tracker's witness between reads: the stream's own frames, as they arrive
         self._witness_at = float("-inf")
+        # (PF4d, review PF4b Q4) the newest stream frame and when it came (the sightings' clock): the frame at a read
+        self._frame_last: "tuple[float, Frame] | None" = None
         self.hub.watchers.append(self._witness_frame)
         self.pump = StreamPump(self._open_stream, self.hub, linger=stream_linger, retry=stream_retry, log=log,
                                suspended=self._fed_by_video)
@@ -8449,8 +8458,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         async def runner_read() -> TextRead:
             if not layer:
                 return TextRead.of(await self.session.read_text(level))
+            at_read = self._frame_at_read()
             seen, picture = await self._text_and_capture(level, self._veil_width())
-            return TextRead.of(seen, picture, await self._clock_word() if clock else None)
+            return TextRead.of(seen, picture, await self._clock_word() if clock else None, at_read)
 
         async def through(fn):
             return await (self._read(fn) if queued else fn())
@@ -8469,7 +8479,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 return seen, ""
         if not ocr.available():
             return TextRead.of([]), (f"{failed}, and " if failed else "no text read from the picture: ") + ocr.INSTALL
-        frame, asked = self.hub.latest, self.hub.mono()
+        frame, asked, at_read = self.hub.latest, self.hub.mono(), self._frame_at_read()
         if frame is not None and self.hub.now_ms() - frame.at <= FRESH_FRAME * 1000:
             if self.frame_private(frame):
                 raise Refused("busy", UNLOCK_BUSY)
@@ -8487,7 +8497,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 raise Refused("busy", UNLOCK_BUSY)
         try:
             lines = await asyncio.to_thread(ocr.read, picture, self.session.screen)
-            return TextRead.of(lines, picture if layer else None), ""
+            return TextRead.of(lines, picture if layer else None, frame=at_read), ""
         except Exception as e:  # noqa: BLE001 - a broken install: the look is still the answer
             if not failed and not implicit:
                 raise
@@ -8518,8 +8528,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         asked = self.hub.mono()
 
         async def both() -> TextRead:
+            at_read = self._frame_at_read()
             seen, picture = await self.session.read_text_and_picture("accurate", max(width, self._veil_width()))
-            return TextRead.of(seen, picture, await self._clock_word())
+            return TextRead.of(seen, picture, await self._clock_word(), at_read)
         try:
             seen = await self._read(both)
         except Refused:
@@ -13198,7 +13209,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             early = await self._clock_word(before.app) if over else None
             if over and not await self._banner_shows(early):
                 return None
-            asked = self.hub.mono()
+            asked, at_read = self.hub.mono(), self._frame_at_read()
             limit = session_module.OCR_LIMIT.set(PICTURE_LIMIT)
             try:
                 seen, picture = await self._text_and_capture("accurate", max(width or 0, self._veil_width()))
@@ -13239,7 +13250,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 said = clock if isinstance(clock, tuple) and clock and clock[0] == session_module.BANNER_OVER else (
                     session_module.BANNER_OVER, None)
                 return PictureRead(session_module.Front(session_module.FRONT_OVER, before.app),
-                                   TextRead.of(seen, picture, said), False)
+                                   TextRead.of(seen, picture, said, at_read), False)
             agreed = self._front_agreed(before, after, before.app)
             if agreed is None or agreed.kind != session_module.FRONT_APP or agreed.app != before.app:
                 return None
@@ -13248,7 +13259,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 # that didn't mark it and shows the status bar's own time ends the mark)
                 if not self._clock_hidden_mark(before.app):
                     self._clock_shown(before.app, seen)
-            return PictureRead(agreed, TextRead.of(seen, picture, clock), False)
+            return PictureRead(agreed, TextRead.of(seen, picture, clock, at_read), False)
         return await self._read(turn)
 
     def _veil_width(self) -> int:
@@ -13407,7 +13418,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         # expect, back's or a {text} touch's read) is a read of the chain too (decision 1): a sighting where it shows the
         # line, and the end of one where it doesn't
         self._own_after(view, bundle, lines, found, before, judged=picture is not None)
-        self._still_after(view, bundle, lines, found)
+        self._still_after(view, bundle, lines, found, seen.frame if isinstance(seen, TextRead) else None)
         return self._judged_used(found)
 
     def _still_inputs(self, view, bundle: "str | None") -> dict:
@@ -13419,7 +13430,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         return {"stills": stills.get(bundle, ()) if isinstance(stills, dict) else (),
                 "band_ref": band.get(bundle) if isinstance(band, dict) else None}
 
-    def _still_after(self, view, bundle: "str | None", listed: "list[ocr.Seen]", found: "veillib.Veil | None") -> None:
+    def _still_after(self, view, bundle: "str | None", listed: "list[ocr.Seen]", found: "veillib.Veil | None",
+                     frame: "Frame | None" = None) -> None:
         """(2.1.0 round PF4, findings 1 and 3) What a read teaches of the lines holding still at the top (per agent, per
         app; StillLine). Judged on the read's own capture only (`found.judged`): a run goes on where the line shows the
         same words, its box within STILL_BOX points and the picture STILL_PAD around it alike, at most STILL_GAP s after
@@ -13427,7 +13439,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         the band within STILL_SIGN s of a sign, or a detector holds it). A read judged on no capture ends every run of
         the app, a whole layer every run of every app (as the sightings, decision 1). The band below the status bar has
         one run too: it begins anew at each read where it changed or a sign other than the carry was found, and while
-        the carry holds only at a read where it returned to the band before the carry's first sign (PF4c)."""
+        the carry holds only at a read where it returned to the band before the carry's first sign (PF4c), after it
+        left it (PF4d). `frame`: the stream's frame at this read (TextRead.frame): every place watched until the next
+        read is compared with it (PF4d, review PF4b Q4); None: no witness."""
         if view is None or bundle is None:
             return
         for name in ("still_top", "band_still", "sign_at"):
@@ -13501,35 +13515,56 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     renewed = StillLine(dataclasses.replace(e.mark, rect=tuple(line.rect)), picture, now, now,
                                         e.signed, False)
                     out[out.index(e)] = renewed
-        # (PF4b, H4) each run's place is watched on the stream's frames from this read to the next
-        view.still_top[bundle] = tuple(dataclasses.replace(e, watch=StillWatch(tuple(e.mark.rect), now))
+        # (PF4b, H4) each run's place is watched on the stream's frames from this read to the next; (PF4d, Q4) against
+        # the frame at this read
+        at_read = self._witness_thumb(frame)
+        view.still_top[bundle] = tuple(dataclasses.replace(e, watch=self._watch(tuple(e.mark.rect), now, at_read))
                                        for e in out[:OWN_KEEP])
         reach = veillib.band(screen)
         was = view.band_still.get(bundle)
         # (PF4c, the lead's decision) the band before the carry's first sign: while no sign, each read's band; at the
         # first sign it is kept as it was (the last picture before the sign; None when there was none) until a read
-        # finds no sign again
+        # finds no sign again. (PF4d, review PF4b Q1, the lead's decision) Only a read with no line younger than OWN_AGE
+        # in the band is a "before" (every line of it held still that long, or there is none): a read that may already
+        # show a banner nothing signed (the first look at a screen) leaves the older "before", or none
         thumb = veillib.band_thumb(judged.top, STATUS_BAR, reach)
         pre = self._band_pre(view, bundle)
+        young = (len(pairs) < sum(1 for line in listed if veillib.in_band(line, screen))
+                 or any(now - e.since < OWN_AGE for e in out))
         if not judged.signed:
-            view.band_pre[bundle] = (False, thumb)
+            view.band_pre[bundle] = (False, (pre[1] if pre is not None else None) if young else thumb)
+            if not young or pre is None:
+                # (PF4d, Q1) and the stream's frame at that read, cut to the band: what a frame between reads is
+                # compared with for a departure (stream thumbs with stream thumbs, as the witness compares)
+                self._band_pre_frame(view)[bundle] = (
+                    self._witness_patch(at_read, (0.0, float(STATUS_BAR), float(screen[0]), reach - STATUS_BAR), 0.0)
+                    if at_read is not None and not young else None)
         elif not (isinstance(pre, tuple) and pre[0]):
             view.band_pre[bundle] = (True, pre[1] if isinstance(pre, tuple) else None)
         before_sign = view.band_pre[bundle][1]
+        # (PF4d, review PF4b Q1, the lead's decision) a return needs a departure: the band seen UNLIKE that "before" at
+        # a read (here) or in a stream frame (_witness_frame) since the carry's first sign. A band that was never unlike
+        # it never left (a banner already in the "before", its words missed then and read now)
+        left = self._band_left(view)
+        returned = veillib.band_returned(before_sign, thumb, ALIKE_TOLERANCE)
+        if not judged.signed:
+            left[bundle] = False
+        elif not returned:
+            left[bundle] = True
         # (PF4b, review PF4 H1; PF4c, the lead's release rule) (picture, since, last): `since` None while the carry
         # holds and the band is not again what it was before the carry's first sign (a banner that stays, a call's
         # card, a banner that slid in during the sign read and rests, the app's promo turning: no run begins); a read
-        # that finds the band RETURNED, with no sign but the carry, begins the run the carry's release waits on
-        # (OWN_AGE s still, no such sign). No picture before the sign kept: no run. (PF4b, H4: the 4th, the stream's
-        # witness of the band from this read to the next)
-        watch = StillWatch((0.0, float(STATUS_BAR), float(screen[0]), reach - STATUS_BAR), now, pad=0.0)
+        # that finds the band RETURNED, after it left (PF4d), with no sign but the carry, begins the run the carry's
+        # release waits on (OWN_AGE s still, no such sign). No picture before the sign kept: no run. (PF4b, H4: the
+        # 4th, the stream's witness of the band from this read to the next)
+        watch = self._watch((0.0, float(STATUS_BAR), float(screen[0]), reach - STATUS_BAR), now, at_read, pad=0.0)
         goes_on = (isinstance(was, tuple) and was[1] is not None and self._band_holds(was, now)
                    and veillib.band_alike(was[0], judged.top, STATUS_BAR, reach))
         if judged.loud:
             view.band_still[bundle] = (judged.top, None, now, watch)
         elif judged.signed:
-            returned = veillib.band_returned(before_sign, thumb, ALIKE_TOLERANCE)
-            view.band_still[bundle] = (judged.top, (was[1] if goes_on else now) if returned else None, now, watch)
+            back = returned and bool(left.get(bundle))
+            view.band_still[bundle] = (judged.top, (was[1] if goes_on else now) if back else None, now, watch)
         else:
             view.band_still[bundle] = (judged.top, was[1] if goes_on else now, now, watch)
 
@@ -13544,6 +13579,26 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         return got if isinstance(got, tuple) and len(got) == 2 else None
 
     @staticmethod
+    def _band_pre_frame(view) -> dict:
+        """(PF4d, review PF4b Q1) This agent's per-app stream frame of the band at the read band_pre was kept from
+        (ClientView.band_pre_frame)."""
+        kept = getattr(view, "band_pre_frame", None)
+        if not isinstance(kept, dict):
+            kept = {}
+            view.band_pre_frame = kept
+        return kept
+
+    @staticmethod
+    def _band_left(view) -> dict:
+        """(PF4d, review PF4b Q1) This agent's per-app marks that the band was seen unlike the band before the carry's
+        first sign since that sign (ClientView.band_left)."""
+        kept = getattr(view, "band_left", None)
+        if not isinstance(kept, dict):
+            kept = {}
+            view.band_left = kept
+        return kept
+
+    @staticmethod
     def _band_holds(band: tuple, now: float) -> bool:
         """(PF4b, H4) May the band's run go on at a read `now`: at most STILL_GAP s since its last read, or the stream's
         frames witnessed the band still all the while?"""
@@ -13552,47 +13607,99 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
 
     def _witness_frame(self, frame: Frame) -> None:
         """(2.1.0 round PF4b, review PF4 H4, the lead's decision) A frame of the live stream as it arrives (FrameHub's
-        watcher; never a picture asked for): at most every WITNESS_SAMPLE s, each watched place (every agent's runs of
-        top lines and of the band, StillWatch) is compared with the first frame looked at after its read, around its box
-        at the frames' thumb size (as _alike_at, within ALIKE_TOLERANCE). Unlike, or not comparable (no picture, another
-        shape, landscape or a turn, a private frame of an unlock): that witness is broken, and the run ends at a gap
-        longer than STILL_GAP as before."""
+        watcher; never a picture asked for). Each frame is kept as the newest (_frame_at_read: the frame at a read's
+        capture). At most every WITNESS_SAMPLE s, each watched place (every agent's runs of top lines and of the band,
+        StillWatch) is compared with the place in the frame at its read (PF4d, review PF4b Q4, the lead's decision: not
+        the first frame after it), around its box at the frames' thumb size (as _alike_at, within ALIKE_TOLERANCE).
+        Unlike, or not comparable (no frame at the read, no picture, a frame of another size or orientation than the
+        read's, landscape or a turn, a private frame of an unlock): that witness is broken, and the run ends at a gap
+        longer than STILL_GAP as before. Which app a frame shows can't be known from the stream (AGENT-TOOLS, Not
+        covered). (PF4d, review PF4b Q1) The same frames show whether the band LEFT the band before a carry's first
+        sign (_band_departures): a frame whose band is unlike the frame at that read is a departure."""
         now = self._own_now()
+        self._frame_last = (now, frame)
         if now - self._witness_at < veillib.WITNESS_SAMPLE:
             return
         live = [w for w in self._still_watches() if not w.broken]
-        if not live:
+        leaving = self._band_departures()
+        if not live and not leaving:
             return
         self._witness_at = now
-        thumb = None
-        try:
-            w_, h_ = self.session.screen
-            if (not self.frame_private(frame) and w_ and h_ and w_ < h_
-                    and not (getattr(self.session, "turn", 0) or 0)):
-                thumb = frame.thumb
-        except Exception:  # noqa: BLE001 - a frame that can't be read witnesses nothing
-            thumb = None
-        if thumb is None or thumb.width > thumb.height:
+        thumb = self._witness_thumb(frame)
+        if thumb is None:
             for w in live:
                 w.broken = True
-            return
-        sx, sy = thumb.width / w_, thumb.height / h_
+            return  # (and no departure: a frame not compared shows nothing)
+        if leaving:
+            screen = self.session.screen
+            band = self._witness_patch(thumb, (0.0, float(STATUS_BAR), float(screen[0]),
+                                               veillib.band(screen) - STATUS_BAR), 0.0)
+            for left, bundle, before in leaving:
+                if band is not None and band.size == before.size and (
+                        ImageChops.difference(before, band).getextrema()[1] > ALIKE_TOLERANCE):
+                    left[bundle] = True
         for w in live:
-            x, y, rw, rh = w.rect
-            box = (max(0, int((x - w.pad) * sx)), max(0, int((y - w.pad) * sy)),
-                   min(thumb.width, int((x + rw + w.pad) * sx) + 1), min(thumb.height, int((y + rh + w.pad) * sy) + 1))
-            if box[2] <= box[0] or box[3] <= box[1]:
+            patch = self._witness_patch(thumb, w.rect, w.pad) if w.size == thumb.size else None
+            if (patch is None or w.ref is None or w.ref.size != patch.size
+                    or ImageChops.difference(w.ref, patch).getextrema()[1] > ALIKE_TOLERANCE):
                 w.broken = True
                 continue
-            patch = thumb.crop(box)
-            if w.ref is None:
-                w.ref, w.first = patch, now
-            elif w.ref.size != patch.size or ImageChops.difference(w.ref, patch).getextrema()[1] > ALIKE_TOLERANCE:
-                w.broken = True
-                continue
+            if w.first is None:
+                w.first = now
             else:
                 w.most = max(w.most, now - (w.last if w.last is not None else now))
             w.last = now
+
+    def _frame_at_read(self) -> "Frame | None":
+        """(PF4d, review PF4b Q4) The stream's frame nearest a read's capture, asked just before the capture: the newest
+        frame (at or just before it), when it came at most WITNESS_EVERY s ago on the sightings' clock; else None (no
+        witness from this read)."""
+        kept = self._frame_last
+        if kept is None or self._own_now() - kept[0] > veillib.WITNESS_EVERY:
+            return None
+        return kept[1]
+
+    def _witness_thumb(self, frame: "Frame | None") -> "Image.Image | None":
+        """(PF4b, H4; PF4d) A frame's thumb as the witness compares it: None for no frame, a private one (an unlock),
+        landscape or a turn, or one that can't be read."""
+        if frame is None:
+            return None
+        try:
+            w_, h_ = self.session.screen
+            if (self.frame_private(frame) or not (w_ and h_ and w_ < h_)
+                    or (getattr(self.session, "turn", 0) or 0)):
+                return None
+            thumb = frame.thumb
+        except Exception:  # noqa: BLE001 - a frame that can't be read witnesses nothing
+            return None
+        if thumb is None or thumb.width > thumb.height:
+            return None
+        return thumb
+
+    def _witness_patch(self, thumb: "Image.Image | None", rect: "tuple[float, float, float, float]",
+                       pad: float) -> "Image.Image | None":
+        """(PF4b, H4) A place (points, `pad` around it) of a witness thumb; None when it is empty."""
+        if thumb is None:
+            return None
+        w_, h_ = self.session.screen
+        if not w_ or not h_:
+            return None
+        sx, sy = thumb.width / w_, thumb.height / h_
+        x, y, rw, rh = rect
+        box = (max(0, int((x - pad) * sx)), max(0, int((y - pad) * sy)),
+               min(thumb.width, int((x + rw + pad) * sx) + 1), min(thumb.height, int((y + rh + pad) * sy) + 1))
+        if box[2] <= box[0] or box[3] <= box[1]:
+            return None
+        return thumb.crop(box)
+
+    def _watch(self, rect: "tuple[float, float, float, float]", now: float, at_read: "Image.Image | None",
+               pad: float = veillib.STILL_PAD) -> StillWatch:
+        """(PF4d, review PF4b Q4) A place's witness from a read `now` on: its reference is the place in the frame at
+        the read (`at_read`, _witness_thumb of TextRead.frame); none there: broken from the start (the gap rule
+        alone)."""
+        ref = self._witness_patch(at_read, rect, pad)
+        size = at_read.size if ref is not None and at_read is not None else None
+        return StillWatch(rect, now, pad=pad, ref=ref, size=size, broken=ref is None)
 
     def _still_watches(self) -> "list[StillWatch]":
         """(PF4b, H4) Every agent's watched places: its runs of top lines and its band's run, of every app."""
@@ -13603,6 +13710,23 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             for band in (getattr(view, "band_still", None) or {}).values():
                 if isinstance(band, tuple) and len(band) > 3 and isinstance(band[3], StillWatch):
                     out.append(band[3])
+        return out
+
+    def _band_departures(self) -> "list[tuple[dict, str, Image.Image]]":
+        """(PF4d, review PF4b Q1) Every agent's apps whose carry holds and whose band was not yet seen to leave the band
+        before the carry's first sign: (that agent's band_left, the bundle id, the stream frame's band at the read that
+        band was kept from). A frame of another size than that one is not compared (no departure)."""
+        out: "list[tuple[dict, str, Image.Image]]" = []
+        for view in list(self.control.clients.values()):
+            kept = getattr(view, "band_pre", None)
+            if not isinstance(kept, dict) or not kept:
+                continue
+            left, frames = self._band_left(view), self._band_pre_frame(view)
+            for bundle, pre in list(kept.items()):
+                before = frames.get(bundle)
+                if (isinstance(pre, tuple) and len(pre) == 2 and pre[0] and isinstance(before, Image.Image)
+                        and not left.get(bundle)):
+                    out.append((left, bundle, before))
         return out
 
     def _own_now(self) -> float:
@@ -14233,7 +14357,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # (PF2d) what this answer teaches of the app's own top, and what it unlearns (a sign, a line that left; PF2e:
             # one with no capture only unlearns)
             self._own_after(view, bundle, listed, found, before, judged=picture is not None)
-            self._still_after(view, bundle, listed, found)
+            self._still_after(view, bundle, listed, found, seen.frame if isinstance(seen, TextRead) else None)
         released = tuple(getattr(found.judged, "released", ()))
         found = self._judged_used(found)  # (PF4b, M2: used; nothing of it is kept past this read)
         self._shown_veil(found)

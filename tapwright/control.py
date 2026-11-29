@@ -143,8 +143,15 @@ class ClientView:
     # (2.1.0 round PF4c, the lead's decision) bundle id -> (carrying, the band's thumbnail, veil.band_thumb): while no
     # sign, the band at this agent's last read of that app; from the first sign of a carry on, the band as it was before
     # it, kept unchanged (None: no picture before the sign kept) until a read finds no sign again. Pixels at 3 points
-    # to a pixel, never text
+    # to a pixel, never text. (PF4d, review PF4b Q1, the lead's decision) Kept only from a read with no sign AND no line
+    # younger than OWN_AGE in the band: a read that may already show an unsigned banner is no "before"
     band_pre: dict = field(default_factory=dict)
+    # (PF4d, review PF4b Q1) bundle id -> whether the band was seen UNLIKE band_pre (at a read or in a stream frame) since
+    # the carry's first sign: a return needs a departure. False at each read with no sign
+    band_left: dict = field(default_factory=dict)
+    # (PF4d, review PF4b Q1) bundle id -> the live stream's frame at the read band_pre was kept from, cut to the band (a
+    # stream thumb, about 2.7 points to a pixel; None: no frame then): a frame between reads unlike it is a departure
+    band_pre_frame: dict = field(default_factory=dict)
     # (PF2d, the lead's decision 3) bundle id -> what the app's own elements said where, from this agent's whole tree reads
     # of that app ((normalised words, rect) pairs; the app's own text, as its element list is): a top line they say is proven
     tree_words: dict = field(default_factory=dict)

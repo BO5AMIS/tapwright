@@ -505,6 +505,10 @@ async def _header_beside_promo(step, frames=True, total=40.0, every=0.5):
 
     def lines(at):
         return [LINES[0], HEADER, SLIDES[int(at // 3) % 3], *BELOW]
+    if frames:
+        # (PF4d, review PF4b Q4, the lead's decision) the witness compares every frame with the stream's frame at the
+        # read: the stream runs at the first look too (a read with no frame at it is witnessed by nothing)
+        d.hub.publish(_screen(lines(0.0)))
     while t <= total:
         s.runner_text = lines(t)
         r = await d.run_tool("a", "look", NOSHOT)
