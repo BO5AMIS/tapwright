@@ -307,6 +307,32 @@ Picture first, round 1. Runner 15 as before.
     turns fast again at its first whole read. A picture answer's `o` refs belong to the screen as it was before its
     read: a person's or another agent's action meanwhile makes them stale.
 
+- CodeRabbit's review of the pull request:
+  - Privacy: a tree look with `ocr: true` cuts its text and paints its picture by the layer your last picture answer
+    kept (a timer's frame, the carry), as a picture answer does. A line whose box begins in the top band is the band's
+    whatever its centre (an app's own large time starting there now shows once proven, 8 s later). No pixel of a cut
+    line is restored with a proven line's box beside it, and a cut line across the band's edge is painted below it too.
+    A timer's frame whose text is cut at your app's first line read again inside it is painted down to its bottom in
+    the picture, the lines listed there keeping theirs. A run of a top line ends at the next read when the stream saw
+    its place change between, however short the gap. When a touch near the top was taken by another app and the app
+    is opened again, the answer's picture is the app's, never the other app's capture. The lock screen's clock is
+    judged by the displayed height (landscape) and with a date beside any centred large time.
+  - Touches: after the wait for a moving target, another control at its place with no id (Save turned Delete) is
+    refused `stale`, never tapped by its role and frame; a ticking label (digits) still is. An action's lookup takes
+    the tree read after a picture answer only with its app in front. A picture-only toggle takes the switch at the
+    row's end only when its track holds the row's middle, and two switches one above the other are told apart.
+    `scroll` to an id or a label on a picture view goes by its element, never a picture search. A label or text is
+    matched as written before Arabic is folded (two words that fold to one are told apart); words that fold to nothing
+    never match an element with no label.
+  - Answers: a picture diff says a line whose digits changed (a total), never takes it for a misread; new dots prove
+    typing only in a line of dots; typed text that folds to nothing is checked, never said to show; `wait_for {gone}`
+    can't be told while a layer's sign stands; a submit-only typing says "Pressed return"; a dry run of a scroll to a
+    text already on screen answers as a dry run.
+  - Reads: a look's or an action's read that opted out of the 8 s read never sends one after another app's retry; the
+    phone's text reading retries without languages only within what is left of its limit; the short read after a
+    picture answer plans no later read by the app it found in front; the banner wait logs its last verdict without
+    asking again.
+
 ### Also in 2.1.0: the fixes first built as 2.0.4 (never released on their own)
 
 Four findings of a phone run on a shopping app (2026-11-28).
