@@ -5,7 +5,6 @@ import asyncio
 from test_daemon import finish, make, started
 from test_picture_first_210 import LINES, SHOP
 from test_pf4_210 import ShotSession
-from test_slow_readable_203 import state  # noqa: F401 - the fixture
 from test_veil_210 import BANNER, BELOW, picture
 from test_veil_210b import NOSHOT, leaked
 
@@ -411,3 +410,29 @@ def test_5_a_short_cut_is_not_saved_and_a_new_service_probes_again(tmp_path):
     speed.note("app", False, 700.0, budget_ms=700)
     speed.save()
     assert not AppSpeed(path=path).known("app")
+
+
+# ==== 6: release review L1: a picture answer's o refs are of the screen as of before its read ====
+
+def test_6_an_action_during_the_picture_read_makes_the_answers_refs_stale():
+    async def go():
+        s = ShotSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text, s.runner_picture = [LINES[0], *BELOW], picture(plate=False)
+        await d.run_tool("a", "look", NOSHOT)
+        plain = s.read_text_and_picture
+        was = []
+
+        async def read(level="accurate", width=None):
+            was.append(d.control.generation)
+            got = await plain(level, width)
+            d.control.generation += 1  # (a person's tap lands while the text is read)
+            return got
+        s.read_text_and_picture = read
+        r = await d.run_tool("a", "look", NOSHOT)
+        view = d.control.client("a")
+        await finish(stop, task)
+        assert '"Groceries"' in r["text"] and was, r["text"]
+        assert view.ocr_gen == was[-1] < d.control.generation and view.picture.gen == was[-1]
+    run(go)

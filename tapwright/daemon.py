@@ -882,6 +882,9 @@ class PictureRead:
     front: "session_module.Front"
     seen: TextRead
     slow: bool
+    # (2.1.0 round PF5, release review L1) the screen's generation as the text was about to be read (its o refs are of
+    # that screen: an action between the read and the answer makes them stale); None: the generation at the answer
+    gen: "int | None" = None
 
 
 @dataclasses.dataclass
@@ -13270,6 +13273,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 trace.note("over", "no evidence")  # (PF5: the look trace's word for why the tree answered)
                 return None
             asked, at_read = self.hub.mono(), self._frame_at_read()
+            gen = self.control.generation  # (PF5, release review L1: the o refs are of the screen as of before the read)
             limit = session_module.OCR_LIMIT.set(PICTURE_LIMIT)
             try:
                 seen, picture = await self._text_and_capture("accurate", max(width or 0, self._veil_width()))
@@ -13282,7 +13286,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 if over:
                     trace.note("over", "unread")
                     return None  # (PF4: nothing judged what is over the app: never its picture alone)
-                return PictureRead(before, TextRead.of([]), True)
+                return PictureRead(before, TextRead.of([]), True, gen)
             except (ConnectionLost, Refused):
                 raise
             except Exception as e:  # noqa: BLE001 - the tree is read as before
@@ -13315,7 +13319,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     session_module.BANNER_OVER, None)
                 # (PF5) a line across the band's edge is the band's: cut whole with it, the picture painted to its bottom
                 return PictureRead(session_module.Front(session_module.FRONT_OVER, before.app),
-                                   TextRead.of(seen, picture, said, at_read, floor=self._over_floor(seen)), False)
+                                   TextRead.of(seen, picture, said, at_read, floor=self._over_floor(seen)), False, gen)
             agreed = self._front_agreed(before, after, before.app)
             if agreed is None or agreed.kind != session_module.FRONT_APP or agreed.app != before.app:
                 return None
@@ -13324,7 +13328,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 # that didn't mark it and shows the status bar's own time ends the mark)
                 if not self._clock_hidden_mark(before.app):
                     self._clock_shown(before.app, seen)
-            return PictureRead(agreed, TextRead.of(seen, picture, clock, at_read), False)
+            return PictureRead(agreed, TextRead.of(seen, picture, clock, at_read), False, gen)
         return await self._read(turn)
 
     def _veil_width(self) -> int:
@@ -14582,14 +14586,16 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         return [VEIL_UNPROVEN] if kept.cut else []
 
     def _picture_taken(self, view, front: "session_module.Front", lines: "dict[str, ocr.Seen]",
-                       veiled: "VeilKept | None" = None, covered: frozenset = frozenset()) -> tuple[str, str]:
+                       veiled: "VeilKept | None" = None, covered: frozenset = frozenset(),
+                       gen: "int | None" = None) -> tuple[str, str]:
         """What the agent now knows after a picture answer: the app (front route), no elements, the o refs of `lines`.
         Returns the app as (name, bundle id). (PF1b, L14) What wasn't read is unknown, not "none": the keyboard and the
         alert (None), the screen's place. (PF2) `veiled`: what _veil_cut kept of a system layer; `covered`: the refs it
-        covers now."""
+        covers now. (PF5) `gen`: the screen's generation as the text was about to be read (PictureRead.gen; None: now)."""
         bundle = str(front.app)
         app = (self._app_named(bundle), bundle)
-        gen = self.control.generation
+        if gen is None:
+            gen = self.control.generation  # (PF5, release review L1: else the generation from before the read)
         self.session.app = app
         view.seen_front, view.front_moved = front, ""
         view.items = view.shown = []
@@ -14647,7 +14653,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         # layer's; the plate is judged on the text's own capture
         listed, kept = self._veil_cut(view, self._picture_lines(seen), seen, before, got, front.app)
         lines = {f"o{n}": line for n, line in enumerate(listed, 1)}
-        app = self._picture_taken(view, front, lines, kept)
+        app = self._picture_taken(view, front, lines, kept, gen=got.gen)
         view.aimed_app = app
         refs = [dataclasses.replace(line, text=ui.shown(line.text)).line(ref) for ref, line in lines.items()]
         self._want_bonus(app[1])
@@ -14744,7 +14750,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if whole:
             now = {f"o{n}": line for n, line in enumerate(listed, 1)}
             under = frozenset()
-        app = self._picture_taken(view, front, now, veiled, under)
+        app = self._picture_taken(view, front, now, veiled, under, gen=got.gen)
         notes = [*self._veil_note(veiled), *notes]
         self._want_bonus(app[1])
         shorter = _BRIEF.get()
