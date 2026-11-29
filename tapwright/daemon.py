@@ -149,7 +149,8 @@ HINT_PICTURE_POINT = "This screen was answered from its picture, so what is at t
 PICTURE_SAME = 12.0
 # (2.1.0 round PF4b, review PF4 H3, the lead's decision) with SpringBoard over the app, a picture answer only when every
 # line below the band is one the agent's last picture answer of the app listed at the same place: its centre within
-# OVER_SAME points each way, the same words. Anything else there (an expanded notification, Notification Center's cards,
+# OVER_SAME points each way, the same words (PF5: or them read a letter otherwise, the digits kept, and PF5b listed by
+# the words shown, Daemon._over_same, _read_again_words). Anything else there (an expanded notification, Notification Center's cards,
 # an alert): the tree answers as before. And a touch's hit frame is evidence of a banner only this many seconds old
 OVER_SAME = 4.0
 OVER_EVIDENCE_FOR = 2.0
@@ -897,6 +898,9 @@ class LateTree:
     frame: Frame
     after: float  # seconds from the picture answer to the tree's arrival (said in the look that uses it)
     gen: int
+
+
+_DIGITS = re.compile(r"\d")  # (PF5b, review PF5 L1: a misread under "over" keeps a line's digits, Daemon._over_same)
 
 
 def _misread(was: str, now: str) -> bool:
@@ -13029,9 +13033,33 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
     @staticmethod
     def _over_same(old: "ocr.Seen", line: "ocr.Seen") -> bool:
         """(PF5) One line read twice under "over": its centre within OVER_SAME points each way, the same words or them
-        read a letter otherwise (_misread)."""
-        return (abs(old.center[0] - line.center[0]) <= OVER_SAME and abs(old.center[1] - line.center[1]) <= OVER_SAME
-                and _misread(ui.norm_text(old.text), ui.norm_text(line.text)))
+        read a letter otherwise (_misread). (PF5b, review PF5 L1) A misread keeps the digits: the OCR's misreads this
+        allows are letters ("Grocerles"), while a code or a count that differs in a digit is another line."""
+        if not (abs(old.center[0] - line.center[0]) <= OVER_SAME and abs(old.center[1] - line.center[1]) <= OVER_SAME):
+            return False
+        was, now = ui.norm_text(old.text), ui.norm_text(line.text)
+        return was == now or (_DIGITS.findall(was) == _DIGITS.findall(now) and _misread(was, now))
+
+    def _read_again_words(self, view, bundle: str, seen: "list[ocr.Seen]",
+                          bottom: "float | None" = None) -> "list[ocr.Seen]":
+        """(2.1.0 round PF5b, review PF5 L1) Under a layer, the one-letter tolerance says only that the app's line is
+        read again (_over_same against the agent's last answer, _over_reference): such a line below the band (above
+        `bottom`, the hit frame's padded bottom, when given) is listed by the words the agent was shown there, never by
+        the words read now, so a line at the app's place that merely looks alike never lists its own words."""
+        reference = self._over_reference(view, bundle)
+        if not reference:
+            return list(seen)
+        screen = self.session.screen
+        out: "list[ocr.Seen]" = []
+        for line in seen:
+            if not veillib.in_band(line, screen) and (bottom is None or line.center[1] <= bottom):
+                now = ui.norm_text(line.text)
+                if not any(ui.norm_text(old.text) == now and self._over_same(old, line) for old in reference):
+                    alike = next((old for old in reference if self._over_same(old, line)), None)
+                    if alike is not None:
+                        line = dataclasses.replace(line, text=alike.text)
+            out.append(line)
+        return out
 
     def _over_floor(self, seen: "list[ocr.Seen]") -> float:
         """(PF5) Under "over", the bottom of the lowest line lying across the band's edge (its box starts in the band, its
@@ -13316,7 +13344,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 if unknown:
                     trace.note("over", unknown)
                     return None  # (PF4b, review PF4 H3: something below the band the agent wasn't shown: the tree's)
-                said = clock if isinstance(clock, tuple) and clock and clock[0] == session_module.BANNER_OVER else (
+                seen = self._read_again_words(view, before.app, seen)  # (PF5b, L1: the words the agent was shown)
+                said =clock if isinstance(clock, tuple) and clock and clock[0] == session_module.BANNER_OVER else (
                     session_module.BANNER_OVER, None)
                 # (PF5) a line across the band's edge is the band's: cut whole with it, the picture painted to its bottom
                 return PictureRead(session_module.Front(session_module.FRONT_OVER, before.app),
@@ -13324,6 +13353,15 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             agreed = self._front_agreed(before, after, before.app)
             if agreed is None or agreed.kind != session_module.FRONT_APP or agreed.app != before.app:
                 return None
+            # (PF5b, review PF5 L1) under a hit frame's layer (a timer's banner: the clock's "over" with its frame, or the
+            # gate's of the last seconds), a line inside the frame read again only a letter otherwise is listed by the
+            # words the agent was shown (_veil's _layer_bounded takes it as the app's line read again)
+            hit = (clock[1] if isinstance(clock, tuple) and len(clock) == 2 and clock[0] == session_module.BANNER_OVER
+                   and clock[1] else self._witness()[1])
+            box = (veillib.padded(hit, self.session.screen)
+                   if hit is not None and not veillib.whole_frame(hit, self.session.screen) else None)
+            if box is not None:
+                seen = self._read_again_words(view, before.app, seen, box[1] + box[3])
             if seen and picture is not None:
                 # (PF2e, decision 3: a whole read of the front app, named before and after; PF2f, review PF2e L9: a read
                 # that didn't mark it and shows the status bar's own time ends the mark)

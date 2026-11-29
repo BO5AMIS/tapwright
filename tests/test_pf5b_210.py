@@ -109,3 +109,82 @@ def test_M1_an_app_line_that_changed_inside_the_frame_cuts_the_whole_frame_for_t
         assert '"Groceries"' not in r["text"] and '"Milk"' not in r["text"], r["text"]
         assert view.picture.veil.reach >= 442.0, view.picture.veil
     run(go)
+
+
+# ==== L1: the one-letter tolerance only says the app's line is read again; it never lists a line's new words ====
+
+MINE = ocr.Seen("Order 1234 ready", (24.0, 420.0, 200.0, 20.0), 1.0)
+THEIRS = ocr.Seen("Order 1294 ready", (24.0, 420.0, 200.0, 20.0), 1.0)
+
+
+def test_R1_a_layer_line_80_percent_like_the_apps_at_its_place_below_the_band():
+    """Under SpringBoard-over: a line below the band at the place of the app's, its words 80 % alike (new digits)."""
+    async def go():
+        s = ShotSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text, s.runner_picture = [LINES[0], *BELOW, MINE], picture(plate=False)
+        await d.run_tool("a", "look", NOSHOT)
+        s.front_now = Front(FRONT_OVER, SHOP)
+        s.runner_picture = picture(plate=True)
+        s.runner_text = [LINES[0], *BANNER, *BELOW, THEIRS]
+        r = await d.run_tool("a", "look", NOSHOT)
+        await finish(stop, task)
+        assert "1294" not in r["text"], r["text"]
+    run(go)
+
+
+def test_L1_a_line_alike_the_apps_inside_a_timers_frame_is_not_listed_by_its_new_words():
+    """(the same on the timer's path: the app in front, the clock's "over" with a tall frame) a line inside the frame
+    at the place of the app's, 80 % alike with new digits, is not the app's line read again: the frame is cut whole."""
+    async def go():
+        s = ShotSession()
+        d = make(s)
+        stop, task = await started(d)
+        mine = ocr.Seen("Order 1234 ready", (24.0, 330.0, 200.0, 20.0), 1.0)
+        theirs = ocr.Seen("Order 1294 ready", (24.0, 330.0, 200.0, 20.0), 1.0)
+        s.runner_text, s.runner_picture = [LINES[0], *BELOW, mine], picture(plate=False)
+        await d.run_tool("a", "look", NOSHOT)
+        s.clock_said = (session_module.BANNER_OVER, TIMER_FRAME)
+        s.runner_text = [LINES[0], *PILL, *BELOW, theirs]
+        r = await d.run_tool("a", "look", NOSHOT)
+        await finish(stop, task)
+        assert "1294" not in r["text"], r["text"]
+    run(go)
+
+
+def test_L1_a_letter_misread_of_the_apps_line_under_the_banner_is_listed_by_the_words_the_agent_was_shown():
+    """(the guard, review PF4d M2) "Grocerles" read at the place of the app's "Groceries" under SpringBoard-over: the
+    app's line read again, so the picture still answers, and the line is listed by the words the agent was shown."""
+    async def go():
+        s = ShotSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text, s.runner_picture = [LINES[0], *BELOW], picture(plate=False)
+        await d.run_tool("a", "look", NOSHOT)
+        s.front_now = Front(FRONT_OVER, SHOP)
+        s.runner_picture = picture(plate=True)
+        trees = s.tree_reads()
+        s.runner_text = [LINES[0], *BANNER, ocr.Seen("Grocerles", BELOW[0].rect, 1.0), *BELOW[1:]]
+        r = await d.run_tool("a", "look", NOSHOT)
+        await finish(stop, task)
+        assert s.tree_reads() == trees and not leaked(r["text"]), r["text"]
+        assert '"Groceries"' in r["text"] and "Grocerles" not in r["text"] and '"Fruit"' in r["text"], r["text"]
+    run(go)
+
+
+def test_L1_a_letter_misread_inside_a_timers_frame_keeps_the_cut_above_the_app_and_lists_the_shown_words():
+    async def go():
+        s = ShotSession()
+        d = make(s)
+        stop, task = await started(d)
+        s.runner_text, s.runner_picture = [LINES[0], *BELOW], picture(plate=False)
+        await d.run_tool("a", "look", NOSHOT)
+        s.clock_said = (session_module.BANNER_OVER, TIMER_FRAME)
+        s.runner_text = [LINES[0], *PILL, BELOW[0], ocr.Seen("Frult", BELOW[1].rect, 1.0), BELOW[2]]
+        r = await d.run_tool("a", "look", NOSHOT)
+        view = d.control.client("a")
+        await finish(stop, task)
+        assert '"Fruit"' in r["text"] and "Frult" not in r["text"] and '"Bread"' in r["text"], r["text"]
+        assert view.picture.veil.reach == 240.0, view.picture.veil
+    run(go)
