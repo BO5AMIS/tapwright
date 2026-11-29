@@ -73,7 +73,8 @@ def test_R1_two_banners_of_one_sender_with_no_read_between_are_cut():
         s.runner_text = [LINES[0], SENDER, SECOND, *BELOW]
         r = await d.run_tool("a", "look", NOSHOT)
         assert not leaked(r["text"]) and not leaked(texts(d)) and daemon_module.VEIL_UNPROVEN in r["text"]
-        assert all(o.first == own(d)[0].first for o in own(d))  # (the sender seen anew with its new preview)
+        # (CodeRabbit, PR #32: both sightings are there, the sender's and the preview's, seen anew together)
+        assert len(own(d)) == 2 and all(o.first == own(d)[0].first for o in own(d)), own(d)
         later(d, AGE - 1.0)
         r = await d.run_tool("a", "look", NOSHOT)
         assert not leaked(r["text"])
@@ -145,7 +146,7 @@ def test_a_poll_that_doesnt_show_the_line_ends_its_sighting():
     later(d, AGE)
     found = read(d, with_banner)
     assert found.covers(SENDER.rect) and found.covers(PREVIEW.rect)
-    assert all(d._own_now() - o.first < 1.0 for o in own(d))  # (seen anew)
+    assert len(own(d)) == 2 and all(d._own_now() - o.first < 1.0 for o in own(d)), own(d)  # (both, seen anew)
     later(d, AGE)
     assert not read(d, with_banner).covers(SENDER.rect)  # (the documented hole: a banner that stays AGE s at one place)
 
@@ -404,34 +405,40 @@ def test_an_answer_with_no_capture_keeps_the_held_layer():
 
 # ---- decision 6: the tree's proof, whole words in a frame that holds the line ----
 
-def test_R3_part_of_a_word_in_a_label_proves_nothing():
+def _tree_said(line: "ocr.Seen", label: str, frame: "tuple[float, float, float, float]") -> str:
+    """A look whose top line `line` an element of the app's whole tree (`label`, `frame`) may prove: the tree read on the
+    stream's frame of the very picture the look's text is read from (CodeRabbit, PR #32: with no frame kept, a tree's
+    words prove nothing, and these tests passed whatever the label rules did). The look's answer."""
     async def go():
         s = PictureSession()
-        short = ocr.Seen("Ann", (64.0, 62.0, 40.0, 18.0), 1.0)
-        s.runner_text = [LINES[0], short, SECOND, *BELOW]
-        d = make(s)
-        stop, task = await started(d)
-        d._tree_learn(d.control.client("a"), SHOP,
-                      [ui.Element("e1", "other", "Announcements and offers", "", "", (0.0, 50.0, 400.0, 60.0))])
-        r = await d.run_tool("a", "look", NOSHOT)
-        assert '"Ann"' not in r["text"]
-        await finish(stop, task)
-    run(go)
-
-
-def test_R3b_a_whole_word_of_a_long_label_in_a_screen_tall_element_proves_nothing():
-    async def go():
-        s = PictureSession()
-        line = ocr.Seen("Station", (64.0, 62.0, 80.0, 18.0), 1.0)
         s.runner_text = [LINES[0], line, SECOND, *BELOW]
         d = make(s)
         stop, task = await started(d)
-        d._tree_learn(d.control.client("a"), SHOP, [ui.Element("e1", "other", "Nearest station, opening hours, map", "",
-                                                               "", (0.0, 0.0, 400.0, 800.0))])
+        view = d.control.client("a")
+        view.read_frame = still_frame(d.hub, s)  # (the tree read on the picture the text comes from)
+        d._tree_learn(view, SHOP, [ui.Element("e1", "other", label, "", "", frame)])
         r = await d.run_tool("a", "look", NOSHOT)
-        assert not leaked(r["text"])
         await finish(stop, task)
-    run(go)
+        return r["text"]
+    return asyncio.run(go())
+
+
+ANN = ocr.Seen("Ann", (64.0, 62.0, 40.0, 18.0), 1.0)
+STATION = ocr.Seen("Station", (64.0, 62.0, 80.0, 18.0), 1.0)
+
+
+def test_R3_part_of_a_word_in_a_label_proves_nothing():
+    assert '"Ann"' not in _tree_said(ANN, "Announcements and offers", (0.0, 50.0, 400.0, 60.0))
+    # (the control: the same set-up with the label exactly its words, in a frame that holds it: proven)
+    assert '"Ann"' in _tree_said(ANN, "Ann", (60.0, 56.0, 60.0, 30.0))
+
+
+def test_R3b_a_whole_word_of_a_long_label_in_a_screen_tall_element_proves_nothing():
+    text = _tree_said(STATION, "Nearest station, opening hours, map", (0.0, 0.0, 400.0, 800.0))
+    assert '"Station"' not in text and not leaked(text), text  # (CodeRabbit, PR #32: the very line, by its case)
+    # (the control: a label of its words alone in a frame of its size proves it; the preview beside it stays cut)
+    text = _tree_said(STATION, "Station", (60.0, 56.0, 100.0, 30.0))
+    assert '"Station"' in text and "4471" not in text, text
 
 
 def test_the_tree_proves_its_whole_words_and_a_labels_own_lines_in_a_frame_that_holds_the_line():
