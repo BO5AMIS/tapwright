@@ -10356,7 +10356,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         s = self.session
         if _TOUCH_FLOOR.get() is not None:
             return None, "", None  # explore's and a repair's moves are aimed by their own gate
-        if view.items and view.seen == self.control.generation and not (view.moved or view.dropped or view.opened):
+        # (2.0.4 part 3, review L6) only an answer whose read was whole: "exactly one" can't be proven from a cut list
+        # (view.read_whole)
+        if (view.read_whole and view.items and view.seen == self.control.generation
+                and not (view.moved or view.dropped or view.opened)):
             mine = ui.own_back(view.items, s.screen)
             if mine is not None and await self._list_still_shows(view, mine):
                 return mine, "list", mine.center[0] > s.screen[0] / 2
@@ -11301,6 +11304,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             view.unlooked = 0
             view.left_by_call = False  # (round S2)
             view.tree = getattr(self.session, "last_tree", None)  # (the place is worked out from it, below)
+            view.read_whole = self._tier_now() == "full"  # (2.0.4 part 3, L6)
             view.opened = False  # the agent's own look is later than the launch's
             return text, image
         try:
@@ -11365,6 +11369,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         over = [o] if (o := self._over_line(view)) is not None else []  # (2.0.3: SpringBoard over the app, said first)
         covered = not snap.tree.items and bool(view.shown) and not cut  # the agent saw elements; now there are none
         view.tree, view.place = snap.tree, None  # where the app is now is worked out by _learn, after this answer
+        view.read_whole = not cut  # (2.0.4 part 3, L6: the agent's list was read whole)
         s.items = view.items = view.shown = up.items
         view.top_ref, view.app = up.top, snap.app or view.app
         view.alert, view.keyboard = _alert_key(snap.tree.alert), snap.tree.keyboard

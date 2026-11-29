@@ -50,3 +50,28 @@ def test_l5_a_spinner_beside_a_still_target_is_no_wait_and_no_note():
 def test_l5_the_note_says_the_target_moved_not_that_the_screen_had_just_changed():
     from tapwright import daemon as daemon_module
     assert "had just changed" not in daemon_module.NOTE_MOVING and "the target was still moving" in daemon_module.NOTE_MOVING
+
+
+# ---- L6: back takes "exactly one" only from an answer read whole ----
+
+def test_l6_back_doesnt_take_the_button_from_a_cut_answer():
+    from fakes import FrameFeeder, button
+    from test_204_back import SEARCH, UPRIGHT, no_pc_ocr  # noqa: F401 (fixture)
+    from test_daemon import finish, make, run, started
+
+    async def go():
+        d = make()
+        stop, task = await started(d)
+        d.hub.publish(b"A")
+        feeder = FrameFeeder(d.hub).start(frames=[b"B"], then=b"C")
+        d.session.screen = UPRIGHT
+        d.session.tier = "shallow"  # (the agent's own look was cut short: its list can't prove one back control)
+        d.session.tree = SEARCH
+        await d.run_tool("a", "look", {"screenshot": False})
+        assert d.control.client("a").read_whole is False
+        d.session.tree, d.session.front_items = [], []
+        r = await d.run_tool("a", "back", {"look": False})
+        assert d.session.tap_points == [] and "swipe" in d.session.calls and r["text"].startswith("Swiped from the left edge.")
+        await feeder.stop()
+        await finish(stop, task)
+    run(go)
