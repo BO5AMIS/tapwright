@@ -3465,7 +3465,7 @@ class Session:
                         target: ui.Target | None = None, at: tuple[float, float] | None = None,
                         no_tap: bool = False) -> str:
         """_type_text, with WebDriverAgent's raw "stale element reference ... not present in the current view anymore"
-        said in words (2.0.4, the JLD drivers on 2.0.3: it reached the agent as it was): an element of an earlier question
+        said in words (2.0.4, the drivers on 2.0.3: it reached the agent as it was): an element of an earlier question
         (the field, the focused one) was redrawn by the app before the keys, `stale`, saying whether keys went out."""
         self._keys_sent = False
         try:

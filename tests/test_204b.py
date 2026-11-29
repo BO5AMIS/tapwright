@@ -1,5 +1,5 @@
-"""Tapwright 2.0.4, part 2: the 2.0.3 last review's Lows (L1-L3) and the JLD drivers' findings on 2.0.3 (3a-3c), one test
-(or more) per fix."""
+"""Tapwright 2.0.4, part 2: the 2.0.3 last review's Lows (L1-L3) and a fitness app's drivers' findings on 2.0.3 (3a-3c),
+one test (or more) per fix."""
 import asyncio
 
 import pytest

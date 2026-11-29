@@ -171,7 +171,7 @@ HANDS_SETTLE_MIN = 0.35
 # a scroll, swipe or drag, nor an app whose screen never stands still (its short cap: SettleCap).
 EXPECT_CHANGE_WAIT = 1.5
 EXPECT_TOOLS = ("tap", "long_press", "toggle")
-# (2.0.4, the JLD drivers on 2.0.3: a finish summary's Done, tapped as it appeared, took the tap and did nothing, twice) an
+# (2.0.4, the drivers on 2.0.3: a finish summary's Done, tapped as it appeared, took the tap and did nothing, twice) an
 # element touch waits, at most TARGET_STILL_WAIT, for the picture around its target to have stood still TARGET_STILL_SPAN
 TARGET_STILL_SPAN = 0.15
 TARGET_STILL_WAIT = 0.5
@@ -179,7 +179,7 @@ TARGET_STILL_WAIT = 0.5
 # a caret) never stands still, and every tap near one waited the whole bound and said "still moving"; the target itself
 # moving in (a button sliding up, fading in) still changes its own box
 TARGET_STILL_PAD = -2.0
-# (2.0.4, the JLD drivers: a selection's checkmark showed after the 1.5 s) an element touch that changed nothing has the
+# (2.0.4, the drivers: a selection's checkmark showed after the 1.5 s) an element touch that changed nothing has the
 # picture compared once more as its answer is made: the next frame, waited for at most this long
 LATE_CHANGE_LOOK = 0.25
 NOTE_MOVING = ("Note: the target was still moving when the {touch} went out, so the app may not have taken it yet. If "
@@ -4899,7 +4899,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             own = self._read_root[0] if self._read_root is not None else None
             box["app"], s.top_touch = self._meant_app(view, own), False
             if not dry and self._expects_change(name, args, waits=False):
-                # (2.0.4, JLD 3a) a button that just appeared may not take touches while it still moves in
+                # (2.0.4, drivers' 3a) a button that just appeared may not take touches while it still moves in
                 rect = self._aimed_rect(use, s.items)
                 if rect is not None:
                     box["moving"] = (await self._target_steady(rect)) is False
@@ -5223,8 +5223,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                                       **({"bundle": self._opened} if name == "open_app" else {}))
             if (not done.changed and box.get("expect") is not None and mark[1] is not None
                     and await self._changed_late(mark[1])):
-                # (2.0.4, JLD 3b) a change that showed after the wait (Settings > Language: the checkmark) is reported,
-                # never "No visible change": the answer reads the screen
+                # (2.0.4, drivers' 3b) a change that showed after the wait (Settings > Language: the checkmark) is
+                # reported, never "No visible change": the answer reads the screen
                 done = done._replace(changed=True, still=False)
         trace.settled()
         if session_module.TRACE:
@@ -5237,7 +5237,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if done.capped:
             notes = [*notes, NOTE_CAPPED.format(cap=settle)]
         if not done.changed and box.get("moving"):
-            notes = [*notes, NOTE_MOVING.format(touch=touch_name(name))]  # (2.0.4, JLD 3a: one retry, said)
+            notes = [*notes, NOTE_MOVING.format(touch=touch_name(name))]  # (2.0.4, drivers' 3a: one retry, said)
         if name == "back" and not done.changed:
             view.swiped_from = None
             raise Refused("not_actionable", "no_action: nothing changed after back" + self._still_open())
@@ -10415,10 +10415,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         return None if isinstance(found, tuple) else found.rect
 
     async def _target_steady(self, rect: tuple[float, float, float, float]) -> bool | None:
-        """(2.0.4, JLD 3a) Has the picture around `rect` stood still for TARGET_STILL_SPAN (the kept frames that came in
-        that span, and the one before it, alike there with the newest)? Waits for new frames up to TARGET_STILL_WAIT:
-        True once it has, False when it still moved at the bound, None when the frames can't tell (none fresh, too few
-        kept, pictures that can't be compared, the stream stalled): no claim and no further wait."""
+        """(2.0.4, drivers' 3a) Has the picture around `rect` stood still for TARGET_STILL_SPAN (the kept frames
+        that came in that span, and the one before it, alike there with the newest)? Waits for new frames up to
+        TARGET_STILL_WAIT: True once it has, False when it still moved at the bound, None when the frames can't tell
+        (none fresh, too few kept, pictures that can't be compared, the stream stalled): no claim and no further wait."""
         hub = self.hub
         end = hub.mono() + TARGET_STILL_WAIT
         while True:
@@ -10444,7 +10444,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 return None if hub.mono() < end else False
 
     async def _changed_late(self, since: Frame) -> bool:
-        """(2.0.4, JLD 3b) Is the next fresh frame unlike `since` (the picture as the touch went
+        """(2.0.4, drivers' 3b) Is the next fresh frame unlike `since` (the picture as the touch went
         out)? The next frame, waited for at most LATE_CHANGE_LOOK (one frame gap on the phone's stream). No fresh frame,
         nothing claimed."""
         latest = self.hub.latest
@@ -10850,7 +10850,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         """(2.0.3) Is this a touch the app is expected to answer, so "nothing changed" waits EXPECT_CHANGE_WAIT? A tap,
         long press or toggle aimed at an element of the agent's list that has an action. Not a point, an o ref (a point
         by then) or a picture text (not in the list), nor an element that does nothing (a static text). `waits` False
-        (2.0.4, JLD 3a): such a touch, whether or not this daemon waits EXPECT_CHANGE_WAIT."""
+        (2.0.4, drivers' 3a): such a touch, whether or not this daemon waits EXPECT_CHANGE_WAIT."""
         target = a.get("target")
         if (name not in EXPECT_TOOLS or (waits and self.settle_expect <= 0) or not isinstance(target, ui.Target)
                 or target.point is not None or _PICTURE_TEXT.get() or _PICTURE_AIM.get() is not None):
