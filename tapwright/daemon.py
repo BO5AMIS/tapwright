@@ -10215,8 +10215,14 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # (2.0.4, phone 2026-11-28) `back`'s own read was cut (a shopping app's product page): its own list can't prove
             # "exactly one", but the agent's last answer may have the button, and the picture shows one: a person taps that
             own, how, rtl = await self._own_back_elsewhere(view)
-        if rtl is None:
-            rtl = ui.is_rtl([t for e in (own_items or getattr(view, "items", None) or []) for t in (e.label, e.value, e.text) if t])
+        if own is not None:
+            rtl = own.center[0] > s.screen[0] / 2
+        elif rtl is None:
+            # (2.0.4 part 3, review H2) the swipe's edge from the layout only: the back controls the read (or the agent's
+            # list) has in a top corner (several, all on the right: right to left); with no such evidence the left edge,
+            # as 2.0.3. Never from the language of the words: on a list, a swipe from the wrong edge is a row's trailing
+            # swipe, which may delete it
+            rtl = bool(ui.back_side(own_items or getattr(view, "items", None) or [], s.screen))
         if own is not None and (word := self._needs_person(own)) is not None:
             # (review RF M1) a control a touch on which would need a person's OK is never `back`'s to tap
             raise Refused("not_actionable", f"no_action: the control in the corner, {self._own_back_line(view, own)}, "
@@ -10301,7 +10307,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if view.items and view.seen == self.control.generation and not (view.moved or view.dropped or view.opened):
             mine = ui.own_back(view.items, s.screen)
             if mine is not None and await self._list_still_shows(view, mine):
-                return mine, "list", None
+                return mine, "list", mine.center[0] > s.screen[0] / 2
         return await self._own_back_in_picture()
 
     async def _list_still_shows(self, view, element: ui.Element) -> bool:
@@ -10424,18 +10430,27 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if note or not seen:
             return None, "", None
         width, height = s.screen
-        rtl = ui.is_rtl([line.text for line in seen])
         across, down = ui.OWN_BACK_LANDSCAPE if width > height else ui.OWN_BACK_UPRIGHT
         top = STATUS_BAR if height > width else 0.0
-        found = [line for line in seen
-                 if ui.picture_back(line.text) and line.rect[1] >= top and line.rect[1] + line.rect[3] <= down
-                 and ((line.rect[0] >= width - across and line.rect[0] + line.rect[2] <= width + 1) if rtl
-                      else line.rect[0] + line.rect[2] <= across)]
+
+        def corner(line: "ocr.Seen") -> bool | None:
+            """(2.0.4 part 3, review H2) True: in the top right corner, False: the top left, None: neither."""
+            if not (line.rect[1] >= top and line.rect[1] + line.rect[3] <= down):
+                return None
+            if line.rect[0] >= width - across and line.rect[0] + line.rect[2] <= width + 1:
+                return True
+            return False if line.rect[0] + line.rect[2] <= across else None
+        # (part 3, H2) both corners: the layout is where the back control is, never the language of the words; and (L2)
+        # a chevron counts only pointing toward its corner's edge
+        found = [(line, side) for line in seen
+                 if (side := corner(line)) is not None and ui.picture_back(line.text, right=side)]
+        sides = {side for _, side in found}
+        rtl = next(iter(sides)) if len(sides) == 1 else None
         if len(found) != 1:
             return None, "", rtl
         if await self._banner_shown():
             return None, "", rtl  # (a banner's own words are no part of the app's screen)
-        line = found[0]
+        line = found[0][0]
         # (the visible text and, for the chevron alone, its own glyph: the element's label is what the answer shows)
         return ui.Element("", "button", line.text, "", "", line.rect, actions=("tap",), type="Button"), "picture", rtl
 

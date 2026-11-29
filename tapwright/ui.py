@@ -1739,19 +1739,6 @@ def norm_text(text: str) -> str:
     return _norm(text)
 
 
-def is_rtl(texts: "list[str] | tuple[str, ...]") -> bool:
-    """(2.0.4) Is this screen's text right to left: more letters of Arabic or Hebrew than of any other script? A right-to-left
-    layout has its back control in the top right corner, and its back swipe starts at the right edge."""
-    rtl = other = 0
-    for text in texts:
-        for c in text:
-            if "֐" <= c <= "ۿ" or "ݐ" <= c <= "ݿ" or "יִ" <= c <= "﷿" or "ﹰ" <= c <= "﻿":
-                rtl += 1
-            elif c.isalpha():
-                other += 1
-    return rtl > 0 and rtl >= other
-
-
 def _inside(inner: Element, outer: Element) -> bool:
     return (outer.x <= inner.x and outer.y <= inner.y and inner.x + inner.width <= outer.x + outer.width
             and inner.y + inner.height <= outer.y + outer.height)
@@ -2048,15 +2035,50 @@ def _means_back(e: Element) -> bool:
 
 
 CHEVRONS = "<>‹›〈〉❮❯⟨⟩«»←→"
+# (2.0.4 part 3, review L2) a back chevron points toward the screen's leading edge: left in a left-to-right layout (its
+# back control in the top left corner), right in a right-to-left one (top right). One pointing the other way is a "next"
+# or an expand control
+LEADING_LEFT = "<‹❮⟨〈«←"
+LEADING_RIGHT = ">›❯⟩〉»→"
 
 
-def picture_back(text: str) -> bool:
+def picture_back(text: str, right: bool = False) -> bool:
     """(2.0.4) Does a line of the picture's text say "back" and nothing else: a chevron or arrow alone, or one of BACK_LABELS
-    ("Back", "رجوع", "عودة"), with a chevron before or after it ("< Back", "‹ Back", "رجوع >") or none?"""
+    ("Back", "رجوع", "عودة"), with a chevron before or after it ("< Back", "‹ Back", "رجوع >") or none? (Part 3, review
+    L2) only a chevron that points toward the corner it is in: `right`, the top right corner (a right-to-left layout's)."""
+    wrong = LEADING_LEFT if right else LEADING_RIGHT
+    if any(c in wrong for c in text):
+        return False
     bare = _norm("".join(" " if c in CHEVRONS else c for c in text))
     if not bare:
         return len(text.strip()) == 1 and text.strip() in CHEVRONS
     return bare in {_norm(label) for label in BACK_LABELS}
+
+
+def _back_candidates(items: list[Element], screen: tuple[float, float], rtl: bool | None) -> list[Element]:
+    """The elements own_back takes from: in the top-left corner, the top-right one (`rtl`), or either (None)."""
+    across, down = OWN_BACK_LANDSCAPE if screen[0] > screen[1] else OWN_BACK_UPRIGHT
+    right = screen[0] - across
+
+    def corner(e: Element) -> bool:
+        on_right = e.x >= right and e.x + e.width <= screen[0] + 1
+        on_left = e.x >= -1 and e.x + e.width <= across
+        return on_right if rtl else on_left if rtl is False else on_left or on_right
+    return [e for e in items
+            if (e.role == "button" or "tap" in e.actions) and e.enabled and not e.in_alert and not e.placed
+            and e.width > 0 and e.height > 0 and e.y >= -1 and corner(e)
+            and e.y + e.height <= down and not e.covered_by
+            and _means_back(e)]
+
+
+def back_side(items: list[Element], screen: tuple[float, float]) -> bool | None:
+    """(2.0.4 part 3, review H2) The layout's leading edge as the screen's back controls show it: True (right to left) when
+    every element own_back would take lies in the top-right corner, False when all lie in the top left, None when there is
+    none or both corners have one. Never from the language of the screen's words: an English app with Arabic content
+    keeps its back control on the left."""
+    found = _back_candidates(items, screen, None)
+    sides = {e.center[0] > screen[0] / 2 for e in found}
+    return next(iter(sides)) if len(sides) == 1 else None
 
 
 def own_back(items: list[Element], screen: tuple[float, float], rtl: bool | None = None) -> Element | None:
@@ -2065,18 +2087,10 @@ def own_back(items: list[Element], screen: tuple[float, float], rtl: bool | None
     takes a tap (a button, or anything with the tap action), enabled, not in an alert nor in a view another process draws,
     whose frame lies wholly in the top-left corner (OWN_BACK_UPRIGHT, OWN_BACK_LANDSCAPE), nothing drawn over it, and whose
     id or label says back and nothing else (_means_back, review RF M1). One thing listed twice (one_thing) counts once.
-    None when none or several qualify: nothing is guessed. (2.0.4) `rtl` (None: told from the items' own words, is_rtl):
-    in a right-to-left layout the corner is the top right one."""
-    across, down = OWN_BACK_LANDSCAPE if screen[0] > screen[1] else OWN_BACK_UPRIGHT
-    if rtl is None:
-        rtl = is_rtl([t for e in items for t in (e.label, e.value, e.text) if t])
-    right = screen[0] - across
-    found = [e for e in items
-             if (e.role == "button" or "tap" in e.actions) and e.enabled and not e.in_alert and not e.placed
-             and e.width > 0 and e.height > 0 and e.y >= -1
-             and ((e.x >= right and e.x + e.width <= screen[0] + 1) if rtl else (e.x >= -1 and e.x + e.width <= across))
-             and e.y + e.height <= down and not e.covered_by
-             and _means_back(e)]
+    None when none or several qualify: nothing is guessed. (2.0.4) `rtl`: in a right-to-left layout the corner is the top
+    right one. (Part 3, review H2) None: either corner, and the one control found in both says which layout it is (never
+    the language of the screen's words: an English app with Arabic content lost its top-left back button)."""
+    found = _back_candidates(items, screen, rtl)
     return found[0] if len(found) == 1 else one_thing(found)
 
 

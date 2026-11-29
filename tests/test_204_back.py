@@ -130,6 +130,8 @@ def test_back_swipes_when_the_picture_shows_no_one_back_control(lines):
 
 
 def test_back_in_a_right_to_left_screen_taps_the_top_right_control_and_swipes_from_the_right_edge():
+    """(Part 3, review H2: the lead's rule) the right edge only on layout evidence: back controls in the top right corner.
+    Arabic words alone are no evidence: the swipe starts at the left edge, as 2.0.3."""
     async def go():
         d = make()
         stop, task = await started(d)
@@ -141,28 +143,71 @@ def test_back_in_a_right_to_left_screen_taps_the_top_right_control_and_swipes_fr
         picture_session_back(d, [seen("رجوع", (360, 60, 54, 24)), seen("حذاء رياضي", (300, 200, 100, 20))])
         r = await d.run_tool("a", "back", {"look": False})
         assert d.session.tap_points == [(387.0, 72.0)] and r["text"].startswith("Tapped the screen's back control")
-        # nothing to tap: the swipe starts at the right edge
+        # two back controls in the top right (none taken: not one), so the layout is right to left: the right edge
         d.session.tap_points.clear()
         d.session.calls.clear()
-        picture_session_back(d, [seen("حذاء رياضي", (300, 200, 100, 20))])
+        picture_session_back(d, [seen("رجوع", (360, 60, 54, 24)), seen(">", (400, 100, 12, 20)),
+                                 seen("حذاء رياضي", (300, 200, 100, 20))])
         feeder.start(frames=[b"D"], then=b"E")
         r = await d.run_tool("a", "back", {"look": False})
-        assert "swipe" in d.session.calls and d.session.last_point[0] > UPRIGHT[0] - 10
+        assert d.session.tap_points == [] and "swipe" in d.session.calls and d.session.last_point[0] > UPRIGHT[0] - 10
         assert r["text"].startswith("Swiped from the right edge.")
+        # nothing in either corner, the words Arabic: no evidence, the left edge
+        await feeder.stop()
+        d.session.calls.clear()
+        picture_session_back(d, [seen("حذاء رياضي", (300, 200, 100, 20)), seen("وصف المنتج", (16, 300, 200, 20))])
+        feeder.start(frames=[b"F"], then=b"G")
+        r = await d.run_tool("a", "back", {"look": False})
+        assert "swipe" in d.session.calls and d.session.last_point[0] < UPRIGHT[0] / 2
+        assert r["text"].startswith("Swiped from the left edge.")
         await feeder.stop()
         await finish(stop, task)
     run(go)
 
 
-def test_own_back_in_a_right_to_left_screen_is_the_top_right_one():
+def test_own_back_is_found_by_its_corner_not_by_the_screens_words():
+    """(Part 3, review H2: the lead's rule; the 2.0.4 test said a left "Back" next to Arabic words was no back control)"""
     right = button("e1", "رجوع", "back_button", rect=(374, 59, 40, 40))
     left = button("e2", "Back", "nav-back", rect=(16, 59, 40, 40))
     words = ui.Element("e3", "text", "نتائج البحث", "", "", (100, 60, 200, 30))
-    assert ui.own_back([right, words], UPRIGHT) is right  # told from the screen's own words
-    assert ui.own_back([left, words], UPRIGHT) is None  # the left corner is no back control there
+    more = ui.Element("e4", "text", "حذاء رياضي أسود مقاس ٤٢", "", "", (16, 200, 398, 30))
+    assert ui.own_back([right, words], UPRIGHT) is right  # a right-to-left layout's, top right
+    assert ui.own_back([left, words, more], UPRIGHT) is left  # an English layout with Arabic content: top left
+    assert ui.own_back([right, left], UPRIGHT) is None  # one in each corner: nothing is guessed
     assert ui.own_back([right, left], UPRIGHT, rtl=False) is left
-    assert ui.own_back([left, words], UPRIGHT, rtl=False) is left
-    assert ui.is_rtl(["نتائج البحث", "Shoes"]) and not ui.is_rtl(["Shoes", "نت"]) and not ui.is_rtl([])
+    assert ui.own_back([right, left], UPRIGHT, rtl=True) is right
+    assert ui.back_side([left, words, more], UPRIGHT) is False and ui.back_side([right, words], UPRIGHT) is True
+    assert ui.back_side([right, left], UPRIGHT) is None and ui.back_side([words, more], UPRIGHT) is None
+
+
+def test_back_on_an_english_list_with_arabic_content_taps_the_left_control_never_a_right_swipe():
+    """(Part 3, review H2) an English-layout shopping app's results with Arabic product names: the top-left back button
+    is tapped (2.0.4 swiped from the right edge: on a list, a row's trailing swipe, which may delete it)."""
+    async def go():
+        d = make()
+        stop, task = await started(d)
+        d.hub.publish(b"A")
+        feeder = FrameFeeder(d.hub).start(frames=[b"B"], then=b"C")
+        items = [button("e1", "icBrutalBack", "searchResultBackButton", rect=(16, 59, 40, 40)),
+                 button("e2", "حذاء رياضي أسود", "result-1", rect=(16, 200, 398, 120)),
+                 button("e3", "حقيبة ظهر جلدية كبيرة", "result-2", rect=(16, 330, 398, 120))]
+        d.session.screen = UPRIGHT
+        await looked(d, items)
+        r = await d.run_tool("a", "back", {"look": False})
+        assert r["text"].startswith("Tapped the screen's back button: e1 button \"icBrutalBack\"")
+        assert d.session.tap_points == [(36.0, 79.0)] and "swipe" not in d.session.calls
+        await feeder.stop()
+        await finish(stop, task)
+    run(go)
+
+
+def test_picture_back_takes_a_chevron_pointing_to_its_corners_edge_only():
+    """(Part 3, review L2) a lone ">" in the top left (a next or expand control) or "<" in the top right isn't back."""
+    for text in ("<", "‹", "« Back", "← Back", "Back"):
+        assert ui.picture_back(text) and not (text != "Back" and ui.picture_back(text, right=True))
+    for text in (">", "›", "»", "→", "Back >", "رجوع >"):
+        assert not ui.picture_back(text) and ui.picture_back(text, right=True)
+    assert ui.picture_back("رجوع") and ui.picture_back("رجوع", right=True)
 
 
 @pytest.mark.parametrize("look", [False, True])
