@@ -404,7 +404,8 @@ def test_a_new_app_whose_probe_is_cut_is_answered_from_its_picture(quick_bonus):
         stop, task = await started(d)
         r = await d.run_tool("a", "look", {"screenshot": False})
         assert r["text"].splitlines()[2] == daemon_module.PICTURE_HEAD and "probe" in s.calls
-        assert s.speed.kinds(SHOP) == ["c"] and 'e1 button' not in r["text"]
+        # (CodeRabbit, PR #32: as the real session records a 0.7 s probe that was cut: known, no kind kept)
+        assert s.speed.known(SHOP) and s.speed.kinds(SHOP) == [] and 'e1 button' not in r["text"]
         view = d.control.client("a")
         # (PF2c: the top band's line isn't proven the app's own on a first look; the next look lists it)
         assert view.ocr == {"o1": LINES[2].center} and view.items == []

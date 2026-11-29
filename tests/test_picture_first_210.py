@@ -66,7 +66,8 @@ class PictureSession(DescribingSession):
 
     async def _tree_read(self, read):
         self.long_reads.append(session_module.LONG_READS.get())
-        capped = session_module.READ_CAP.get() is not None
+        cap = session_module.READ_CAP.get()
+        capped = cap is not None
         if capped:
             self._record("probe")
         saved_tree, saved_tier = self.tree, self.tier
@@ -75,11 +76,14 @@ class PictureSession(DescribingSession):
         if capped:
             self.tier = self.probe_tier
         try:
-            return await read()
+            got = await read()
         finally:
             self.tree, self.tier = saved_tree, saved_tier
-            if capped:
-                self.speed.note(SHOP, self.probe_tier == "full", 300.0)
+        if capped:
+            # (CodeRabbit, PR #32) with its budget, as the real session records it: a probe cut at 0.7 s is no CUT (it
+            # makes the app known); only a read that came back is recorded
+            self.speed.note(SHOP, self.probe_tier == "full", 300.0, budget_ms=cap)
+        return got
 
     async def look(self, screenshot=True):
         got = await self._tree_read(lambda: DescribingSession.look(self, screenshot))
