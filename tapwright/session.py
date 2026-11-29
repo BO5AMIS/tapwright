@@ -2345,8 +2345,9 @@ class Session:
             if image is not None:
                 path += f"&image=1{f'&width={int(image)}' if image else ''}&quality={SHOT_QUALITY}"
             return path
+        limit, began = OCR_LIMIT.get() or OCR_WAIT, time.monotonic()
         try:
-            answer = await self._call("GET", path_of(languages), timeout=OCR_LIMIT.get() or OCR_WAIT, again=False)
+            answer = await self._call("GET", path_of(languages), timeout=limit, again=False)
         except (ConnectionLost, Unanswered):
             raise
         except DeviceError as e:
@@ -2357,7 +2358,12 @@ class Session:
             if not getattr(self, "default_languages_noted", False):
                 self.default_languages_noted = True
                 trace.note("ocr_languages_fallback", {"languages": languages})
-            answer = await self._call("GET", path_of(""), timeout=OCR_LIMIT.get() or OCR_WAIT, again=False)
+            # (CodeRabbit, PR #32) the two requests together stay within the limit: the retry has what is left (none
+            # left: the read ends, and a picture answer is the picture alone, as for a read past its limit)
+            left = limit - (time.monotonic() - began)
+            if left <= 0:
+                raise
+            answer = await self._call("GET", path_of(""), timeout=left, again=False)
         value = answer.get("value", answer) if isinstance(answer, dict) else None
         if isinstance(value, dict) and isinstance(value.get("ms"), dict):
             trace.note("ocr_wda_ms", {k: v for k, v in value["ms"].items()

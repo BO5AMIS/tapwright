@@ -632,3 +632,43 @@ def test_the_short_reads_front_question_records_no_app_for_read_planning():
         assert s.front_seen is None  # (the planning of the next read is untouched)
         assert await s.front_app() == ("com.example.other", 2) and s.front_seen[0] == "com.example.other"
     run(go)
+
+
+# ==== minor session.py:2350: the no-language retry gets what is left of the text read's limit ====
+
+@pytest.mark.parametrize("first_takes,retried", [(0.15, True), (0.25, False)])
+def test_the_ocr_retry_without_languages_has_only_the_time_left(state, monkeypatch, first_takes, retried):
+    from test_204_languages import LINES as OCR_LINES, PickyRunner
+    from tapwright.device import DeviceError
+
+    class SlowPicky(PickyRunner):
+        timeouts: list = []
+
+        async def http(self, method, path, payload=None, timeout=30.0):
+            if "/wda/tw/ocr" in path:
+                self.timeouts.append(timeout)
+                if "languages=" in path:
+                    await asyncio.sleep(first_takes)
+            return await super().http(method, path, payload, timeout)
+    monkeypatch.setattr(session_module, "OCR_LANGUAGES", session_module.DEFAULT_OCR_LANGUAGES)
+    monkeypatch.setattr(session_module, "OCR_LANGUAGES_SET", False)
+    runner = SlowPicky()
+    runner.timeouts = []
+    runner.ocr_value = OCR_LINES
+
+    async def go():
+        s = session_module.Session(runner)
+        await s.ensure()
+        token = session_module.OCR_LIMIT.set(0.2)  # (a picture answer's text limit)
+        try:
+            if retried:
+                assert (await s.read_text("accurate"))[0].text == "مرحبا Hello"
+            else:
+                with pytest.raises(DeviceError):
+                    await s.read_text("accurate")
+        finally:
+            session_module.OCR_LIMIT.reset(token)
+    run(go)
+    assert len(runner.timeouts) == (2 if retried else 1), runner.timeouts
+    if retried:
+        assert runner.timeouts[1] <= 0.2 - 0.15 + 0.02, runner.timeouts  # (what was left, never the whole limit again)
