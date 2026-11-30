@@ -36,7 +36,7 @@ def test_back_takes_the_button_from_the_agents_last_answer_when_its_own_read_is_
         d = make()
         stop, task = await started(d)
         d.hub.publish(b"A")
-        feeder = FrameFeeder(d.hub).start(frames=[b"B"], then=b"C")
+        feeder = FrameFeeder(d.hub).start(then=b"B").change_on_touch(d.session, b"C")
         await cut_product_page(d)
         r = await d.run_tool("a", "back", {"look": False})
         assert r["text"].startswith('Tapped the screen\'s back button: e1 button "icBrutalBack"')
@@ -51,7 +51,7 @@ def test_back_doesnt_take_an_old_lists_button_when_someone_acted_since():
         d = make()
         stop, task = await started(d)
         d.hub.publish(b"A")
-        feeder = FrameFeeder(d.hub).start(frames=[b"B"], then=b"C")
+        feeder = FrameFeeder(d.hub).start(then=b"B").change_on_touch(d.session, b"C")
         await cut_product_page(d)
         d.control.client("a").moved = True  # an action that returned no list ran since: the list may be another screen
         r = await d.run_tool("a", "back", {"look": False})
@@ -66,7 +66,7 @@ def test_back_doesnt_take_the_agents_button_when_another_app_is_in_front():
         d = make()
         stop, task = await started(d)
         d.hub.publish(b"A")
-        feeder = FrameFeeder(d.hub).start(frames=[b"B"], then=b"C")
+        feeder = FrameFeeder(d.hub).start(then=b"B").change_on_touch(d.session, b"C")
         await cut_product_page(d)
         d.control.client("a").seen_front = session_module.Front(session_module.FRONT_APP, "com.example.shop")
 
@@ -94,7 +94,7 @@ def test_back_finds_a_back_control_in_the_pictures_text_when_no_list_has_one(wor
         d = make()
         stop, task = await started(d)
         d.hub.publish(b"A")
-        feeder = FrameFeeder(d.hub).start(frames=[b"B"], then=b"C")
+        feeder = FrameFeeder(d.hub).start(then=b"B").change_on_touch(d.session, b"C")
         d.session.screen = UPRIGHT
         d.session.tier, d.session.tree = "shallow", []
         picture_session_back(d, [seen(word, (16, 60, 60, 24)), seen("Shoes", (16, 200, 80, 20))])
@@ -119,7 +119,7 @@ def test_back_swipes_when_the_picture_shows_no_one_back_control(lines):
         d = make()
         stop, task = await started(d)
         d.hub.publish(b"A")
-        feeder = FrameFeeder(d.hub).start(frames=[b"B"], then=b"C")
+        feeder = FrameFeeder(d.hub).start(then=b"B").change_on_touch(d.session, b"C")
         d.session.screen = UPRIGHT
         d.session.tier, d.session.tree = "shallow", []
         picture_session_back(d, lines)
@@ -137,7 +137,7 @@ def test_back_in_a_right_to_left_screen_taps_the_top_right_control_and_swipes_fr
         d = make()
         stop, task = await started(d)
         d.hub.publish(b"A")
-        feeder = FrameFeeder(d.hub).start(frames=[b"B"], then=b"C")
+        feeder = FrameFeeder(d.hub).start(then=b"B").change_on_touch(d.session, b"C")
         d.session.screen = UPRIGHT
         # the control by its picture: top right
         d.session.tier, d.session.tree = "shallow", []
@@ -151,7 +151,7 @@ def test_back_in_a_right_to_left_screen_taps_the_top_right_control_and_swipes_fr
         picture_session_back(d, [seen("رجوع", (360, 60, 54, 24)), seen(">", (400, 100, 12, 20)),
                                  seen("حذاء رياضي", (300, 200, 100, 20))])
         await feeder.stop()  # (CodeRabbit, PR #32: the first producer stops before the next starts, as below)
-        feeder.start(frames=[b"D"], then=b"E")
+        feeder.start(then=b"D").change_on_touch(d.session, b"E")
         r = await d.run_tool("a", "back", {"look": False})
         assert d.session.tap_points == [] and "swipe" in d.session.calls and d.session.last_point[0] > UPRIGHT[0] - 10
         assert r["text"].startswith("Swiped from the right edge.")
@@ -159,7 +159,7 @@ def test_back_in_a_right_to_left_screen_taps_the_top_right_control_and_swipes_fr
         await feeder.stop()
         d.session.calls.clear()
         picture_session_back(d, [seen("حذاء رياضي", (300, 200, 100, 20)), seen("وصف المنتج", (16, 300, 200, 20))])
-        feeder.start(frames=[b"F"], then=b"G")
+        feeder.start(then=b"F").change_on_touch(d.session, b"G")
         r = await d.run_tool("a", "back", {"look": False})
         assert "swipe" in d.session.calls and d.session.last_point[0] < UPRIGHT[0] / 2
         assert r["text"].startswith("Swiped from the left edge.")
@@ -190,7 +190,7 @@ def test_back_on_an_english_list_with_arabic_content_taps_the_left_control_never
         d = make()
         stop, task = await started(d)
         d.hub.publish(b"A")
-        feeder = FrameFeeder(d.hub).start(frames=[b"B"], then=b"C")
+        feeder = FrameFeeder(d.hub).start(then=b"B").change_on_touch(d.session, b"C")
         items = [button("e1", "icBrutalBack", "searchResultBackButton", rect=(16, 59, 40, 40)),
                  button("e2", "حذاء رياضي أسود", "result-1", rect=(16, 200, 398, 120)),
                  button("e3", "حقيبة ظهر جلدية كبيرة", "result-2", rect=(16, 330, 398, 120))]

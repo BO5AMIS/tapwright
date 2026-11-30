@@ -79,6 +79,25 @@ class FrameFeeder:
         self._task = asyncio.create_task(feed())
         return self
 
+    def change_on_touch(self, session, frame: bytes) -> "FrameFeeder":
+        """The screen changes with the touch, never on a timer: the session's next tap or swipe makes `frame` the one
+        that repeats. (CI, Python 3.10: a first frame published a few ms after the start could go out before the
+        action's mark, so `frames=[B], then=C` sometimes showed no change after the touch.) Calling it again sets the
+        frame the next touch shows; the session's methods are wrapped once."""
+        self.on_touch = frame
+        if getattr(session, "_feeder_wrapped", None) is not self:
+            tap, swipe = session.tap, session.swipe
+
+            async def tapped(*a, **kw):
+                self.then = self.on_touch
+                return await tap(*a, **kw)
+
+            async def swiped(*a, **kw):
+                self.then = self.on_touch
+                return await swipe(*a, **kw)
+            session.tap, session.swipe, session._feeder_wrapped = tapped, swiped, self
+        return self
+
     async def stop(self) -> None:
         if self._task is not None:
             self._task.cancel()
