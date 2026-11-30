@@ -139,7 +139,9 @@ def test_typed_shows_a_formatted_or_hidden_value():
     """(Part 3, review M1) a field that regroups digits, or shows a password's dots as full stops."""
     assert daemon_module.typed_shows("4242424242424242", [], [seen("4242 4242 4242 4242", 300)]) == "formatted"
     assert daemon_module.typed_shows("5551234567", [], [seen("(555) 123-4567", 300)]) == "formatted"
-    assert daemon_module.typed_shows("hunter2", [seen("Password", 300)], [seen(".......", 300)]) == "formatted"
+    # (CodeRabbit, PR #32: only the dots inside the field the keys were sent to count, so the field is given)
+    assert daemon_module.typed_shows("hunter2", [seen("Password", 300)], [seen(".......", 300)],
+                                     field=(0.0, 290.0, 430.0, 44.0)) == "formatted"
     assert daemon_module.typed_shows("4242424242424242", [], [seen("Card number", 300)]) == ""
 
 
@@ -211,7 +213,8 @@ def test_with_no_picture_before_a_full_stop_is_no_password_dot():
     assert daemon_module.typed_shows("hunter2", None, [seen("Password", 300), seen("•••••••", 340)]) == ""
     assert daemon_module.typed_shows("hunter2", None, [seen(". . . . . . .", 340)]) == ""
     assert daemon_module.typed_shows("hunter2", [seen("Password", 300)],
-                                     [seen("Password", 300), seen("•••••••", 340)]) == "formatted"  # (with a before: proof)
+                                     [seen("Password", 300), seen("•••••••", 340)],
+                                     field=(0.0, 330.0, 430.0, 44.0)) == "formatted"  # (with a before and the field: proof)
     assert daemon_module.typed_shows("dogs", None, [seen("Search dogs", 100)]) == "as typed"
     assert daemon_module.typed_shows("4242424242424242", None, [seen("4242 4242 4242 4242", 300)]) == "formatted"
 

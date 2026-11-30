@@ -37,21 +37,28 @@ def test_a_period_new_in_a_status_line_is_no_typing_proof():
     assert daemon_module.typed_shows("abc", before, [seen("Password", 300), seen("Saved. Done.", 500)]) == ""
 
 
+FIELD = (20.0, 336.0, 200.0, 32.0)  # the frame of the field the keys were sent to (its dots' line at y 340)
+
+
 def test_a_new_line_of_dots_still_proves_a_secure_field_typed():
     before = [seen("Password", 300)]
-    assert daemon_module.typed_shows("abc", before, [seen("Password", 300), seen("...", 340)]) == "formatted"
-    assert daemon_module.typed_shows("abc", before, [seen("•••", 300)]) == "formatted"
-    assert daemon_module.typed_shows("abc", before, [seen(". . .", 300)]) == "formatted"
+    for dots in ("...", "•••", ". . ."):
+        assert daemon_module.typed_shows("abc", before, [seen("Password", 300), seen(dots, 340)],
+                                         field=FIELD) == "formatted"
 
 
 def test_a_progress_line_of_dots_growing_is_no_typing_proof():
-    """(CodeRabbit follow-up) A field shows one dot per key: dots that grow by less than the keys sent (a progress
-    indicator's ".." to "..."), or a single key's one dot, prove nothing."""
+    """(CodeRabbit follow-ups) A field shows one dot per key, in the field: dots that grow by less than the keys sent
+    (a progress indicator's ".." to "..."), a single key's one dot, dots outside the field the keys were sent to (a
+    progress line's ".." to "....."), or dots with no field known prove nothing."""
     before = [seen("Password", 300), seen("..", 500)]
-    assert daemon_module.typed_shows("abc", before, [seen("Password", 300), seen("...", 500)]) == ""
-    assert daemon_module.typed_shows("a", [seen("Password", 300)], [seen("Password", 300), seen(".", 340)]) == ""
+    assert daemon_module.typed_shows("abc", before, [seen("Password", 300), seen("...", 500)], field=FIELD) == ""
+    assert daemon_module.typed_shows("a", [seen("Password", 300)], [seen("Password", 300), seen(".", 340)],
+                                     field=FIELD) == ""
+    assert daemon_module.typed_shows("abc", before, [seen("Password", 300), seen(".....", 500)], field=FIELD) == ""
+    assert daemon_module.typed_shows("abc", before, [seen("...", 340), seen("..", 500)]) == ""  # (no field known)
     # the field's own dots, one per key, still prove it beside the progress line
-    assert daemon_module.typed_shows("abc", before, [seen("...", 340), seen("..", 500)]) == "formatted"
+    assert daemon_module.typed_shows("abc", before, [seen("...", 340), seen("..", 500)], field=FIELD) == "formatted"
 
 
 # ==== 4733607756: a tree look with `ocr: true` cuts down to the layer the last picture answer kept ====
@@ -155,10 +162,10 @@ def test_a_target_with_no_id_whose_place_now_holds_another_control_is_refused():
     run(go)
 
 
-@pytest.mark.parametrize("was,now,taps", [("1", "2", False), ("", "", True), ("1", "1", True), ("Stop 0:12", "Stop 0:13", True)])
+@pytest.mark.parametrize("was,now,taps", [("1", "2", False), ("", "", False), ("1", "1", True), ("Stop 0:12", "Stop 0:13", True)])
 def test_a_target_with_no_id_and_no_words_keeps_its_place_only_unchanged(was, now, taps):
     """(CodeRabbit follow-up) A label with no words (digits alone, or none) has no identity a digit change can keep:
-    "1" become "2" at the same place is refused stale; the very same label, or a label whose words stay, still taps."""
+    "1" become "2" at the same place is refused stale, and so is a control with no label at all (nothing names it); the very same label, or a label whose words stay, still taps."""
     from test_204b import _steady_daemon
     from test_204d import OTHER_RECT, STOP_RECT, _waits_then
     from tapwright.session import Refused

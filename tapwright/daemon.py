@@ -1368,7 +1368,8 @@ def keys_top_in_text(seen: "list[ocr.Seen]", screen: tuple[float, float]) -> flo
 
 
 def typed_shows(text: str, before: "list[ocr.Seen] | None", after: "list[ocr.Seen]",
-                held: "list[str] | None" = None) -> str:
+                held: "list[str] | None" = None,
+                field: "tuple[float, float, float, float] | None" = None) -> str:
     """(2.0.4) Does the picture after typing show `text` (or its last 8 characters, a long one wraps) more often than before
     it, in the screen's words (Arabic folded): "as typed"? (Part 3, review M1) Else "formatted": with spaces and
     punctuation left out on both sides (a card number regrouped, a phone number in brackets), or, for a secure field, more
@@ -1404,15 +1405,23 @@ def typed_shows(text: str, before: "list[ocr.Seen] | None", after: "list[ocr.See
     # (CodeRabbit, PR #32) a secure field's dots are a line of dots alone: a full stop new in another line (a status
     # line's "Saving." or "Done.") is no sign that the keys reached a field. (CodeRabbit, PR #32, follow-up) and a field
     # shows one dot per key: the dots must grow by the keys sent at least, two keys or more, so a progress line of dots
-    # ("..", then "...") is never proof; fewer (a replaced value, Vision missing a dot) is unverified, never a success
-    grown = _secure_dots(after) - _secure_dots(before)
+    # ("..", then "...") is never proof; fewer (a replaced value, Vision missing a dot) is unverified, never a success.
+    # (CodeRabbit, PR #32, second follow-up) and only the dots inside the field the keys were sent to (`field`, the
+    # frame the runner gave for the focusing tap) count: a progress line elsewhere ("..", then ".....") never does, and
+    # with no field known the dots prove nothing (unverified)
+    if field is None:
+        return ""
+    grown = _secure_dots(after, field) - _secure_dots(before, field)
     return "formatted" if len(text) >= 2 and grown >= len(text) else ""
 
 
-def _secure_dots(seen: "list[ocr.Seen]") -> int:
-    """(CodeRabbit, PR #32) The dots of the lines that are only dots (a secure field's, bullets or Vision's full stops)."""
+def _secure_dots(seen: "list[ocr.Seen]", field: "tuple[float, float, float, float]") -> int:
+    """(CodeRabbit, PR #32) The dots of the lines that are only dots (a secure field's, bullets or Vision's full stops),
+    whose centre lies inside `field` (4 pt of slack: a field's frame and the read's box differ that much)."""
+    x, y, w, h = field
     return sum(len(bare) for line in seen
-               if (bare := line.text.replace(" ", "")) and all(c in _SECURE_DOTS for c in bare))
+               if (bare := line.text.replace(" ", "")) and all(c in _SECURE_DOTS for c in bare)
+               and x - 4 <= line.center[0] <= x + w + 4 and y - 4 <= line.center[1] <= y + h + 4)
 
 
 def _cut_short(tree: object) -> bool:
@@ -1922,10 +1931,10 @@ class PictureTyped(Noted):
         left out on both sides, review PF3 finding 11): unchanged when it shows the text, else "Sent…, but". (PF3d, the
         lead's decision 2) `uncut`: the same lines before a system layer's cut, when it cut any: the text that shows only
         there was hidden with a layer's lines (the group rule), so it isn't said to be missing."""
-        if not self.text or typed_shows(self.text, list(self.before), seen):
+        if not self.text or typed_shows(self.text, list(self.before), seen, field=self.field):
             return str(self)
         count = f"{len(self.text)} character{'s' if len(self.text) != 1 else ''}"
-        if uncut is not None and typed_shows(self.text, list(self.before), uncut):
+        if uncut is not None and typed_shows(self.text, list(self.before), uncut, field=self.field):
             return (f"Typed {count} into {self.where}, but lines of a notification or another layer came beside it, so "
                     "this answer hides the text with them. Look again in a few seconds; don't type it again.")
         return (f"Sent {count} to {self.where}, but the text doesn't show in the picture: the keys may have gone nowhere "
@@ -12016,8 +12025,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if here is not None:
             # (CodeRabbit, PR #32 follow-up) a label with no words but its digits ("1", "2", or none) carries no identity
             # to keep across a digit change: there only the very same label and value count ("1" become "2" is stale)
+            # (CodeRabbit, PR #32, second follow-up) and with no identifier, no label and no value nothing names it: the
+            # control at its place after the wait may be another one, so the touch is refused stale (look again)
             wordless = not _no_digits(was.label or "").strip()
-            if not was.identifier and (_no_digits(here.label) != _no_digits(was.label)
+            nameless = not (was.label or "").strip() and not (was.value or "").strip()
+            if not was.identifier and (nameless or _no_digits(here.label) != _no_digits(was.label)
                                        or (wordless and (here.label, here.value) != (was.label, was.value))):
                 # (CodeRabbit, PR #32) role and frame alone are no identity: "Save" whose place now holds "Delete" is
                 # another control. Only digits may change in place with no identifier (a timer, a count ticking)
