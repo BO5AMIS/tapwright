@@ -324,8 +324,8 @@ Picture first, round 1. Runner 15 as before.
     `scroll` to an id or a label on a picture view goes by its element, never a picture search. A label or text is
     matched as written before Arabic is folded (two words that fold to one are told apart); words that fold to nothing
     never match an element with no label.
-  - Answers: a picture diff says a line whose digits changed (a total), never takes it for a misread; new dots prove
-    typing only in a line of dots; typed text that folds to nothing is checked, never said to show; `wait_for {gone}`
+  - Answers: a picture diff says a line whose digits changed (a total), never takes it for a misread; new dots never
+    prove typing (a loading line of dots over a field looks the same), only said, unconfirmed; typed text that folds to nothing is checked, never said to show; `wait_for {gone}`
     can't be told while a layer's sign stands; a submit-only typing says "Pressed return"; a dry run of a scroll to a
     text already on screen answers as a dry run.
   - Reads: a look's or an action's read that opted out of the 8 s read never sends one after another app's retry; the
@@ -349,8 +349,8 @@ Four findings of a phone run on a shopping app (2026-11-28).
 - `type_text` without a target on a screen whose elements weren't read sends no key unless a keyboard shows (the read's
   keyboard, or its keys in the picture's text) and says `Sent N characters, but the picture doesn't show the text`
   (look before typing anything more: this path can't clear a field) when the typed text isn't there afterwards. It
-  answered `Typed` while no field had focus. A value the field shows regrouped or hidden (a card number, a phone number,
-  a password's dots) answers `Typed` with a note; a picture that couldn't be read is said so. Two picture reads at most.
+  answered `Typed` while no field had focus. A value the field shows regrouped (a card number, a phone number) answers
+  `Typed` with a note (2.1.0: a password's dots are never proof, see above); a picture that couldn't be read is said so. Two picture reads at most.
 - A tap by text is no longer refused `closing the keyboard opened another screen` on the screen it was made on. After the
   keyboard closes, "another screen" is judged by the picture above the keyboard when a read was cut, not by a cut list.
 - A tap by the words an empty field shows (its placeholder) finds the field, after its label and value; a placeholder

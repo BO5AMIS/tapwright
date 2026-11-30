@@ -40,39 +40,34 @@ def test_a_period_new_in_a_status_line_is_no_typing_proof():
 FIELD = (20.0, 336.0, 200.0, 32.0)  # the frame of the field the keys were sent to (its dots' line at y 340)
 
 
-def test_a_new_line_of_dots_still_proves_a_secure_field_typed():
+def test_dots_are_never_typing_proof_but_a_fields_dots_are_said():
+    """(CodeRabbit follow-ups) The picture can't tell a secure field's dots from a loading line of dots over it: new dots
+    never make typed_shows say the text shows. dots_grew (only the unverified answer's wording) needs one new dot per
+    key, two keys or more, inside the runner's focused field."""
     before = [seen("Password", 300)]
     for dots in ("...", "•••", ". . ."):
-        assert daemon_module.typed_shows("abc", before, [seen("Password", 300), seen(dots, 340)],
-                                         field=FIELD) == "formatted"
+        after = [seen("Password", 300), seen(dots, 340)]
+        assert daemon_module.typed_shows("abc", before, after, field=FIELD) == ""
+        assert daemon_module.dots_grew("abc", before, after, FIELD)
+    progress = [seen("Password", 300), seen("..", 500)]
+    assert not daemon_module.dots_grew("abc", progress, [seen("Password", 300), seen("...", 500)], FIELD)
+    assert not daemon_module.dots_grew("abc", progress, [seen("Password", 300), seen(".....", 500)], FIELD)
+    assert not daemon_module.dots_grew("a", before, [seen("Password", 300), seen(".", 340)], FIELD)
+    assert not daemon_module.dots_grew("abc", progress, [seen("...", 340), seen("..", 500)], None)
 
 
-def test_a_progress_line_of_dots_growing_is_no_typing_proof():
-    """(CodeRabbit follow-ups) A field shows one dot per key, in the field: dots that grow by less than the keys sent
-    (a progress indicator's ".." to "..."), a single key's one dot, dots outside the field the keys were sent to (a
-    progress line's ".." to "....."), or dots with no field known prove nothing."""
-    before = [seen("Password", 300), seen("..", 500)]
-    assert daemon_module.typed_shows("abc", before, [seen("Password", 300), seen("...", 500)], field=FIELD) == ""
-    assert daemon_module.typed_shows("a", [seen("Password", 300)], [seen("Password", 300), seen(".", 340)],
-                                     field=FIELD) == ""
-    assert daemon_module.typed_shows("abc", before, [seen("Password", 300), seen(".....", 500)], field=FIELD) == ""
-    assert daemon_module.typed_shows("abc", before, [seen("...", 340), seen("..", 500)]) == ""  # (no field known)
-    # the field's own dots, one per key, still prove it beside the progress line
-    assert daemon_module.typed_shows("abc", before, [seen("...", 340), seen("..", 500)], field=FIELD) == "formatted"
-
-
-def test_dots_in_the_tapped_lines_box_prove_nothing_without_the_runners_focused_field():
-    """(CodeRabbit, third follow-up) With no frame from the runner, the typing's frame is the tapped line's box, which
-    may be a progress line's own: dots growing there ("..", then ".....") answer "Sent…, but", never Typed; in the
-    field the runner said has the focus they still prove it."""
+def test_dots_growing_in_the_field_answer_sent_and_unverified_never_typed():
+    """(CodeRabbit, third and fourth follow-ups) Dots growing in the runner's focused field ("..", then ".....": a
+    password's, or a loading line over the field) answer that the keys were sent and the field shows dots, unconfirmed;
+    in the tapped line's box (no frame from the runner) they are not even said."""
     def typed(focused):
         done = daemon_module.PictureTyped("Typed 3 characters into the field at (120, 352) (read from the picture).")
         done.text, done.before, done.where = "abc", (seen("..", 340),), "the field at (120, 352)"
         done.field, done.focused = FIELD, focused
         return done.verdict([seen(".....", 340)])
-    assert typed(None).startswith("Sent 3 characters")
-    assert typed(FIELD).startswith("Typed 3 characters")
-
+    assert typed(None).startswith("Sent 3 characters to the field at (120, 352), but the text doesn't show")
+    said = typed(FIELD)
+    assert said.startswith("Sent 3 characters") and "shows a dot for each" in said and "can't confirm" in said
 
 # ==== 4733607756: a tree look with `ocr: true` cuts down to the layer the last picture answer kept ====
 

@@ -1406,13 +1406,20 @@ def typed_shows(text: str, before: "list[ocr.Seen] | None", after: "list[ocr.See
     # line's "Saving." or "Done.") is no sign that the keys reached a field. (CodeRabbit, PR #32, follow-up) and a field
     # shows one dot per key: the dots must grow by the keys sent at least, two keys or more, so a progress line of dots
     # ("..", then "...") is never proof; fewer (a replaced value, Vision missing a dot) is unverified, never a success.
-    # (CodeRabbit, PR #32, second follow-up) and only the dots inside the field the keys were sent to (`field`, the
-    # frame the runner gave for the focusing tap) count: a progress line elsewhere ("..", then ".....") never does, and
-    # with no field known the dots prove nothing (unverified)
-    if field is None:
-        return ""
-    grown = _secure_dots(after, field) - _secure_dots(before, field)
-    return "formatted" if len(text) >= 2 and grown >= len(text) else ""
+    # (CodeRabbit, PR #32, second and fourth follow-ups) and the picture can't tell a secure field from a progress line
+    # of dots over it: dots are never proof here. `field` is kept for dots_grew, which only words the unverified answer
+    del field
+    return ""
+
+
+def dots_grew(text: str, before: "list[ocr.Seen]", after: "list[ocr.Seen]",
+              field: "tuple[float, float, float, float] | None") -> bool:
+    """(CodeRabbit, PR #32, fourth follow-up) Did lines of dots alone grow by one per key at least (two keys or more)
+    inside `field` (the runner's focused field)? Never proof that the keys went in (a loading line of dots over the
+    field looks the same): only the unverified answer says the field shows dots, so the agent knows why."""
+    if field is None or len(text) < 2:
+        return False
+    return _secure_dots(after, field) - _secure_dots(before, field) >= len(text)
 
 
 def _secure_dots(seen: "list[ocr.Seen]", field: "tuple[float, float, float, float]") -> int:
@@ -1940,6 +1947,11 @@ class PictureTyped(Noted):
         if uncut is not None and typed_shows(self.text, list(self.before), uncut, field=self.focused):
             return (f"Typed {count} into {self.where}, but lines of a notification or another layer came beside it, so "
                     "this answer hides the text with them. Look again in a few seconds; don't type it again.")
+        if dots_grew(self.text, list(self.before), seen, self.focused):
+            # (CodeRabbit, PR #32, fourth follow-up) unverified, but said as it is: a password field hides its text
+            return (f"Sent {count} to {self.where}; the field shows a dot for each of them, as a password field does, but "
+                    "the picture can't confirm the keys went in (this screen's elements weren't read). Check with "
+                    "look {\"elements\": \"all\"} before relying on it; don't type it again blindly.")
         return (f"Sent {count} to {self.where}, but the text doesn't show in the picture: the keys may have gone nowhere "
                 "(this screen's elements weren't read). Look, then tap the field and type again.")
 
