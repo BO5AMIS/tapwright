@@ -488,19 +488,21 @@ def test_a_session_whose_runner_gave_the_scale_needs_no_wda_screen_read(state):
 
 # ---- 5. pictures: the runner's JPEG shot, and a cut-short look's picture with its text in one request ----
 
-def _jpeg(width=400, height=868) -> bytes:
+def _jpeg(width=400, height=868, colour=(0, 0, 255)) -> bytes:
     import io
 
     from PIL import Image
     out = io.BytesIO()
-    Image.new("RGB", (width, height), (0, 0, 255)).save(out, "JPEG")
+    Image.new("RGB", (width, height), colour).save(out, "JPEG")
     return out.getvalue()
 
 
-def test_the_session_takes_jpeg_shots_and_reads_text_with_its_picture_on_a_v11_runner(state):
+def test_the_session_takes_jpeg_shots_and_reads_text_with_its_picture_on_a_v11_runner(state, monkeypatch):
     import base64
 
+    from tapwright import session as session_module
     from tapwright.session import Session
+    monkeypatch.setattr(session_module, "OCR_LANGUAGES", "")  # (2.0.4: unset means en-US,ar-SA; set empty: Vision's default)
     runner = _v11()
     picture = _jpeg()
     real = runner.http
@@ -593,7 +595,9 @@ def test_a_cut_short_look_without_a_stream_frame_gets_picture_and_text_in_one_re
         stop, task = await started(d)
         r = await d.run_tool("a", "look", {})
         assert s.pictures == [("ocr+image", shotlib.DEFAULT_WIDTH)] and "read_text" not in s.calls and "screenshot" not in s.calls
-        assert r["image"] is not None and ui.ELEMENTS_NONE + "; text read from the picture:" in r["text"]
+        # (2.1.0 round PF2c, the lead's rule: the feed's text is all in the top band, not proven the app's own on a
+        # first look: read, not shown, said so)
+        assert r["image"] is not None and ui.ELEMENTS_NONE + "; the text read from the picture isn't shown (see the note)."             in r["text"] and daemon_module.VEIL_UNPROVEN in r["text"]
         # an action's picture on the cut-short screen: the JPEG shot, never the PNG
         r = await d.run_tool("a", "swipe", {"x0": 200, "y0": 700, "x1": 200, "y1": 200})
         assert s.pictures[-1] == ("shot", shotlib.DEFAULT_WIDTH) and "screenshot" not in s.calls and r["image"] is not None
@@ -621,7 +625,7 @@ def test_a_paired_look_during_an_unlock_shows_no_picture(monkeypatch):
     run(go)
 
 
-def test_a_whole_look_or_a_stream_frame_keeps_the_picture_and_the_text_apart(monkeypatch):
+def test_a_cut_short_look_with_a_stream_frame_sends_the_capture_its_text_was_judged_on(monkeypatch):
     from fakes import FrameFeeder
     from test_daemon import finish, run, started
 
@@ -631,12 +635,28 @@ def test_a_whole_look_or_a_stream_frame_keeps_the_picture_and_the_text_apart(mon
     async def go():
         box = {}
         s = _shooting_feed(box)
+        paired = s.read_text_and_picture
+
+        async def read_text_and_picture(level="accurate", width=None):
+            seen, _ = await paired(level, width)
+            return seen, _jpeg(colour=(255, 0, 0))  # (CodeRabbit, PR #32: the capture red, the stream's frame blue)
+        s.read_text_and_picture = read_text_and_picture
         d = box["d"] = make(s)
         stop, task = await started(d)
         feeder = FrameFeeder(d.hub).start(then=_jpeg())
         await asyncio.sleep(0.05)
-        await d.run_tool("a", "look", {})  # the stream's fresh frame is the picture: only the text is asked
-        assert s.pictures == [] and "read_text" in s.calls
+        r = await d.run_tool("a", "look", {})
+        # (2.1.0 round PF2b, review PF2 finding 1) the text comes with the capture it was read from, in the same one
+        # request: a notification is judged on it. (PF2c, review PF2b finding 3) That capture, judged and painted, is
+        # the picture sent (the look's width), never the stream's frame from before the judgement; no other picture
+        assert s.pictures == [("ocr+image", 600)] and "read_text" not in s.calls and r["image"] is not None
+        import base64
+        import io
+
+        from PIL import Image
+        sent = Image.open(io.BytesIO(base64.b64decode(r["image"]))).convert("RGB")
+        red, _, blue = sent.getpixel((sent.width // 2, sent.height * 3 // 4))  # (below the band: as taken)
+        assert red > 200 and blue < 60, (red, blue)
         await feeder.stop()
         await finish(stop, task)
     run(go)

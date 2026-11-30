@@ -60,11 +60,18 @@ class ClientView:
     seen: int = -1
     items: list = field(default_factory=list)
     back_before: "tuple | None" = None  # `back` with look false: (the newest frame, the tree's signature) before its touch
+    swiped_from: "Frame | None" = None  # (2.0.4) `back`'s edge swipe: the newest frame before it, to tell a screen that didn't change
     read_at: float = float("-inf")  # the clock when `items` was read
     moved: bool = False  # an action that returned no list ran since: the screen has probably changed
     ocr: dict[str, tuple[float, float]] = field(default_factory=dict)  # ref (o1…) -> centre, from the last OCR reading
     ocr_gen: int = -1  # the generation as that text was read: another's action since moves the screen under the refs
     ocr_text: dict[str, str] = field(default_factory=dict)  # (2.0.3 round N) ref -> its text as that reading read it
+    # (2.0.4 last review L3) every line of the picture's text the agent's latest answer with one read: what already showed
+    picture_seen: list = field(default_factory=list)
+    # (2.1.0 round PF5) (bundle id, generation, the lines) the agent's last tree answer listed from the picture's text, as
+    # shown (after the top band's cut): what a picture answer under SpringBoard-over compares the screen with when no
+    # picture answer came since (daemon._over_reference). None after an answer that listed none
+    ocr_shown: "tuple | None" = None
     unlooked: int = 0  # how many answers since the last list or change block carried none (`look: false`)
     left_by_call: bool = False  # (2.0.3 round S2) open_app or open_url answered last, and no read since
     shown_off: list = field(default_factory=list)  # what lay off screen at the agent's last answer (for `~` lines)
@@ -84,6 +91,9 @@ class ClientView:
     typed_at: tuple[str, str] | None = None  # the place the agent typed text at: a move from there isn't a road (§18.2)
     place_seen: int = -1  # the screen generation `place` was worked out at: a person's input since makes it unknown
     tree: "ui.Tree | None" = None  # the tree of the agent's newest answer's read, for the place it shows
+    # (2.0.4 part 3, review L6) the agent's newest answer's read was whole (no runner tier cut it short): only such a list
+    # proves "exactly one" (`back`'s own control from it)
+    read_whole: bool = False
     # (name, bundle id) of the app the agent's last touch or open_app was meant for, until its next look: type_text
     # without a target types only there (1.7.8, X item 4)
     aimed_app: tuple[str, str] | None = None
@@ -93,6 +103,14 @@ class ClientView:
     # (review RP2 H2, RF L2) what came to the front while the newest answer was read: "" nothing, "banner" a notification
     # passing over the same app, "app" another app or the home screen
     front_moved: str = ""
+    # (2.0.4, last review L1) the process whose whole-screen view a refusal of this agent's touch named, until its next
+    # answer's read (`sheet_pending`); then (that process, the app it was over) for as long as the agent's answers show that
+    # app in front (`sheet_read`): its elements of those looks are the sheet's own, not covered by it
+    sheet_pending: str | None = None
+    sheet_read: "tuple[str, str] | None" = None
+    # (2.0.4 part 3, review H1) the session's count of hit answers that named the app itself (Session.sheet_gone) when
+    # `sheet_read` was set: once it has moved on, the sheet went, and a later one (the same process's) is refused again
+    sheet_gen: int = 0
     # (1.9.0, AGENT-TOOLS 1.17 §30) the way from the app's start this session is on (autoroute.Chain), the apps whose
     # `Known:` line was given, the hints given, the top-level calls made, single taps in a row along known roads, whether
     # `logs` was read, and whether the last move went along a road the map had
@@ -105,6 +123,64 @@ class ClientView:
     logs_mark: dict = field(default_factory=dict)  # app: its log ring's count when this session last read logs (or first saw it)
     done_taken_back: str | None = None  # what a Done key's new line taken back says, for the refusal that follows
     road_known: bool | None = None
+    # (2.1.0, picture first) the agent's newest answer was made from the screen's picture, not its elements: the app's
+    # bundle id and the text lines it listed as o refs (daemon.PictureSeen); None after an answer that listed elements
+    picture: object | None = None
+    # (2.1.0 round PF2b, review PF2 finding 1) the last picture answer kept across an action that made none (`look:
+    # false`, a run's steps): only what the next answer compares its top band with is used of it (its band's marks, its
+    # lines, a system layer); and (PF2c) the boxes of the targets this agent's own actions aimed at since its last picture
+    # answer (text inside one is explained: per agent, never another's touch, review PF2 L9)
+    picture_before: object | None = None
+    acted: list = field(default_factory=list)
+    # (2.1.0 round PF2c; PF2d) bundle id -> the sightings of top-band lines in this agent's reads of that app with no system
+    # layer signal (daemon.OwnLine: a veil.Mark, a keyed digest, a length and a place, never the text; when first seen; and
+    # whether a later sighting proved it). A line of the band is shown only when proven the app's own: seen again at the
+    # same place OWN_AGE s or more after its first sighting, said there by the app's own tree, or explained by a touch
+    own_top: dict = field(default_factory=dict)
+    # (2.1.0 round PF4) bundle id -> the top lines holding still in this agent's reads of that app (daemon.StillLine: a
+    # keyed digest, a place and the picture around it, never the text); `band_still`: bundle id -> (the band's picture
+    # below the status bar, since when it held so with no sign but the carry, last seen); `sign_at`: bundle id -> when a
+    # sign of a layer was last found
+    still_top: dict = field(default_factory=dict)
+    band_still: dict = field(default_factory=dict)
+    sign_at: dict = field(default_factory=dict)
+    # (2.1.0 round PF4c, the lead's decision) bundle id -> (carrying, the band's thumbnail, veil.band_thumb): while no
+    # sign, the band at this agent's last read of that app; from the first sign of a carry on, the band as it was before
+    # it, kept unchanged (None: no picture before the sign kept) until a read finds no sign again. Pixels at 3 points
+    # to a pixel, never text. (PF4d, review PF4b Q1, the lead's decision) Kept only from a read with no sign AND no line
+    # younger than OWN_AGE in the band: a read that may already show an unsigned banner is no "before"
+    band_pre: dict = field(default_factory=dict)
+    # (PF4d, review PF4b Q1) bundle id -> whether the band was seen UNLIKE band_pre (at a read or in a stream frame) since
+    # the carry's first sign: a return needs a departure. False at each read with no sign
+    band_left: dict = field(default_factory=dict)
+    # (PF4d, review PF4b Q1) bundle id -> the live stream's frame at the read band_pre was kept from, cut to the band (a
+    # stream thumb, about 2.7 points to a pixel; None: no frame then): a frame between reads unlike it is a departure
+    band_pre_frame: dict = field(default_factory=dict)
+    # (PF2d, the lead's decision 3) bundle id -> what the app's own elements said where, from this agent's whole tree reads
+    # of that app ((normalised words, rect) pairs; the app's own text, as its element list is): a top line they say is proven
+    tree_words: dict = field(default_factory=dict)
+    # (2.1.0 round PF2f, review PF2e finding 3) bundle id -> the screen generation its tree_words were read at: any action
+    # since drops them (the words are of that screen only)
+    tree_gen: dict = field(default_factory=dict)
+    # (2.1.0 round PF2g, the lead's decision on review PF2e finding 3) bundle id -> the stream frame its tree_words were
+    # read on (view.read_frame then, or None): a word proves a line only while the picture around its frame is alike
+    tree_frame: dict = field(default_factory=dict)
+    # (2.1.0 round PF3) typing aimed by a slow app's picture, until its answer reads the picture (daemon.PictureTyped)
+    typed_check: object | None = None
+    # (2.1.0 round PF3b, review PF3 finding 6) the boxes (points) of the fields this agent's typing went into since its last
+    # picture answer: text that appears inside one is its own typing, never a system layer's
+    typed_in: list = field(default_factory=list)
+    # (2.1.0 round PF3b, review PF3 finding 7) the app of the agent's last picture answer, kept across its actions with no
+    # answer of their own (`look: false`, a run's steps) while it stays slow: its actions keep the picture rules (the o refs
+    # and the lines still end with the action; ids and labels read the tree, PF1b M6). None once an answer listed elements
+    picture_app: str | None = None
+    # (2.1.0 round PF3b, review PF3 finding 7) an action with no answer of its own came since the last picture answer: the
+    # next call's targets are judged on a fresh picture read, never on the old one or a tree read
+    picture_owed: bool = False
+    # (2.1.0 round PF2e, the lead's decision 4) the system layer the last picture answer found (or SpringBoard's banner in a
+    # tree answer), kept across answers read from the tree (daemon.PictureSeen with no lines): the next picture answer
+    # judges by it (its carried lines, a hit frame's bottom) until the clock's word
+    layer_kept: object | None = None
 
 
 class Controller:

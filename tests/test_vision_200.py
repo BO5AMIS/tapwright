@@ -270,6 +270,7 @@ def test_the_runners_ocr_answer_is_placed_in_points_in_reading_order():
 
 
 def test_the_session_reads_text_on_the_phone(state, monkeypatch):
+    monkeypatch.setattr(session_module, "OCR_LANGUAGES", "")  # (2.0.4: unset means en-US,ar-SA; set empty: Vision's default)
     runner = V9Runner()
     runner.ocr_value = {"screen": [430, 932], "ms": {"shot": 40, "ocr": 210},
                         "lines": [{"text": "For You", "rect": [220, 61, 70, 20], "confidence": 1.0}]}
@@ -324,11 +325,16 @@ def test_a_look_at_a_screen_that_doesnt_answer_reads_its_text_without_being_aske
         d = make(s)
         stop, task = await started(d)
         r = await d.run_tool("a", "look", {})
+        # (2.1.0 round PF2c, the lead's rule: the feed's text is all in the top band; the first look shows none of it)
+        assert ui.ELEMENTS_NONE + "; the text read from the picture isn't shown (see the note)." in r["text"].splitlines()
+        assert daemon_module.VEIL_UNPROVEN in r["text"] and "Following" not in r["text"]
+        r = await d.run_tool("a", "look", {})  # (the same lines at the same places: the app's own)
         lines = r["text"].splitlines()
         none = ui.ELEMENTS_NONE + "; text read from the picture:"
         assert none in lines and lines[lines.index(none) + 1:] == ['o1 "Following" @120,60 80x20',
                                                                    'o2 "For You" @220,60 70x20']  # (not the clock)
-        assert daemon_module.OCR_HEAD not in lines and r["image"] is not None and s.text_levels == ["accurate"]
+        assert daemon_module.OCR_HEAD not in lines and r["image"] is not None
+        assert s.text_levels == ["accurate", "accurate"]
         r = await d.run_tool("a", "tap", {"target": {"ref": "o2"}, "screenshot": False})
         assert r["text"].startswith("Tapped (255, 70).") and r["image"] is None
         assert ui.ELEMENTS_NONE + "." in r["text"] and daemon_module.AFTER_CUT in r["text"]
@@ -408,6 +414,7 @@ def test_a_partly_read_screen_lists_what_it_gave_and_the_text_after_it(no_pc_ocr
         s.tree = [button("e1", "Profile", "profile", rect=(330, 870, 70, 40))]
         d = make(s)
         stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})  # (2.1.0 round PF2c: the look proves the top's text the app's own)
         r = await d.run_tool("a", "look", {"screenshot": False})
         lines = r["text"].splitlines()
         assert ui.ELEMENTS_PART + "." in lines and any(line.startswith('e1 button "Profile"') for line in lines)
@@ -455,6 +462,7 @@ def test_swipe_scroll_and_buttons_work_on_a_screen_with_no_elements(no_pc_ocr):
 def test_typing_without_a_target_goes_to_the_focused_field(no_pc_ocr):
     async def go():
         s = feed_session()
+        s.last_keyboard, s.show_typed = True, True  # (2.0.4) the keyboard is up, and the picture shows what is typed
         d = make(s)
         stop, task = await started(d)
         await d.run_tool("a", "look", {"screenshot": False})
@@ -481,8 +489,10 @@ def test_wait_for_text_reads_the_picture_on_a_screen_with_no_elements(no_pc_ocr)
         s = feed_session()
         d = make(s)
         stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})  # (2.1.0 round PF2c: the look proves the top's text the app's own)
+        levels = len(s.text_levels)
         r = await d.run_tool("a", "wait_for", {"text": "for you", "timeout": 2, "screenshot": False})
-        assert r["text"].startswith("Done after") and s.text_levels == ["fast"] and r["image"] is None
+        assert r["text"].startswith("Done after") and s.text_levels[levels:] == ["fast"] and r["image"] is None
         r = await d.run_tool("a", "wait_for", {"text": "Following", "timeout": 2})  # (unset: the picture comes)
         assert ui.ELEMENTS_NONE + "." in r["text"] and r["image"] is not None
         with pytest.raises(Refused) as e:
@@ -494,6 +504,19 @@ def test_wait_for_text_reads_the_picture_on_a_screen_with_no_elements(no_pc_ocr)
             await d.run_tool("a", "wait_for", {"text": "For You", "timeout": 0.5})
         assert len(s.text_levels) == before
         await finish(stop, task)
+    run(go)
+
+
+def test_a_first_wait_for_text_with_no_look_before_reads_the_picture_once(no_pc_ocr):
+    """(CodeRabbit, PR #32: the merge base's unprimed case, kept beside the primed one above) the first call of all, a
+    text below the top band (the band's own text needs proof first: the case above): one fast read, no picture."""
+    async def go():
+        s = feed_session(text=[*FEED, ocr.Seen("Comments 12", (20.0, 400.0, 120.0, 20.0), 1.0)])
+        d = make(s)
+        stop, task = await started(d)
+        r = await d.run_tool("a", "wait_for", {"text": "comments 12", "timeout": 2, "screenshot": False})
+        await finish(stop, task)
+        assert r["text"].startswith("Done after") and s.text_levels == ["fast"] and r["image"] is None, r["text"]
     run(go)
 
 
@@ -534,3 +557,7 @@ def test_the_frozen_app_seam_answers_nothing_yet_and_is_asked_first():
         assert e.value.code == "not_answering" and asked == ["swipe"]
         await finish(stop, task)
     run(go)
+
+
+# (2.1.0 round PF2d) each agent call 6 s after the one before, as far as the top's proof by sightings goes (conftest.paced)
+pytestmark = pytest.mark.usefixtures("paced")

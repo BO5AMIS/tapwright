@@ -11,7 +11,7 @@ from test_daemon import finish, make, started
 from test_vision_200 import BUTTON, FEED, TIKTOK, V9Runner, Clock, _app, feed_session, no_pc_ocr, state  # noqa: F401
 
 from tapwright import daemon as daemon_module
-from tapwright import ui
+from tapwright import ocr, ui
 from tapwright.control import Refused
 from tapwright.session import ReadBudget, Session
 from tapwright import session as session_module
@@ -130,6 +130,8 @@ def test_a_root_look_says_only_what_is_known(no_pc_ocr):
         stop, task = await started(d)
         r = await d.run_tool("a", "look", {"screenshot": False})
         assert "doesn't answer" not in r["text"]
+        assert ui.ELEMENTS_NONE + "; the text read from the picture isn't shown (see the note)." in r["text"].splitlines()
+        r = await d.run_tool("a", "look", {"screenshot": False})  # (2.1.0 round PF2c: the feed's text is all in the top band; the first look proves it the app's own)
         assert ui.ELEMENTS_NONE + "; text read from the picture:" in r["text"].splitlines()
         await finish(stop, task)
     run(go)
@@ -201,7 +203,7 @@ def test_a_text_gone_needs_a_picture_read_that_worked(no_pc_ocr):
             await d.run_tool("a", "wait_for", {"text": "For You", "gone": True, "timeout": 0.6})
         assert daemon_module.unread(e.value) and "picture's text wasn't read either" in str(e.value)
 
-        async def slow(level="accurate", implicit=False):
+        async def slow(level="accurate", implicit=False, **_kw):
             await asyncio.sleep(5)
             return [], ""
         d._screen_text = slow
@@ -210,6 +212,7 @@ def test_a_text_gone_needs_a_picture_read_that_worked(no_pc_ocr):
         assert daemon_module.unread(e.value)
         s.runner_text = list(FEED)  # a picture read that worked decides it
         del d._screen_text
+        await d.run_tool("a", "look", {"screenshot": False})  # (2.1.0 round PF2c: the feed's text is all in the top band; the first look proves it the app's own)
         r = await d.run_tool("a", "wait_for", {"text": "Comments", "gone": True, "timeout": 1, "screenshot": False})
         assert r["text"].startswith("Done after")
         await finish(stop, task)
@@ -280,7 +283,13 @@ def test_a_links_expect_on_a_root_tree_is_not_checked(no_pc_ocr):
             await d._expect_after_link(view, None, {"id": "profile", "timeout": 0.5}, [])
         assert daemon_module.unread(e.value)
         s.runner_text = list(FEED)  # a text is looked for in the picture there, as wait_for does
-        assert await d._expect_after_link(view, None, {"text": "For You", "timeout": 1}, []) is None
+        await d.run_tool("a", "look", {"screenshot": False})  # (2.1.0 round PF2c: the feed's text is all in the top band; the first look proves it the app's own)
+        d._own_skew += daemon_module.OWN_AGE  # (PF2d: the expect's poll comes 6 s after the look: proven)
+        token = daemon_module._CALLER.set("a")  # (the call's agent, as run_tool sets it)
+        try:
+            assert await d._expect_after_link(view, None, {"text": "For You", "timeout": 1}, []) is None
+        finally:
+            daemon_module._CALLER.reset(token)
         await finish(stop, task)
     run(go)
 
@@ -292,8 +301,8 @@ def test_o_refs_end_with_any_action_look_false_included(no_pc_ocr):
         s = feed_session()
         d = make(s)
         stop, task = await started(d)
-        await d.run_tool("a", "look", {"screenshot": False})
-        await d.run_tool("b", "look", {"screenshot": False})
+        for agent in ("a", "a", "b", "b"):  # (2.1.0 round PF2c: the feed's text is all in the top band; the first look proves it the app's own)
+            await d.run_tool(agent, "look", {"screenshot": False})
         await d.run_tool("a", "swipe", {"x0": 215, "y0": 700, "x1": 215, "y1": 200, "look": False})
         with pytest.raises(Refused) as e:  # the video changed: o2 was a point of the screen before the swipe
             await d.run_tool("a", "tap", {"target": {"ref": "o2"}, "look": False})
@@ -316,6 +325,7 @@ def test_o_refs_end_with_an_action_that_may_have_sent_input_and_failed(no_pc_ocr
         for failure in (Unanswered("the phone didn't answer within 10 s"),
                         Refused("timeout", "the touch went out; its end wasn't seen")):
             await d.run_tool("a", "look", {"screenshot": False})
+            await d.run_tool("a", "look", {"screenshot": False})  # (2.1.0 round PF2c: the feed's text is all in the top band; the first look proves it the app's own)
             assert d.control.client("a").ocr
             s.fail["swipe"] = failure
             with pytest.raises(Refused):
@@ -336,6 +346,7 @@ def test_an_o_ref_after_another_clients_action_is_refused_stale(no_pc_ocr):
         d = make(s)
         stop, task = await started(d)
         await d.run_tool("a", "look", {"screenshot": False})
+        await d.run_tool("a", "look", {"screenshot": False})  # (2.1.0 round PF2c: the feed's text is all in the top band; the first look proves it the app's own)
         await d.run_tool("b", "swipe", {"x0": 215, "y0": 700, "x1": 215, "y1": 200, "look": False})
         taps = s.calls.count("tap")
         with pytest.raises(Refused) as e:
@@ -355,6 +366,7 @@ def test_o_refs_stay_after_a_refusal_before_any_input(no_pc_ocr):
         d = make(s)
         stop, task = await started(d)
         await d.run_tool("a", "look", {"screenshot": False})
+        await d.run_tool("a", "look", {"screenshot": False})  # (2.1.0 round PF2c: the feed's text is all in the top band; the first look proves it the app's own)
         with pytest.raises(Refused) as e:  # refused before anything was sent: the screen is the one the refs are of
             await d.run_tool("a", "tap", {"target": {"ref": "o9"}})
         assert e.value.code == "not_found"
@@ -366,6 +378,7 @@ def test_o_refs_stay_after_a_refusal_before_any_input(no_pc_ocr):
 def test_a_cut_short_look_aims_typing_at_the_app_it_shows(no_pc_ocr):
     async def go():
         s = feed_session()
+        s.last_keyboard, s.show_typed = True, True  # (2.0.4) the keyboard is up, and the picture shows what is typed
         d = make(s)
         stop, task = await started(d)
         d.control.client("a").aimed_app = ("Lab", "com.example.lab")  # an earlier touch; TikTok came by a link
@@ -384,6 +397,8 @@ def test_a_recording_keeps_no_text_typed_into_a_field_that_wasnt_read(no_pc_ocr,
 
     async def go():
         s = feed_session()
+        s.show_typed = True  # (2.0.4) the picture shows what is typed, and the keys of a keyboard
+        s.runner_text = [*s.runner_text, *(ocr.Seen(c, (30.0 + 30 * i, 700.0, 20.0, 20.0), 1.0) for i, c in enumerate("qwertyuiop"))]
         d = make(s)
         stop, task = await started(d)
         await d.run_tool("a", "look", {"screenshot": False})
@@ -920,3 +935,7 @@ def test_the_lean_read_can_be_turned_off(state, monkeypatch):
     s = Session(runner)
     asyncio.run(s.refresh())
     assert runner.paths("/wda/tw/tree") == ["/wda/tw/tree?budget=3000&path=xctest"]
+
+
+# (2.1.0 round PF2d) each agent call 6 s after the one before, as far as the top's proof by sightings goes (conftest.paced)
+pytestmark = pytest.mark.usefixtures("paced")

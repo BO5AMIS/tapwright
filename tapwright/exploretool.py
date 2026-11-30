@@ -143,7 +143,9 @@ class DaemonPhone:
     async def read(self) -> ui.Tree:
         for attempt in range(READ_TRIES):
             try:
-                await self.d.run_tool(self.cid, "look", {"screenshot": False}, self.scope)
+                # (2.1.0, PF1b review PF1 H3) explore works from the elements: always read whole, with the long read
+                # allowed, as in 2.0.4 (never a picture answer, whoever calls it)
+                await self.d.run_tool(self.cid, "look", {"screenshot": False, "elements": "all"}, self.scope)
             except Refused as e:
                 if e.code == "not_allowed" and "outside_apps" in str(e):  # personal mode withholds another app's screen
                     return ui.Tree([], app=("", "outside"))

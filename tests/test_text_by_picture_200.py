@@ -247,6 +247,11 @@ def test_a_banners_own_words_are_never_a_match_and_the_touch_waits_a_banner_out(
             await d.run_tool("a", "tap", {"target": {"text": "Reply"}})
         assert e.value.code == "not_found" and "tap" not in s.calls
         shown[0] = False  # no banner: the line is the app's own
+        # (2.1.0 round PF2d, the lead's decision 6) no element says the line, so the age rule proves it: this refused
+        # tap's read sees it first (with no banner now), the next one, 6 s later, finds it proven
+        with pytest.raises(Refused) as e:
+            await d.run_tool("a", "tap", {"target": {"text": "Reply"}, "screenshot": False})
+        assert e.value.code == "not_found" and "tap" not in s.calls
         guarded = []
         original = d._guards_banners
 
@@ -263,3 +268,7 @@ def test_a_banners_own_words_are_never_a_match_and_the_touch_waits_a_banner_out(
         assert original("tap", ui.Target(x=160.0, y=99.0)) is True
         await finish(stop, task)
     run(go)
+
+
+# (2.1.0 round PF2d) each agent call 6 s after the one before, as far as the top's proof by sightings goes (conftest.paced)
+pytestmark = pytest.mark.usefixtures("paced")

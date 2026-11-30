@@ -281,3 +281,7 @@ def test_rn_m4_an_old_check_whose_text_stayed_goes(monkeypatch):
 
 def test_o_ref_fresh_is_one_second():
     assert daemon_module.O_REF_FRESH == 1.0
+
+
+# (2.1.0 round PF2d) each agent call 6 s after the one before, as far as the top's proof by sightings goes (conftest.paced)
+pytestmark = pytest.mark.usefixtures("paced")

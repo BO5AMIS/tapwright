@@ -3,8 +3,10 @@ holds the connection and WebDriverAgent's session, connecting on first use."""
 import asyncio
 import base64
 import binascii
+import collections
 import contextvars
 import io
+import json
 import math
 import os
 import random
@@ -19,6 +21,7 @@ from typing import Awaitable, Callable
 from . import device as device_module
 from . import hands as hands_module
 from . import media, motion, ocr, store, trace, ui
+from . import veil as veil_module
 from .control import TAP_MS, Refused
 from .device import AppNotAnswering, ConnectionLost, Device, DeviceError, NotSetUp, PasscodeNeeded, PhoneLocked, Unanswered
 from .stream import NO_IDLE_WAIT
@@ -33,7 +36,9 @@ KEY_MS = 60  # ms a typed key counts for in the notice to Tapline (see tapline.p
 SCROLL_MS = 1200  # ms a scroll drag counts for there (an eased drag that ends slowly)
 ACTION_WAIT = 10.0  # seconds a touch may take to be answered beyond its own length (a tap answers in about 0.5 s)
 BANNER_ID = "NotificationShortLookView"  # the identifier of a notification banner in SpringBoard's tree
-BANNER_WAIT, BANNER_POLL = 8.0, 0.5  # seconds: how long a read waits for a banner to leave, and how often it looks
+# seconds: how long a read waits for a banner to leave (PF2e, the lead's decision 5: veil.BANNER_REST, the one constant for
+# how long a banner may rest), and how often it looks
+BANNER_WAIT, BANNER_POLL = veil_module.BANNER_REST, 0.5
 # TAPWRIGHT_TRACE=1: every request to WebDriverAgent is logged with how long it took (for profiling, e.g. over Wi-Fi)
 TRACE = os.environ.get("TAPWRIGHT_TRACE") == "1"
 APPS_STALE = 30.0  # seconds after which the kept list of installed apps is read again, behind the call that used it
@@ -130,14 +135,26 @@ OCR_PATH = "/wda/tw/ocr"
 OCR_WAIT = 8.0  # seconds the runner's OCR may take (Vision's accurate level: about 0.5-1.5 s, and the shot first)
 # BCP 47 codes, comma-separated, in order of preference, for the runner's OCR (Vision's recognitionLanguages), e.g.
 # "en-US,ar-SA"; empty: Vision's default (English). Vision's fast level reads Latin script only; a language the level
-# doesn't support fails the read, and the picture is then read on this computer instead
-OCR_LANGUAGES = os.environ.get("TAPWRIGHT_OCR_LANGUAGES", "").strip()
+# doesn't support fails the read, and the picture is then read on this computer instead.
+# (2.0.4) Unset: English and Arabic (an Arabic screen read with English alone gave nothing); set to an empty value: Vision's
+# default. A phone whose Vision can't read a default language fails the read with the runner's `unknown error`: that read
+# is made again with no languages (2.0.4 part 3, review L4: that read only, and no other error). The fast level (wait_for's
+# polls) reads the default with no languages (part 3, review M2): Latin, fast, as 2.0.3; the accurate reads (a look, an o
+# ref's check) send English and Arabic (Session._read_text)
+DEFAULT_OCR_LANGUAGES = "en-US,ar-SA"
+OCR_LANGUAGES = os.environ.get("TAPWRIGHT_OCR_LANGUAGES", DEFAULT_OCR_LANGUAGES).strip()
+# (CodeRabbit, PR #31 follow-up) the user set the languages, even to the default's own value: never dropped, never left out
+OCR_LANGUAGES_SET = "TAPWRIGHT_OCR_LANGUAGES" in os.environ
 TIERS = ("full", "shallow", "root")
 _TIER_RANK = {"root": 0, "shallow": 1, "full": 2}  # (2.0.3) how much of the tree a read got
 # (review R200v M4) the languages Vision's fast level reads (Latin script; Apple's fast revision lists English, French,
 # Italian, German, Spanish and Portuguese), by their primary subtag. A fast read asked in any other language fails with
 # `unknown error` (RUNNER-V9-PROTOCOL §4), so wait_for's polls read at the accurate level then.
 FAST_LANGUAGES = frozenset({"en", "fr", "it", "de", "es", "pt"})
+# (2.0.4 part 3, review L4) the runner's words for a language Vision can't read. (CodeRabbit, PR #31) The OCR route's own
+# Vision error only (RUNNER-V9-PROTOCOL §4: `unknown error` with the message `tapwright ocr: <Vision's reason>`), never
+# any `unknown error` (XCTest's own carry that word too); the contract gives a language no code of its own
+OCR_LANGUAGE_ERROR = "unknown error: tapwright ocr:"
 
 
 def fast_reads(languages: str) -> bool:
@@ -225,9 +242,25 @@ READ_OWNER: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("t
 # (2.0.3 round S, the practice S-F1) a read made for an action's own use right before its input (type_text's look for its
 # field): the normal budget only, no long try. One such read during type_text on a busy app cost the keys 8 s
 NO_LONG: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_no_long", default=False)
+# (2.1.0, picture first) may this read have the long budget? The daemon sets False for a look's and an action's reads:
+# the 8 s read stays for audit, explore, wait_for and `look {"elements": "all"}`, whose callers wait for it knowingly.
+# Unlike NO_LONG, the read budgets learn from such a read as from any
+LONG_READS: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_long_reads", default=True)
+# (CodeRabbit, PR #32) does this front question record its app for the next read's plan (Session.front_seen)? The short
+# read after a picture answer asks with it False: an app forward for a moment then must not plan a call's read
+FRONT_RECORDS: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_front_records", default=True)
+# (PF1b, review PF1 H4 option 1) the probe: a read of an app with no speed record yet, capped at this budget (ms), with no
+# long try, no read left unasked and no second read for another app. ReadBudget takes it as any short-budget read (a cut
+# below the normal budget isn't remembered; a whole one clears the app's cut memory). None: no cap
+READ_CAP: contextvars.ContextVar[int | None] = contextvars.ContextVar("tapwright_read_cap", default=None)
+# (PF1b, review PF1 M12) the seconds a picture answer's text read may take (None: OCR_WAIT): a look answered from the
+# picture has a limit of its own, and says so when it runs out instead of starting a tree read
+OCR_LIMIT: contextvars.ContextVar[float | None] = contextvars.ContextVar("tapwright_ocr_limit", default=None)
 # (round S, S-F1) the words of a tree read cut while the app was busy redrawing (XCTest lost the application element
 # mid-read): it says nothing about whether the screen reads, so a long read cut so isn't counted in the app's row
 BUSY_WHY = "is not present in the current view anymore"
+# (2.0.4) WebDriverAgent's words for an element of an earlier question that the app has redrawn since
+STALE_WHY = "stale element reference"
 
 
 def read_wait(budget_ms: int | None, long: bool = False) -> float:
@@ -619,6 +652,133 @@ class ReadBudget:
         # paused video that restarted the runner was given a new 8 s try every time
 
 
+# (2.1.0, picture first) per app, its last FAST_READS tree reads, each one fast (whole within FAST_READ_MS), slow (whole,
+# later) or cut. An app is "fast" while two of its last three reads were fast (one of one or two, while it has fewer)
+# and its last read was not cut (PF1b, review PF1 H4: one read over 1 s, about one in ten on a quick app, no longer puts
+# it on picture answers; PF2b, review PF2 P2: that is the whole rule). A look of a fast app reads the tree first, as before; a
+# slow app is answered from the screen's picture first (the phone's Vision: about 0.3 s whatever the app does), with no
+# tree read in the call; an app with no record is read with the short PROBE budget first (the daemon's probe)
+FAST_READS = 3
+FAST_READ_MS = 1000.0
+FAST, SLOW, CUT = "f", "s", "c"  # (one read's kind, as kept and saved)
+SPEED_FILE = "app-speed.json"  # (PF1b, H4 option 4) under the tool's home: bundle ids and read kinds, no screen content
+SPEED_SAVE_GAP = 5.0  # seconds: the record is written at most this often (and once more when the service stops)
+SLOW_PROVEN_FOR = 120.0  # (PF2b) seconds a cut normal-budget read proves an app slow (then one id is read again)
+
+
+class AppSpeed:
+    """(2.1.0) Per app, how its recent tree reads came back (FAST, SLOW, CUT; the last FAST_READS of each bundle id).
+    Kept for the service's life and, when `path` is given, across restarts in a small JSON file (bundle ids and the
+    kinds only), so a service start doesn't make every app new again (PF1b, review PF1 H4)."""
+
+    def __init__(self, reads: int = FAST_READS, within_ms: float = FAST_READ_MS, path: "os.PathLike | None" = None,
+                 clock: Callable[[], float] = time.monotonic) -> None:
+        self.reads, self.within_ms = reads, within_ms
+        self.path, self.clock = path, clock
+        self._rows: dict[str, collections.deque[str]] = {}
+        self._cut_at: dict[str, float] = {}  # (PF2b) when a normal-budget read of the app was last cut
+        # (2.1.0 round PF5, release review M2) apps whose only word is a read cut at a budget under within_ms (the
+        # probe's): known (no probe again), not fast, nothing kept in the row; not saved
+        self._short: set[str] = set()
+        self._saved_at = float("-inf")
+        self._dirty = False
+        if path is not None:
+            self._load()
+
+    def note(self, bundle: str | None, whole: bool, took_ms: float | None, normal: bool = False,
+             budget_ms: float | None = None) -> None:
+        """A tree read of `bundle` came back (`whole`: its tier was full) after `took_ms` (None: not timed: slow).
+        `normal` (PF2b): it had the normal budget (not the probe's, not the short read's). `budget_ms` (PF5, release
+        review M2): the budget the read was given, when known: a read cut at a budget under `within_ms` (the 0.5 s
+        short read, the 0.7 s probe) says nothing of whether the app reads whole within `within_ms`, so it is not kept
+        as CUT (only reads given at least that long count); it makes the app known (the probe isn't made again) while
+        nothing else is kept of it. A whole read counts at any budget."""
+        if not bundle:
+            return
+        if not whole and budget_ms is not None and budget_ms < self.within_ms:
+            if not self._rows.get(bundle):
+                self._short.add(bundle)
+            return
+        self._short.discard(bundle)
+        row = self._rows.setdefault(bundle, collections.deque(maxlen=self.reads))
+        row.append(CUT if not whole else FAST if took_ms is not None and took_ms <= self.within_ms else SLOW)
+        if not whole and normal:
+            self._cut_at[bundle] = self.clock()  # (PF2b, review PF2 P1: a read at the normal budget was cut)
+        elif whole:
+            self._cut_at.pop(bundle, None)  # (a whole read, of any budget: the app reads whole now)
+        self._dirty = True
+        if self.clock() - self._saved_at >= SPEED_SAVE_GAP:
+            self.save()
+
+    def known(self, bundle: str | None) -> bool:
+        """Has any read of `bundle` been kept (or, PF5, cut short at a budget under within_ms)?"""
+        return bool(bundle) and (bool(self._rows.get(bundle)) or bundle in self._short)
+
+    def fast(self, bundle: str | None) -> bool:
+        """Is `bundle` read whole and fast: its last read not cut, and two of its last three fast (one, while fewer than
+        three are kept)? (PF2b, review PF2 P2: one rule. "Two slow in a row" was a second clause that never decided
+        anything: two slow of the last three already leave one fast at most.)"""
+        row = list(self._rows.get(bundle) or ()) if bundle else []
+        if not row or row[-1] == CUT:
+            return False
+        return row.count(FAST) >= (2 if len(row) >= self.reads else 1)
+
+    def proven_slow(self, bundle: str | None) -> bool:
+        """(PF2b, review PF2 P1) Was the app's last read at the normal budget cut, less than SLOW_PROVEN_FOR ago, with
+        no whole read since? (A cut 0.5 s short read or a probe proves nothing of it.)"""
+        at = self._cut_at.get(bundle) if bundle else None
+        return at is not None and self.clock() - at < SLOW_PROVEN_FOR
+
+    def row(self, bundle: str | None) -> list[bool]:
+        """The kept reads of `bundle`, oldest first, True for a fast one (for the trace and the tests)."""
+        return [kind == FAST for kind in self.kinds(bundle)]
+
+    def kinds(self, bundle: str | None) -> list[str]:
+        """The kept reads of `bundle`, oldest first, as FAST, SLOW or CUT."""
+        return list(self._rows.get(bundle) or ()) if bundle else []
+
+    def _load(self) -> None:
+        try:
+            with open(self.path, encoding="utf-8") as f:  # (PF2b, review PF2 P5)
+                data = json.loads(f.read())
+        except (OSError, ValueError):
+            return  # (none yet, or unreadable: every app starts unknown, as before)
+        apps = data.get("apps") if isinstance(data, dict) else None
+        if not isinstance(apps, dict):
+            return
+        for bundle, kinds in apps.items():
+            if isinstance(bundle, str) and bundle and isinstance(kinds, str):
+                kept = [k for k in kinds if k in (FAST, SLOW, CUT)][-self.reads:]
+                if kept:
+                    self._rows[bundle] = collections.deque(kept, maxlen=self.reads)
+
+    def save(self) -> None:
+        """Write the record now when it changed since the last write (no file: nothing). A failed write is dropped: the
+        record is a speed-up, never a reason for a call to fail."""
+        if self.path is None or not self._dirty:
+            return
+        self._saved_at, self._dirty = self.clock(), False
+        try:
+            folder = os.path.dirname(os.fspath(self.path))
+            if folder:
+                os.makedirs(folder, exist_ok=True)
+            spare = f"{os.fspath(self.path)}.tmp"
+            with open(spare, "w", encoding="utf-8") as f:
+                json.dump({"version": 1, "apps": {b: "".join(r) for b, r in self._rows.items()}}, f)
+            os.replace(spare, self.path)
+        except OSError:
+            pass
+
+
+@dataclass(frozen=True)
+class BonusRead:
+    """(2.1.0) What one short tree read after a picture answer got: the XML when it came back whole and of the app it
+    was for (else None), how long it took, and why it gave nothing (a word for the log)."""
+    source: str | None
+    took_ms: float
+    why: str = ""
+
+
 SHORT_SETTLE = 0.5  # seconds an action's settle may wait on a screen that never stands still (SettleCap)
 READABLE_SETTLE = 1.0  # the same while that app's newest tree is whole: its elements are read after it, and a tree read
 #                        in the middle of a page's push lists both pages (a push takes 0.35-0.5 s; a video hides its end)
@@ -735,11 +895,22 @@ class TouchRules:
     ref, id or label from the agent's list (it may then touch SpringBoard's own UI it saw, a banner's row included).
     `flick` (round G): the action is the agent's `swipe` up off the top edge (FLICK_TOP), the way a person sends a banner
     away: on a banner it goes at once. `aimed` (round H): the frame of the element aimed at, as the agent's list has it
-    (a hit inside it is that element, not a banner over it)."""
+    (a hit inside it is that element, not a banner over it). `overlay` (2.0.4, last review L2): the element may be of the
+    system's part of a list read with the system over the app (an alert's button, a tile of SpringBoard's read); False only
+    when it is proven the app's own (Daemon._touch_rules). `sheet_read` (2.0.4, L1): the process whose whole-screen view the
+    agent's last look was made after a refusal named (an in-app browser, a sign-in sheet): its own elements (`placed`, or
+    a frame the hit test answers), not covered."""
     seen: Front | None
     element: bool = False
     flick: bool = False
     aimed: "tuple[float, float, float, float] | None" = None
+    overlay: bool = True
+    sheet_read: str | None = None
+    # (2.0.4 part 3, review H1) the aimed element is in a view another process draws (Element.placed), and its frame as
+    # the hit test gives it (`raw_rect` for a placed one): only such an element, or one whose frame the hit test's answer
+    # is, is the sheet's own. XCTest also lists the app's elements the sheet hides; those stay covered
+    placed: bool = False
+    raw: "tuple[float, float, float, float] | None" = None
 
 
 # (round G, phone 2026-11-27, iOS 26.5) the hit test at a point of the banner zone: what is there, by SpringBoard's own
@@ -813,6 +984,7 @@ _PHONE_TIME = re.compile(r"no element answered at the point \(hit (\d+(?:\.\d+)?
 GATE_FRESH = 1.0
 WEB_CONTENT = "com.apple.WebKit."  # (the phone: a web page's content in the zone names WebKit's content process)
 HIT_BANNER_WAIT = 1.5  # seconds the gate waits for the hit test's answer before it can't say
+CLOCK_LAYER_WAIT = 0.5  # (PF2b) seconds a picture answer waits for the clock's word (SpringBoard's: tens of ms)
 BANNER_OVER, BANNER_CLEAR, BANNER_UNSURE, BANNER_UNASKED = "over", "clear", "unsure", "unasked"
 BANNER_SLOW = "slow"  # (round H) the app in front is slow to answer: what is at the top can't be told now
 FLICK_TOP = 10.0  # points from the top edge within which a flick up ends
@@ -844,7 +1016,10 @@ COVERED_UNSURE = ("covered: can't tell whether a notification is over the top of
 # (round N, phone 2026-11-28 N-F5) the hit test answered another process's whole screen, neither SpringBoard nor the app
 # in front: a system sheet over the app (a rating prompt's, every point answering it in 11-13 ms). Refused as before,
 # with what it is
-COVERED_SHEET = "covered: another app's sheet ({bundle}) is over the screen; look again."
+# (2.0.4, last review L1) named, and how out: an in-app browser or a sign-in sheet is such a view; a look made with it in
+# front reads it, and its elements of that look are touched (TouchRules.sheet_read)
+COVERED_SHEET = ("covered: another app's sheet ({bundle}) is over the screen, so nothing was touched. If it is the view "
+                 "you mean (an in-app browser, a sign-in sheet), look again and aim at its elements from that look.")
 SHEET_NOTE = "Note: another app's sheet ({bundle}) is over the screen; look again."
 COVERED_HOME = ("covered: a notification may be over the top of the home screen, so nothing was touched; aim at an "
                 "element (by ref, id or label), or look again.")
@@ -977,8 +1152,27 @@ class _FieldGone(Exception):
     caller says what happened so far (1.7.8, Opus review 8)."""
 
 
+@dataclass(frozen=True)
+class FieldFocus:
+    """(2.1.0 round PF3b) Session.focused_field's answer. `proven`: True, the field with the keyboard's focus is the one
+    asked about (its frame holds the point, when one was given); False, another field has it or none does; None, the
+    phone can't say. `rect`: that field's frame (points) when it was read. `cleared`: a clear was asked and made."""
+    proven: bool | None
+    rect: "tuple[float, float, float, float] | None" = None
+    cleared: bool = False
+
+
 KEYS ={"backspace": "\b", "enter": "\n"}  # what /wda/keys types for these keys
 ROOT_BUNDLE = re.compile(r'<XCUIElementTypeApplication[^>]*?\bbundleId="([^"]*)"')
+
+
+class NoPicture(DeviceError):
+    """(2.1.0 round PF2c, review PF2b L15) The runner's OCR read came without its picture: the text it read is here
+    (`seen`), so it isn't read a second time."""
+
+    def __init__(self, message: str, seen: "list[ocr.Seen]") -> None:
+        super().__init__(message)
+        self.seen = seen
 
 
 def _jpeg_of(value: object, what: str) -> bytes:
@@ -1095,6 +1289,11 @@ class Session:
         self.last_tier = "full"
         self.last_why = ""
         self.budgets = ReadBudget()
+        # (2.1.0) which apps read whole and fast (AppSpeed): a look of any other app answers from its picture first
+        self.speed = AppSpeed(path=store.HOME / SPEED_FILE)
+        # (2.1.0) a whole tree read after a picture answer (the daemon's late read), handed to the next read of this
+        # session instead of asking the runner, while the screen still looks the same: taken by _source once
+        self.preread: str | None = None
         # (2.0.3, brief Q fix 3) apps whose slowness a call's answer was told of (LONG_NOTE): not again until a long read
         # of the app is cut (_long_read); a session's own memory, kept through reconnects as the budgets are
         self.slow_told: set[str] = set()
@@ -1255,6 +1454,12 @@ class Session:
         self.items, self.offscreen, self.behind = [], [], []
         self.typed_into = None
         self.last_point = None
+        self.over_frame: "list | None" = None  # (PF2b) the frame of the hit that said "over" last (portrait points)
+        self.banner_waited = 0.0  # (2.1.0 round PF4) seconds of the clock the newest tree read waited a banner out
+        self.banner_said: "tuple[str, float, list | None] | None" = None  # (2.1.0 PF2) banner_at's latest verdict, when
+        # (PF2d; PF2e, the lead's decision 3) the bundle id of the app whose own element (verified) answered the last
+        # clock question (its status bar hidden); None: SpringBoard's, the call service's, no answer, or a slow "nothing"
+        self.clock_app_bundle: "str | None" = None
         self.last_compact = None
         self.last_source = None
 
@@ -1392,20 +1597,35 @@ class Session:
         """The tree as WebDriverAgent's XML. A read normally takes about 0.2 s; one that hasn't answered within
         READ_CUT seconds is cut, and the phone is asked why: an app that is in front and doesn't answer
         accessibility queries is named (AppNotAnswering), so the caller can say so instead of waiting on it."""
+        self.banner_waited = 0.0  # (PF4: this read's banner wait so far, in seconds of the clock)
+        if (pre := getattr(self, "preread", None)) is not None:
+            # (2.1.0) the daemon's late read, whole, of the screen that still looks the same: no request
+            self.preread = None
+            self.last_tier, self.last_why = "full", ""
+            self.last_source = pre
+            return pre
         try:
             # (asked a second time by _call when the first got no answer: a frozen app answers neither)
             began = time.monotonic()
             source = await self._read_tree(timeout)
             await self._follow_orientation(source)
             waited = 0.0
-            while await self._banner_over_an_app(source) and waited < min(BANNER_WAIT, timeout):
-                await asyncio.sleep(BANNER_POLL)
-                waited += BANNER_POLL
+            # (2.1.0 round PF4, phone 2026-11-29: "the read waited 8.0 s" took 26 s) the wait is bounded by the clock, not
+            # by its sleeps: each poll is a tree read and a process-list question too (about 1.4 s a round on the phone)
+            wait_began, bound = time.monotonic(), min(BANNER_WAIT, timeout)
+            # (CodeRabbit, PR #32) the last verdict is kept for the log: no process-list question after the wait. The
+            # read after the last sleep stays (AGENT-TOOLS: 8 s and one round at most): the answer is the screen then
+            while (over := await self._banner_over_an_app(source)):
+                if waited and time.monotonic() - wait_began >= bound:
+                    waited = self.banner_waited = time.monotonic() - wait_began
+                    break  # (no reread once the wait's time is up: the answer is the read in hand)
+                await asyncio.sleep(max(0.0, min(BANNER_POLL, bound - (time.monotonic() - wait_began))))
+                waited = self.banner_waited = time.monotonic() - wait_began
                 # (CodeRabbit, PR #30) what is left of the read's time: a long read planned on all of it could end past
                 # wait_for's deadline and be cut there in flight
                 source = await self._read_tree(max(0.1, timeout - (time.monotonic() - began)))
             if waited:
-                still = " and it is still there" if await self._banner_over_an_app(source) else ""
+                still = " and it is still there" if over else ""
                 getattr(self.device, "log", lambda *a: None)(
                     f"a notification banner was over the app: the read waited {waited:.1f} s{still}")
             self.last_source = source if isinstance(source, str) else None
@@ -1469,8 +1689,10 @@ class Session:
         # (2.0.3) a long read needs the caller's time for it (wait_for's reads may have less); the newest frame is kept
         # to compare with the one after a cut read (Daemon._still_across). Asked only when one could follow.
         # (round S, S-F1) a read for an action's own use right before its input: no long budget at all (NO_LONG)
-        slow = self.budgets.slow(bundle) and not NO_LONG.get()
-        bundle_long = self.budgets.long_on and timeout >= long_wait and not NO_LONG.get() and (
+        cap = READ_CAP.get()  # (PF1b: the probe of an app with no speed record)
+        long_here = not NO_LONG.get() and LONG_READS.get()  # (2.1.0: not for a look's or an action's read)
+        slow = self.budgets.slow(bundle) and long_here
+        bundle_long = self.budgets.long_on and timeout >= long_wait and long_here and (
             bundle is None or slow or self.budgets.long_try(bundle))
         # (the lead, after the phone test) the newest frame is kept, to compare with the frame after a cut read; a slow
         # app's planned long read is given up only when something plays (Daemon._plays: the picture a second ago).
@@ -1484,6 +1706,8 @@ class Session:
             # (CodeRabbit, PR #30) type_text's own read for its field: a real read with the normal budget, never the
             # short one nor the root made here without asking (it would find no field and type into whatever has focus)
             budget, unasked = normal, False
+        if cap is not None:
+            budget, unasked = min(budget, cap), False
         if bundle_long and not slow and budget == normal and not unasked:
             mark, _ = await self._still_mark(check=False)
         if unasked and self.tw_version >= FRONT_VERSION and bundle is not None:
@@ -1512,10 +1736,11 @@ class Session:
                                           read_path=tree_path(budget, normal))
         asked, kept_for = budget, bundle
         named = _root_bundle(source)
-        if (source is not None and self.last_tier != "full" and budget < normal
+        if (source is not None and self.last_tier != "full" and budget < normal and cap is None
                 and named is not None and named != bundle):
             # (CodeRabbit, PR #30) whether a long read may follow is the named app's, not the one the read was planned for
-            bundle_long = (self.budgets.long_on and timeout >= long_wait and not NO_LONG.get()
+            # (CodeRabbit, PR #32) and never for a read that opted out of long ones (long_here: LONG_READS, NO_LONG)
+            bundle_long = (self.budgets.long_on and timeout >= long_wait and long_here
                            and (self.budgets.slow(named) or self.budgets.long_try(named)))
             if bundle_long:
                 mark, _ = await self._still_mark(check=False)  # (this read has the normal budget: a long one may follow)
@@ -1735,7 +1960,8 @@ class Session:
         bundle, pid = value.get("b"), value.get("pid")
         if not isinstance(bundle, str) or not bundle or bundle == "unknown":
             return None
-        self.front_seen = (bundle, time.monotonic())  # (round G: the read after it is planned by this app)
+        if FRONT_RECORDS.get():  # (CodeRabbit, PR #32: the short read's own question plans nothing)
+            self.front_seen = (bundle, time.monotonic())  # (round G: the read after it is planned by this app)
         return bundle, pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
 
     async def _compact_tree(self, timeout: float, since: bool = True, budget_ms: int | None = None,
@@ -1789,6 +2015,8 @@ class Session:
             return None
         if value.get("unchanged") is True:
             if last is not None and last[0] == token:
+                if remember and budget_ms is not None:
+                    self._note_speed(_root_bundle(last[1]) or budget_for, True, (time.monotonic() - began) * 1000)
                 if long and remember:
                     named = _root_bundle(last[1]) or budget_for
                     # (2.0.3, re-check R203b N1) an unchanged answer to a long read is a whole one: it lifts the block
@@ -1833,6 +2061,9 @@ class Session:
                                                 budget_asked=budget_asked or budget_ms)
             busy = tier != "full" and BUSY_WHY in self.last_why
             if remember:
+                asked_ms = budget_asked or budget_ms
+                self._note_speed(_root_bundle(source) or budget_for, tier == "full", took_ms,
+                                 normal=asked_ms is None or asked_ms >= self.budgets.normal_ms, budget_ms=asked_ms)
                 if long and busy and TRACE:
                     getattr(self.device, "log", lambda *a: None)(
                         f"trace long read of {budget_for} cut while the app was busy (its application element "
@@ -1847,6 +2078,70 @@ class Session:
         # a cut-short tree is no baseline for "unchanged": the next read asks for the whole tree again
         self.last_compact = (token, source) if tier == "full" else None
         return source
+
+    def _note_speed(self, bundle: str | None, whole: bool, took_ms: float | None, normal: bool = False,
+                    budget_ms: float | None = None) -> None:
+        """(2.1.0) A budgeted read of `bundle` answered: AppSpeed learns from it (a session made without __init__ in a
+        test has none). `normal` (PF2b): the read had the normal budget; `budget_ms` (PF5): the budget it was given."""
+        speed = getattr(self, "speed", None)
+        if speed is not None:
+            speed.note(bundle, whole, took_ms, normal, budget_ms=budget_ms)
+
+    async def bonus_tree(self, bundle: str, budget_ms: int, grace: float) -> BonusRead:
+        """(2.1.0) One short tree read of `bundle` after a picture answer: `budget_ms` on the runner (the direct way, the
+        lean set, as a short-budget read goes), waited for `grace` seconds past it, never asked again. It changes nothing
+        a call's read keeps (the newest tier, the "unchanged" token, the read budgets, the app read), so a call that
+        starts while it is out reads as if it never was; only AppSpeed learns from it. Never starts a session (a line
+        that is down is the heartbeat's to find). A dropped line is raised."""
+        if self.sid is None or self.tw_version < BOUNDED_VERSION:
+            return BonusRead(None, 0.0, "no session")
+        if self.tw_version >= FRONT_VERSION:
+            # (PF1b, review PF1 M8) what is in front first (a few ms): another app that came forward meanwhile is never
+            # read (in personal mode, an app that wasn't given)
+            records = FRONT_RECORDS.set(False)  # (CodeRabbit, PR #32: an app forward a moment plans no call's read)
+            try:
+                front = await self.front_app()
+            except (ConnectionLost, AppNotAnswering):
+                raise
+            except Exception as e:  # noqa: BLE001 - no read, as when it names another app
+                return BonusRead(None, 0.0, f"front unknown ({type(e).__name__})")
+            finally:
+                FRONT_RECORDS.reset(records)
+            if front is None or front[0] != bundle:
+                return BonusRead(None, 0.0, f"another app in front ({front[0] if front else 'unknown'})")
+        normal = self.budgets.normal_ms
+        read_path = tree_path(budget_ms, normal)
+        lean = self.tw_version >= 10 and TREE_ATTRS != "std" and read_path == "direct" and \
+            TREE_PATH_FORCED not in ("direct", "xctest")
+        query = [f"budget={int(budget_ms)}", f"path={read_path}", *(["attrs=lean"] if lean else [])]
+        began = time.monotonic()
+        try:
+            answer = await self._call("GET", f"{TREE_PATH}?{'&'.join(query)}", timeout=budget_ms / 1000 + grace,
+                                      once=True)
+        except Unanswered:
+            return BonusRead(None, (time.monotonic() - began) * 1000, "no answer in its time")
+        except ConnectionLost:
+            raise
+        except DeviceError as e:
+            return BonusRead(None, (time.monotonic() - began) * 1000, f"refused ({e})")
+        took = (time.monotonic() - began) * 1000
+        value = answer.get("value") if isinstance(answer, dict) else None
+        if not isinstance(value, dict) or value.get("unchanged") is True:
+            return BonusRead(None, took, "no tree in the answer")
+        tier = value.get("tier") if value.get("tier") in TIERS else "full"
+        if value.get("truncated") is True:
+            tier = "shallow"
+        try:
+            source = ui.xml_of_tree(value.get("tree"))
+        except ValueError:
+            return BonusRead(None, took, "unreadable")
+        named = _root_bundle(source)
+        if named != bundle:  # (PF1b, M8: a root that names no app is not taken for this one)
+            return BonusRead(None, took, f"another app's tree ({named or 'no app named'})")  # (a banner's: says nothing of the app)
+        self._note_speed(bundle, tier == "full", took, budget_ms=budget_ms)
+        if tier != "full":
+            return BonusRead(None, took, f"cut short ({tier})")
+        return BonusRead(source, took)
 
     async def read_center(self, timeout: float = READ_CUT) -> str:
         """Notification Center's tree (SpringBoard's) as XML, read once and kept nowhere: not as the last read, not as the
@@ -2026,7 +2321,10 @@ class Session:
         if not self.shoots():
             raise DeviceError("this runner can't send the OCR read's picture (route version 11)")
         seen, value = await self._read_text(level, width or 0)
-        return seen, _jpeg_of(value, "OCR read")
+        try:
+            return seen, _jpeg_of(value, "OCR read")
+        except DeviceError as e:
+            raise NoPicture(str(e), seen) from None
 
     async def _read_text(self, level: str, image: int | None) -> "tuple[list[ocr.Seen], object]":
         """(the lines, the answer's value): read_text's request; with `image` (a width, 0: full size) it asks for the
@@ -2034,12 +2332,38 @@ class Session:
         if level not in ("fast", "accurate"):
             raise ValueError(f"level must be fast or accurate, not {level!r}")
         languages = ",".join(p.strip() for p in OCR_LANGUAGES.split(",") if p.strip())
+        # (2.0.4) not the user's choice: a phone that can't read it falls back (CodeRabbit, PR #31: by whether the variable
+        # was set, not by its value)
+        by_default = not OCR_LANGUAGES_SET and languages == DEFAULT_OCR_LANGUAGES
+        if by_default and level == "fast":
+            languages = ""  # (part 3, review M2: the default never makes a poll an accurate read; Latin, as 2.0.3)
         if level == "fast" and not fast_reads(languages):
             level = "accurate"  # (review R200v M4) the fast level would fail every read in these languages
-        path = f"{OCR_PATH}?level={level}" + (f"&languages={urllib.parse.quote(languages, safe=',-')}" if languages else "")
-        if image is not None:
-            path += f"&image=1{f'&width={int(image)}' if image else ''}&quality={SHOT_QUALITY}"
-        answer = await self._call("GET", path, timeout=OCR_WAIT, again=False)
+
+        def path_of(langs: str) -> str:
+            path = f"{OCR_PATH}?level={level}" + (f"&languages={urllib.parse.quote(langs, safe=',-')}" if langs else "")
+            if image is not None:
+                path += f"&image=1{f'&width={int(image)}' if image else ''}&quality={SHOT_QUALITY}"
+            return path
+        limit, began = OCR_LIMIT.get() or OCR_WAIT, time.monotonic()
+        try:
+            answer = await self._call("GET", path_of(languages), timeout=limit, again=False)
+        except (ConnectionLost, Unanswered):
+            raise
+        except DeviceError as e:
+            if not (by_default and languages and OCR_LANGUAGE_ERROR in str(e)):
+                raise  # (part 3, review L4: a failed shot or a busy runner is no word on the languages)
+            # (2.0.4) this phone's Vision can't read a default language (an iOS before Arabic): this read in English alone
+            # (part 3, L4: this read only; said once in the trace)
+            if not getattr(self, "default_languages_noted", False):
+                self.default_languages_noted = True
+                trace.note("ocr_languages_fallback", {"languages": languages})
+            # (CodeRabbit, PR #32) the two requests together stay within the limit: the retry has what is left (none
+            # left: the read ends, and a picture answer is the picture alone, as for a read past its limit)
+            left = limit - (time.monotonic() - began)
+            if left <= 0:
+                raise
+            answer = await self._call("GET", path_of(""), timeout=left, again=False)
         value = answer.get("value", answer) if isinstance(answer, dict) else None
         if isinstance(value, dict) and isinstance(value.get("ms"), dict):
             trace.note("ocr_wda_ms", {k: v for k, v in value["ms"].items()
@@ -2260,6 +2584,67 @@ class Session:
 
     async def banner_at(self, at: tuple[float, float], app: str | None = None,
                         aimed: "tuple[float, float, float, float] | None" = None, hands: bool = False) -> str:
+        """_banner_at, and (2.1.0 round PF2) its verdict kept with the time it was said and (PF2b, review PF2 finding 4)
+        the frame of the hit that said "over" (banner_said): a picture answer made in the next seconds cuts that frame's
+        region (else the top band) while the latest verdict is "over" (Daemon._veil)."""
+        self.over_frame = None
+        said = await self._banner_at(at, app, aimed, hands)
+        if said in (BANNER_OVER, BANNER_CLEAR):
+            self.banner_said = (said, time.monotonic(), getattr(self, "over_frame", None) if said == BANNER_OVER else None)
+        return said
+
+    async def clock_layer(self) -> "tuple[str, list | None] | None":
+        """(2.1.0 round PF2b, review PF2 findings 4 and 7) One question at the status bar's clock (HIT_WITNESS) inside a
+        picture answer's turn: SpringBoard answers there in tens of ms whatever the app does, and a layer that reaches
+        above the status bar covers it. (BANNER_OVER, the hit's frame): a timer's, a call's or an alarm's banner there, or
+        SpringBoard's whole screen (Notification Center, Control Center); (BANNER_OVER, None): the status bar being
+        redrawn (a layer coming or going); (BANNER_CLEAR, frame): SpringBoard's own status bar answers (nothing reaches
+        over it; an ordinary banner below it is not seen here). None: not asked or no word (the check off, an older
+        runner, landscape, the runner held, no answer). A banner's frame (not a whole screen's) is kept as banner_said,
+        as a gate's is. (PF2c, review PF2b finding 7) Round M's rule: a slow "no element answered" sets the hold (the
+        runner waits on the app), and the answer is no word; a silence sets no HIT_QUIET (no touch follows this question:
+        the next touch's gate asks for itself)."""
+        if HIT_CHECK == "0" or self.tw_version < 6 or self.turn != 0 or self._held():
+            return None
+        lock = getattr(self, "_hit_lock", None)
+        if lock is None:
+            lock = self._hit_lock = asyncio.Lock()
+        where = {"at": [round(HIT_WITNESS[0]), round(HIT_WITNESS[1])], "clock": True}
+        async with lock:
+            if self._held():
+                return None
+            kind, value, took = await self._hit_once(HIT_WITNESS, time.monotonic() + CLOCK_LAYER_WAIT, where,
+                                                     wait=CLOCK_LAYER_WAIT, sets_quiet=False)
+        if kind == "nothing":
+            if slow_nothing(value if isinstance(value, float) else None, took):
+                # (round M: any slow "nothing" holds the runner, whatever the verdict. PF2e, the lead's decision 3: it marks
+                # no app's status bar hidden: a layer coming in over a slow app gives the same)
+                self._hold("clock", HIT_WITNESS)
+                return None  # (the runner waits on the app: no word)
+            return BANNER_OVER, None
+        if kind != "answer":
+            return None
+        raw = value.get("value") if isinstance(value, dict) else None
+        hit = ui.hit_of(raw)
+        if (hit is not None and isinstance(raw, dict) and raw.get("identity") == "verified"
+                and hit.bundle not in (SPRINGBOARD, IN_CALL)):
+            # (PF2d, review PF2c finding 7) an app's own element at the clock's point: its status bar is hidden (a video,
+            # a camera, a game); (PF2e, decision 3) said by its bundle id: the daemon marks it only when that is the front
+            # app of a whole picture read (another process there, Spotlight or Siri, marks nothing)
+            self.clock_app_bundle = hit.bundle
+        said, frame = self._witness_of(value, where)
+        if said == BANNER_OVER:
+            pw, ph = min(self.screen), max(self.screen)
+            whole = bool(frame) and frame[0] <= 1 and frame[1] <= 1 and frame[2] >= pw - 1 and frame[3] >= ph - 1
+            if not whole:
+                self.banner_said = (BANNER_OVER, time.monotonic(), frame)
+            return BANNER_OVER, frame
+        if said == "holds":
+            return BANNER_CLEAR, frame
+        return None
+
+    async def _banner_at(self, at: tuple[float, float], app: str | None = None,
+                         aimed: "tuple[float, float, float, float] | None" = None, hands: bool = False) -> str:
         """(rounds G to K) Is something over the app (`app`, the one the agent saw; None: the home screen) at this point?
         BANNER_OVER: a banner; BANNER_CLEAR: nothing over it; BANNER_UNSURE: it can't be told (another process over the
         app, an error, a malformed or unverified answer, a turn not known); BANNER_SLOW: no answer, the quiet (HIT_QUIET
@@ -2285,6 +2670,7 @@ class Session:
         that answered the status bar but not promptly still lets the point decide, except that its "nothing" is slow. `hands`: the touch goes by the hands; the runner's touch goes through XCTest, held now,
         and would land late (M2): no clear then, slow."""
         self.sheet_over = None  # (round N: another app's sheet over the screen, as this check found it; round O, RN-L1)
+        self.sheet_frame = None  # (2.0.4 part 3, H1: that sheet's frame as the hit test answered it)
         if HIT_CHECK == "0" or self.tw_version < 6:
             return BANNER_UNASKED
         point = self._portrait_point(at)
@@ -2485,6 +2871,7 @@ class Session:
         noted = {**where, "frame": frame, "b": hit.bundle, "witness": True}
         if hit.bundle == IN_CALL:
             trace.note("banner_hit", noted)
+            self.over_frame = frame
             return BANNER_OVER, frame
         if hit.bundle != SPRINGBOARD or hit.type == "Icon":
             return None, None
@@ -2492,6 +2879,7 @@ class Session:
         pw, ph = min(self.screen), max(self.screen)
         if (x <= 1 and y <= 1 and w >= pw - 1 and h >= ph - 1) or y + h > HIT_BANNER_BELOW:
             trace.note("banner_hit", noted)
+            self.over_frame = frame
             return BANNER_OVER, frame
         return "holds", frame
 
@@ -2703,6 +3091,7 @@ class Session:
             # (review RH H1): there anything of another process inside the app's element is on top of it
             return BANNER_CLEAR
         where = {"at": [round(at[0]), round(at[1])], "frame": [round(v) for v in hit.rect], "b": hit.bundle}
+        self.over_frame = None if turned else where["frame"]  # (PF2b: kept with an "over" verdict; landscape: not portrait)
         if hit.bundle == SPRINGBOARD:
             whole = x <= 1 and y <= 1 and w >= pw - 1 and h >= ph - 1
             if whole and app is not None:
@@ -2719,12 +3108,26 @@ class Session:
         if not hit.bundle:
             trace.note("banner_other", where)  # (review RH L2) no process named: it can't be told, home screen too
             return BANNER_UNSURE
+        if app is not None and hit.bundle == app:
+            # (2.0.4 part 3, review H1) the app itself answers there: a sheet another process had over it has gone
+            self.sheet_gone = getattr(self, "sheet_gone", 0) + 1
         if app is None or hit.bundle == app or hit.bundle.startswith(WEB_CONTENT) or hit.bundle in ui.KEYBOARD_HOSTS:
             return BANNER_CLEAR  # (the home screen's widgets; the app itself; a web page's content; the keyboard)
         trace.note("banner_other", where)  # (review RG H2) another process over the app: it can't be told
         if x <= 1 and y <= 1 and w >= pw - 1 and h >= ph - 1:
             self.sheet_over = hit.bundle  # (round N, N-F5: its whole screen: a sheet over the app; said so)
+            self.sheet_frame = hit.rect
         return BANNER_UNSURE
+
+    def _sheets_own(self, rules: TouchRules) -> bool:
+        """(2.0.4 part 3, review H1) Is the aimed element proven of the sheet's own view, not the app's under it? Placed
+        in a view another process draws (Element.placed), or its frame (as the hit test gives it) is the hit test's
+        answer at the point, or holds it."""
+        if rules.placed:
+            return True
+        frame = getattr(self, "sheet_frame", None)
+        mine = rules.raw or rules.aimed
+        return frame is not None and mine is not None and (ui._same_rect(frame, mine) or _rect_within(frame, mine))
 
     async def front_state(self) -> "Front | None":
         """(2.0.3) What is in front now (FRONT_*): one question to the front route, and iOS's process list only when it
@@ -2815,7 +3218,8 @@ class Session:
                 seen = rules.seen
                 if (isinstance(front, Front) and isinstance(seen, Front)
                         and (front.kind == FRONT_APP and seen.app == front.app
-                             and (seen.kind == FRONT_APP or seen.kind == FRONT_OVER and not rules.element)
+                             and (seen.kind == FRONT_APP
+                                  or seen.kind == FRONT_OVER and not (rules.element and rules.overlay))
                              or front.kind == FRONT_HOME and seen.kind == FRONT_HOME)):
                     trace.note("gate_fresh", {"at": [round(at[0]), round(at[1])]})
                     if front.kind == FRONT_APP:
@@ -2859,9 +3263,11 @@ class Session:
         while True:
             if now.kind == FRONT_APP:
                 if seen.kind in (FRONT_APP, FRONT_OVER) and seen.app == now.app:
-                    if seen.kind == FRONT_OVER and rules.element:
+                    if seen.kind == FRONT_OVER and rules.element and rules.overlay:
                         # (CodeRabbit, PR #30) the element was of the list the agent read with the system over the
-                        # app (an alert's button, a Control Center tile): that has gone, and its place is the app's now
+                        # app (an alert's button, a Control Center tile): that has gone, and its place is the app's now.
+                        # (2.0.4, last review L2) only an element of the system's part: one proven the app's own (its
+                        # list was the app's, a banner over it) is aimed at the app, which is alone in front now
                         raise Refused("stale", f"{self._words(now)} now, not {self._words(seen)} as your last look "
                                                "showed. Nothing was touched; look again.")
                     if now.guessed and zone and not rules.element:
@@ -2882,9 +3288,17 @@ class Session:
                         continue
                     elif said == BANNER_SLOW:
                         raise Refused("not_actionable", COVERED_SLOW)  # (round I: an element too, review RH M2)
-                    elif said == BANNER_UNSURE and (not rules.element or getattr(self, "sheet_over", None)):
-                        # (CodeRabbit, PR #30) another app's whole-screen sheet: an element of the app under it too
+                    elif said == BANNER_UNSURE and (not rules.element or (
+                            (sheet := getattr(self, "sheet_over", None))
+                            and not (sheet == rules.sheet_read and self._sheets_own(rules)))):
+                        # (CodeRabbit, PR #30) another app's whole-screen sheet: an element of the app under it too.
+                        # (2.0.4, last review L1) not an element of a look made after this sheet was named to the agent:
+                        # that look read the sheet's view (an in-app browser's title bar), and it can't be touched else.
+                        # (2.0.4 part 3, review H1) and only the sheet's own element of it: that look lists the app's
+                        # elements the sheet hides too (a cart icon under the browser's bar), and they stay covered
                         sheet = getattr(self, "sheet_over", None)
+                        if sheet and rules.element:
+                            self.sheet_refused = sheet  # (the agent's next look is made with it in front: Daemon)
                         raise Refused("not_actionable", COVERED_SHEET.format(bundle=sheet) if sheet else COVERED_UNSURE)
                     self.found_front = now  # (review RP2 M2: what the agent saw over the app has gone)
                     return
@@ -3397,6 +3811,23 @@ class Session:
     async def type_text(self, text: str, replace: bool = False, submit: bool = False,
                         target: ui.Target | None = None, at: tuple[float, float] | None = None,
                         no_tap: bool = False) -> str:
+        """_type_text, with WebDriverAgent's raw "stale element reference ... not present in the current view anymore"
+        said in words (2.0.4, the drivers on 2.0.3: it reached the agent as it was): an element of an earlier question
+        (the field, the focused one) was redrawn by the app before the keys, `stale`, saying whether keys went out."""
+        self._keys_sent = False
+        try:
+            return await Session._type_text(self, text, replace, submit, target, at, no_tap)  # (a fake may borrow type_text)
+        except DeviceError as e:
+            if STALE_WHY not in str(e).lower():
+                raise
+            sent = getattr(self, "_keys_sent", True)  # (not known: say keys may have gone out)
+            raise Refused("stale", "the field was redrawn by the app while it was typed into; look again. "
+                          + (f"Some of the {len(text)} characters may have gone out: check what it holds before typing "
+                             "again." if sent else "Nothing was typed.")) from None
+
+    async def _type_text(self, text: str, replace: bool = False, submit: bool = False,
+                         target: ui.Target | None = None, at: tuple[float, float] | None = None,
+                         no_tap: bool = False) -> str:
         """Type into the target (tapped first to focus it, at `at` when given: the part of it that shows),
         or into whatever has focus. A point names the input under it, not a touch: with none there,
         nothing is typed. `no_tap`: the read said the target has the focus, and no focusing tap may be made (something
@@ -3521,6 +3952,7 @@ class Session:
         list (an empty text with replace only clears the field: review R179 M3)."""
         if not keys:
             return
+        self._keys_sent = True  # (2.0.4: from here on, keys may have gone out whatever the answer)
         await self._touching(KEY_MS * len(keys))
         await self._call("POST", "/session/{sid}/wda/keys", {"value": list(keys)})
 
@@ -3573,6 +4005,49 @@ class Session:
                 raise
             return None
         return focused.get("ELEMENT") or next(iter(focused.values()), None)
+
+    async def focus_now(self) -> str | None:
+        """(2.1.0 round PF3b, review PF3 finding 2) Which element has the keyboard's focus, as WebDriverAgent says it: its
+        id, "" when none has it, None when the phone can't say (an error other than "no such element"). One question,
+        never a read of the tree."""
+        try:
+            element = await self._active_element()
+        except ConnectionLost:
+            raise
+        except DeviceError:
+            return None
+        return element or ""
+
+    async def focused_field(self, at: tuple[float, float] | None, clear: bool = False) -> FieldFocus:
+        """(2.1.0 rounds PF3, PF3b) Is there a field with the keyboard's focus, and (`at` given) does its frame hold that
+        point? If so and `clear`, it is cleared (WebDriverAgent's clear). Three answers, never one for two (review PF3
+        L18): proven (True), another field or none (False), the phone can't say (None); with the field's frame when it
+        was read, and whether the clear was made. For typing aimed by the picture: two or three questions to the runner
+        about one element, never a read of the tree."""
+        element = await self.focus_now()
+        if element is None:
+            return FieldFocus(None)
+        if not element:
+            return FieldFocus(False)
+        try:
+            rect = await self._rect_of(element)
+        except _FieldGone:
+            return FieldFocus(None)  # (the element went stale as it was asked about: nothing proven either way)
+        box = tuple(rect) if rect is not None and len(rect) == 4 and all(math.isfinite(v) for v in rect) else None
+        if at is not None:
+            if box is None:
+                return FieldFocus(None)
+            if not ui._holds(box, at):
+                return FieldFocus(False, box)
+        if not clear:
+            return FieldFocus(True, box)
+        try:
+            await self._call("POST", f"/session/{{sid}}/element/{element}/clear", {})
+        except ConnectionLost:
+            raise
+        except DeviceError:
+            return FieldFocus(True, box, cleared=False)
+        return FieldFocus(True, box, cleared=True)
 
     async def _attribute(self, element: str, name: str) -> str | None:
         try:

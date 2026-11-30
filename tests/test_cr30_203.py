@@ -456,6 +456,7 @@ def test_pictures_of_two_sizes_cant_tell_another_screen_and_the_block_holds():
 
 # ---- review body, daemon.py:4603: the late o-ref check judges the text the first check judged ----
 
+@pytest.mark.usefixtures("paced")  # (2.1.0 round PF2d, as round P's tests: the o line at the top proven by its sightings)
 def test_the_late_o_ref_check_gets_the_text_of_the_first_check(monkeypatch):
     from test_round_p_203 import ScrollSession, _o_looked
 
@@ -600,10 +601,10 @@ def test_open_app_whose_front_read_fails_leaves_no_record_of_the_app_before():
         async def fails():
             raise RuntimeError("the front couldn't be read")
         d._front_state_now = fails
-        with pytest.raises(Refused) as e:
-            await d.run_tool("a", "open_app", {"app": CHAT[1], "look": False})
-        assert "the front couldn't be read" in str(e.value)
-        assert view.seen_front is None and view.left_by_call is True
+        # (2.0.4, last review L3) the open went out: its answer stands, with a note, and the record is unknown
+        r = await d.run_tool("a", "open_app", {"app": CHAT[1], "look": False})
+        assert "what is in front couldn't be read right after it (RuntimeError)" in r["text"]
+        assert view.seen_front == session_module.Front(session_module.FRONT_UNKNOWN) and view.left_by_call is True
         assert d._meant_app(view) is None  # (no comparison: never Shop's, which the agent left)
         await finish(stop, task)
     run(go)

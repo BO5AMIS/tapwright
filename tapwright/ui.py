@@ -12,7 +12,7 @@ import math
 import re
 from dataclasses import dataclass, field
 from contextvars import ContextVar
-from typing import Callable, NamedTuple
+from typing import Callable, NamedTuple, TypeVar
 from xml.etree import ElementTree as ET
 
 from . import accounts, fromothers, trace
@@ -1709,11 +1709,73 @@ def parse_target(raw: dict | None) -> Target:
 MAX_CANDIDATES = 5
 
 
+# (2.0.4) Arabic as people write it and as a picture's text reads it: the marks that carry no letter (short vowels and the
+# like, the stretching tatweel, the bidi controls) are dropped, the forms of alef, ya, ta marbuta and kaf are one, and
+# the Arabic-Indic and the Persian digits are the ASCII ones. Applied to both sides of every text match.
+_ARABIC_FOLD = {**{c: None for c in (*range(0x064B, 0x0660), 0x0670, 0x0640, 0x061C, 0x200E, 0x200F, 0x200B, 0x200C,
+                                     0x200D, *range(0x202A, 0x202F), *range(0x2066, 0x206A), 0xFEFF)},
+                **{c: "ا" for c in (0x0622, 0x0623, 0x0625, 0x0671)},  # آ أ إ ٱ -> ا
+                0x06CC: "ي",  # (Persian) ی -> ي
+                0x06A9: "ك",  # ک -> ك
+                **{0x0660 + i: str(i) for i in range(10)},  # ٠-٩
+                **{0x06F0 + i: str(i) for i in range(10)}}  # ۰-۹
+# (2.0.4 part 3, review L1) alef maqsura and ya, ta marbuta and ha are real word pairs (على "on" / علي a name, كتابة "writing"
+# / كتابه "his book"): one only where nothing matched as written (FOLD_LETTERS), and a match found so must be the only one
+_ARABIC_LETTERS = {**_ARABIC_FOLD, 0x0649: "ي", 0x0629: "ه"}  # ى -> ي, ة -> ه
+T = TypeVar("T")
+FOLD_LETTERS: "contextvars.ContextVar[bool]" = contextvars.ContextVar("tapwright_fold_letters", default=False)
+# (CodeRabbit, PR #32) a selector's words matched as written first (white space and case aside, no Arabic folded): two
+# controls whose words fold to one (سأل and سال) are told apart by the one the agent wrote
+LITERAL: "contextvars.ContextVar[bool]" = contextvars.ContextVar("tapwright_literal", default=False)
+
+
+def fold_arabic(text: str) -> str:
+    """(2.0.4) `text` with Arabic written one way (see _ARABIC_FOLD; with FOLD_LETTERS set, _ARABIC_LETTERS too); text with
+    no Arabic character in it is returned as it is."""
+    if LITERAL.get() or not any("؀" <= c <= "ۿ" or c in "‎‏؜﻿" for c in text):
+        return text
+    return text.translate(_ARABIC_LETTERS if FOLD_LETTERS.get() else _ARABIC_FOLD)
+
+
+def as_written(find: "Callable[[], list[T]]") -> "list[T]":
+    """(CodeRabbit, PR #32) What `find` finds with no Arabic folded (LITERAL): the selector's words as written, first."""
+    token = LITERAL.set(True)
+    try:
+        return find()
+    finally:
+        LITERAL.reset(token)
+
+
+def folding_letters(find: "Callable[[], list[T]]") -> "list[T]":
+    """(2.0.4 part 3, review L1) What `find` finds with alef maqsura and ya, ta marbuta and ha one (FOLD_LETTERS), kept only
+    when it is one thing: a fallback for a text that matched nothing as written."""
+    token = FOLD_LETTERS.set(True)
+    try:
+        found = find()
+    finally:
+        FOLD_LETTERS.reset(token)
+    return found if len(found) == 1 else []
+
+
+def norm_letters(text: str) -> str:
+    """(2.0.4 part 3, review L1) _norm with FOLD_LETTERS set."""
+    token = FOLD_LETTERS.set(True)
+    try:
+        return _norm(text)
+    finally:
+        FOLD_LETTERS.reset(token)
+
+
 def _norm(text: str) -> str:
     """A selector's text and the screen's as they are compared: casefolded, every run of white space (a no-break or
-    narrow no-break space too: iOS writes U+202F before "PM") one plain space, as an element's line shows it. Otherwise
-    exact (1.7.8, X item 3: a photo cell's label as listed was not_found)."""
-    return " ".join(text.split()).casefold()
+    narrow no-break space too: iOS writes U+202F before "PM") one plain space, as an element's line shows it, Arabic
+    written one way (fold_arabic, 2.0.4). Otherwise exact (1.7.8, X item 3: a photo cell's label as listed was not_found)."""
+    return " ".join(fold_arabic(text).split()).casefold()
+
+
+def norm_text(text: str) -> str:
+    """(2.0.4) _norm for the callers that match a picture's text against a selector (the daemon)."""
+    return _norm(text)
 
 
 def _inside(inner: Element, outer: Element) -> bool:
@@ -1761,20 +1823,49 @@ def _hits(items: list[Element], target: Target) -> tuple[list[Element], str, str
         hits = [e for e in items if _same_id(e, target.id)] or             [e for e in items if e.name and target.id in (e.name, shown(e.name))]
         what, miss = f'id "{target.id}"', f'nothing on screen has id "{target.id}"; look, then pick another target.'
     elif target.label is not None:
-        want = _norm(target.label)
-        hits = _without_nested([e for e in items if want in _forms(e.label)])
+        def by_label() -> list[Element]:
+            want = _norm(target.label)
+            if not want and target.label.strip():
+                return []  # (CodeRabbit, PR #32: words that fold to nothing never match an element with no label)
+            return _without_nested([e for e in items if want in _forms(e.label)])
+        # (CodeRabbit, PR #32: the words as written, then folded; part 3, L1: the letter pairs last)
+        hits = as_written(by_label) or by_label() or folding_letters(by_label)
         what = f'label "{target.label}"'
         miss = f'nothing on screen has label "{target.label}"; use {{text}} for a partial match, or look.'
     else:
-        want = _norm(target.text)
         # in a user's eyes (a journey) text is what shows on the glass: an icon-only button's label is VoiceOver's
         pool = [e for e in items if not (USERS_EYES.get() and e.icon_only)]
-        hits = [e for e in pool if want in _forms(e.label) | _forms(e.value)]
-        if not hits:
-            hits = [e for e in pool if shows(e, want)]
-        hits = _without_nested(hits)
+
+        def stage(step: int) -> list[Element]:
+            want = _norm(target.text)
+            if not want and target.text.strip():
+                return []  # (CodeRabbit, PR #32: words that fold to nothing never match an element with no text)
+            if step == 0:
+                hits = [e for e in pool if want in _forms(e.label) | _forms(e.value)]
+            elif step == 1:  # (2.0.4) a field named by the words it shows while empty: after its label and value
+                hits = [e for e in pool if _shows_placeholder(e) and want in _forms(e.placeholder)]
+            elif step == 2:
+                hits = [e for e in pool if shows(e, want)]
+            else:
+                hits = [e for e in pool if _shows_placeholder(e) and any(want in form for form in _forms(e.placeholder))]
+            return _without_nested(hits)
+
+        def by_text() -> list[Element]:
+            return next((hits for step in range(4) if (hits := stage(step))), [])
+        # (CodeRabbit, PR #32: the words as written, then folded; part 3, L1: the letter pairs last). (Last review M1)
+        # step by step, the words as written before folded at each: a folded exact match ("سال" for a button "سأل")
+        # beats a partial one as written (a message "رسالة جديدة"), as before the written words came first
+        hits = next((found for step in range(4)
+                     if (found := as_written(lambda step=step: stage(step)) or stage(step))), []) \
+            or folding_letters(by_text)
         what, miss = f'text "{target.text}"', f'nothing on screen shows "{target.text}"; look, then pick another target.'
     return hits, what, miss
+
+
+def _shows_placeholder(e: Element) -> bool:
+    """(2.0.4 part 3, review L8) Does the field show its placeholder: it has one, and no value (a filled field shows what
+    it holds, not the placeholder: a user's eyes don't see it)?"""
+    return bool(e.placeholder) and (not e.value or e.value == e.placeholder)
 
 
 def shows(e: Element, want: str) -> bool:
@@ -2007,19 +2098,80 @@ def _means_back(e: Element) -> bool:
     return True in said and False not in said
 
 
-def own_back(items: list[Element], screen: tuple[float, float]) -> Element | None:
+CHEVRONS = "<>‹›〈〉❮❯⟨⟩«»←→"
+# (2.0.4 part 3, review L2) a back chevron points toward the screen's leading edge: left in a left-to-right layout (its
+# back control in the top left corner), right in a right-to-left one (top right). One pointing the other way is a "next"
+# or an expand control
+LEADING_LEFT = "<‹❮⟨〈«←"
+LEADING_RIGHT = ">›❯⟩〉»→"
+
+
+def picture_back(text: str, right: bool = False) -> bool:
+    """(2.0.4) Does a line of the picture's text say "back" and nothing else: a chevron or arrow alone, or one of BACK_LABELS
+    ("Back", "رجوع", "عودة"), with a chevron before or after it ("< Back", "‹ Back", "رجوع >") or none? (Part 3, review
+    L2) only a chevron that points toward the corner it is in: `right`, the top right corner (a right-to-left layout's)."""
+    wrong = LEADING_LEFT if right else LEADING_RIGHT
+    if any(c in wrong for c in text):
+        return False
+    bare = _norm("".join(" " if c in CHEVRONS else c for c in text))
+    if not bare:
+        return len(text.strip()) == 1 and text.strip() in CHEVRONS
+    return bare in {_norm(label) for label in BACK_LABELS}
+
+
+def chevron_only(text: str) -> bool:
+    """(2.0.4 last review L1) Is a line of the picture's text one chevron or arrow and nothing else?"""
+    return len(text.strip()) == 1 and text.strip() in CHEVRONS
+
+
+# (2.0.4 last review L2) languages written right to left, by their primary subtag: an app started in one lays out its
+# screens from the right (its back control in the top right corner, its pop edge the right one)
+RTL_LANGUAGES = frozenset({"ar", "he", "iw", "fa", "ur", "ps", "yi", "dv", "ckb", "sd", "ug"})
+
+
+def rtl_language(code: str | None) -> bool | None:
+    """True for a language written right to left ("ar", "ar-SA", "he_IL"), False for another, None when unknown."""
+    if not code or not code.strip():
+        return None
+    return code.strip().replace("_", "-").split("-")[0].lower() in RTL_LANGUAGES
+
+
+def _back_candidates(items: list[Element], screen: tuple[float, float], rtl: bool | None) -> list[Element]:
+    """The elements own_back takes from: in the top-left corner, the top-right one (`rtl`), or either (None)."""
+    across, down = OWN_BACK_LANDSCAPE if screen[0] > screen[1] else OWN_BACK_UPRIGHT
+    right = screen[0] - across
+
+    def corner(e: Element) -> bool:
+        on_right = e.x >= right and e.x + e.width <= screen[0] + 1
+        on_left = e.x >= -1 and e.x + e.width <= across
+        return on_right if rtl else on_left if rtl is False else on_left or on_right
+    return [e for e in items
+            if (e.role == "button" or "tap" in e.actions) and e.enabled and not e.in_alert and not e.placed
+            and e.width > 0 and e.height > 0 and e.y >= -1 and corner(e)
+            and e.y + e.height <= down and not e.covered_by
+            and _means_back(e)]
+
+
+def back_side(items: list[Element], screen: tuple[float, float]) -> bool | None:
+    """(2.0.4 part 3, review H2) The layout's leading edge as the screen's back controls show it: True (right to left) when
+    every element own_back would take lies in the top-right corner, False when all lie in the top left, None when there is
+    none or both corners have one. Never from the language of the screen's words: an English app with Arabic content
+    keeps its back control on the left."""
+    found = _back_candidates(items, screen, None)
+    sides = {e.center[0] > screen[0] / 2 for e in found}
+    return next(iter(sides)) if len(sides) == 1 else None
+
+
+def own_back(items: list[Element], screen: tuple[float, float], rtl: bool | None = None) -> Element | None:
     """(2.0.3) The screen's own back control, for a screen with no navigation bar's back button (a shopping app's search
     results: `button "icBrutalBack" id=searchResultBackButton @16,59 40x40`, phone 2026-11-26): the one element that
     takes a tap (a button, or anything with the tap action), enabled, not in an alert nor in a view another process draws,
     whose frame lies wholly in the top-left corner (OWN_BACK_UPRIGHT, OWN_BACK_LANDSCAPE), nothing drawn over it, and whose
     id or label says back and nothing else (_means_back, review RF M1). One thing listed twice (one_thing) counts once.
-    None when none or several qualify: nothing is guessed."""
-    across, down = OWN_BACK_LANDSCAPE if screen[0] > screen[1] else OWN_BACK_UPRIGHT
-    found = [e for e in items
-             if (e.role == "button" or "tap" in e.actions) and e.enabled and not e.in_alert and not e.placed
-             and e.width > 0 and e.height > 0 and e.x >= -1 and e.y >= -1
-             and e.x + e.width <= across and e.y + e.height <= down and not e.covered_by
-             and _means_back(e)]
+    None when none or several qualify: nothing is guessed. (2.0.4) `rtl`: in a right-to-left layout the corner is the top
+    right one. (Part 3, review H2) None: either corner, and the one control found in both says which layout it is (never
+    the language of the screen's words: an English app with Arabic content lost its top-left back button)."""
+    found = _back_candidates(items, screen, rtl)
     return found[0] if len(found) == 1 else one_thing(found)
 
 

@@ -10,7 +10,7 @@ _BRIEF = ("brief",)  # AGENT-TOOLS 1.13 §13.4: on every action and on run; neve
 _AIM = ("target", "index")  # `index` beside `target` is moved inside it by the daemon
 
 ALLOWED: dict[str, tuple[str, ...]] = {
-    "look": ("screenshot", "width", "labels", "ocr"),
+    "look": ("screenshot", "width", "labels", "ocr", "elements"),
     "tap": (*_AIM, "force", *_SHOT, "dry_run", *_BRIEF),
     "long_press": (*_AIM, "seconds", "force", *_SHOT, "dry_run", *_BRIEF),
     "type_text": ("text", *_AIM, "replace", "submit", "force", "as", *_SHOT, "dry_run", *_BRIEF),  # (as: a recording's variable)

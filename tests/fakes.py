@@ -9,7 +9,28 @@ from PIL import Image
 
 from tapwright import ui
 from tapwright.device import ConnectionLost, DeviceError, NotSetUp
-from tapwright.session import BANNER_ZONE, FrontUnchecked, Snapshot
+from tapwright.session import BANNER_ZONE, FrontUnchecked, NoPicture, Snapshot
+
+
+_NO_PICTURE = object()  # (FakeSession.runner_picture: a runner that sends no picture with its text)
+NO_PICTURE = _NO_PICTURE
+# (CodeRabbit, PR #32) a runner that can't send the read's picture at all (route version below 11): refused before any
+# reading, as Session.read_text_and_picture refuses it; NO_PICTURE is a read whose text came without its picture (NoPicture)
+OLD_RUNNER = object()
+
+
+def still_frame(hub, session=None, img=None):
+    """(2.1.0 round PF2g) A stream frame of the screen as the fake runner's picture shows it (`img`, else the session's
+    runner_picture, else a white screen of its size), published on `hub`: the still screen a tree is read on (a tree's
+    words prove a line only while the picture around them is the one they were read on)."""
+    if img is None:
+        img = getattr(session, "runner_picture", None)
+    if img is None or img is _NO_PICTURE:
+        w, h = (int(v) for v in getattr(session, "screen", (400, 800)))
+        img = Image.new("L", (w, h), 255)
+    out = io.BytesIO()
+    img.convert("RGB").save(out, "JPEG", quality=90)
+    return hub.publish(out.getvalue())
 
 
 def image_bytes(size, color, fmt="PNG") -> bytes:
@@ -58,10 +79,46 @@ class FrameFeeder:
         self._task = asyncio.create_task(feed())
         return self
 
+    def change_on_touch(self, session, frame: bytes) -> "FrameFeeder":
+        """The screen changes with the touch, never on a timer: the session's next tap or swipe makes `frame` the one
+        that repeats. (CI, Python 3.10: a first frame published a few ms after the start could go out before the
+        action's mark, so `frames=[B], then=C` sometimes showed no change after the touch.) Calling it again sets the
+        frame the next touch shows; the session's methods are wrapped once."""
+        self.on_touch = frame
+        if getattr(session, "_feeder_wrapped", None) is not self:
+            tap, swipe = session.tap, session.swipe
+
+            async def tapped(*a, **kw):
+                self.then = self.on_touch
+                return await tap(*a, **kw)
+
+            async def swiped(*a, **kw):
+                self.then = self.on_touch
+                return await swipe(*a, **kw)
+            session.tap, session.swipe, session._feeder_wrapped = tapped, swiped, self
+        return self
+
     async def stop(self) -> None:
         if self._task is not None:
             self._task.cancel()
             await asyncio.gather(self._task, return_exceptions=True)
+
+
+async def frames_between(hub, advance, seconds: float, picture, every: float = 0.5) -> int:
+    """(2.1.0 round PF4b) The live stream between two reads, for a daemon whose clock a test moves by hand: `seconds`
+    pass in steps of `every` (advance(every)), and after each a frame of `picture(t)` (JPEG bytes: the screen `t` s into
+    the gap) is published to `hub`, as the phone's stream would have sent it. Any rest of `seconds` shorter than `every`
+    passes with no frame. Returns how many frames went out."""
+    t, sent = 0.0, 0
+    while t + every <= seconds + 1e-9:
+        advance(every)
+        t += every
+        hub.publish(picture(t))
+        sent += 1
+        await asyncio.sleep(0)
+    if seconds - t > 1e-9:
+        advance(seconds - t)
+    return sent
 
 
 class FakeVideo:
@@ -379,7 +436,17 @@ class FakeSession:
         # the runner's OCR (Session.read_text): None means this runner can't (older than 9); a list of ocr.Seen is what
         # it reads; an Exception is raised by the read
         self.runner_text = None
+        self.show_typed = False  # (2.0.4) type_text adds the typed text to what the runner's OCR reads
         self.text_levels: list = []  # the level of each runner OCR read
+        # (2.1.0 PF2b) the picture the OCR read sends with its text (None: a white screen; _NO_PICTURE: the runner can't),
+        # the clock's word in a picture turn, the hit test at a point
+        self.runner_picture = None
+        self.picture_widths: list = []
+        self.clock_said = None
+        self.clock_asks = 0
+        self.banner_answer = "unasked"
+        self.banner_asks: list = []
+        self.banner_said = None
 
     def reads_text(self) -> bool:
         return self.runner_text is not None
@@ -390,6 +457,46 @@ class FakeSession:
         if isinstance(self.runner_text, Exception):
             raise self.runner_text
         return list(self.runner_text or [])
+
+    async def read_text_and_picture(self, level="accurate", width=None):
+        """(route version 11) read_text and the picture it was read from (2.1.0 PF2b: a system layer is judged on it):
+        `runner_picture` (a PIL image of the screen, any size; None: a plain white screen), as a JPEG `width` wide."""
+        if self.runner_picture is OLD_RUNNER:
+            raise DeviceError("this runner can't send the OCR read's picture (route version 11)")
+        seen = await self.read_text(level)
+        self.picture_widths.append(width)
+        if self.runner_picture is _NO_PICTURE:
+            # (CodeRabbit, PR #32: as production, the text that was read comes with the error)
+            raise NoPicture("the runner's OCR read came without its JPEG", list(seen))
+        img = self.runner_picture
+        if img is None:
+            w, h = (int(v) for v in getattr(self, "screen", (400, 800)))
+            img = Image.new("L", (w, h), 255)
+        if width:
+            img = img.resize((int(width), max(1, int(img.height * int(width) / img.width))))
+        out = io.BytesIO()
+        img.convert("RGB").save(out, "JPEG", quality=90)
+        return seen, out.getvalue()
+
+    async def clock_layer(self):
+        """(2.1.0 PF2b) The hit test's word at the status bar's clock: `clock_said` ((verdict, frame) or None)."""
+        self.clock_asks += 1
+        said = self.clock_said
+        if isinstance(said, tuple) and said[0] == "over" and said[1] is not None:
+            x, y, w, h = said[1]
+            pw, ph = min(self.screen), max(self.screen)
+            if not (x <= 1 and y <= 1 and w >= pw - 1 and h >= ph - 1):
+                self.banner_said = ("over", time.monotonic(), said[1])
+        return said
+
+    async def banner_at(self, at, app=None, aimed=None, hands=False):
+        """(2.1.0 PF2b) The hit test at a point (Session.banner_at): `banner_answer`, kept as banner_said as the real
+        one keeps it."""
+        self.banner_asks.append((at, app))
+        said = self.banner_answer
+        if said in ("over", "clear"):
+            self.banner_said = (said, time.monotonic(), None)
+        return said
 
     async def read_center(self, timeout=10.0):
         self._record("read_center")
@@ -618,6 +725,9 @@ class FakeSession:
         if target is not None and isinstance(hit, ui.Element) and hit.role == "input":
             self.focused = hit.identifier or hit.label  # successful targeted typing has acquired this field's focus
         self.typed.append((text, replace, submit, target))
+        if self.show_typed and isinstance(self.runner_text, list):  # (2.0.4) the picture's text shows what was typed
+            from tapwright import ocr as _ocr
+            self.runner_text = [*self.runner_text, _ocr.Seen(text, (20.0, 400.0, 200.0, 20.0), 1.0)]
         return f"typed {len(text)} characters"
 
     async def retype(self, text):

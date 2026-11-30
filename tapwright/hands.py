@@ -243,6 +243,12 @@ class Hands:
         self._pending: asyncio.Future | None = None  # a release still going out after its gesture was cancelled
         self._proven = False  # a touch of the open connection changed the screen (judged)
         self._unchanged = 0  # touches in a row of the open connection that changed nothing, while it isn't proven
+        # (2.0.4 last review M2) the run of misses holds a touch aimed at something (an element, a picture text); a
+        # point the agent chose counts only then. And whether the run held such a point (the answer's note says
+        # "touches" then); `doubt_by_points` is that, as it stood when the last doubt was taken
+        self.aimed_miss = False
+        self._run_points = False
+        self.doubt_by_points = False
         self._doubted: Any = None  # the tunnel whose touch connection was opened again for doubt, once
         self._spells = 0  # times on the runner in a row for this tunnel (judged), with no touch landed between
         self._landed = False  # a touch of this tunnel has landed (judged): some connection of it reached the screen
@@ -319,7 +325,8 @@ class Hands:
                          f"touch can't go through CoreDevice HID to let go of it first ({e.reason}); nothing was "
                          "touched: wait a few seconds, then look") from None
 
-    async def judged(self, changed: bool, key: object = None, connection: int | None = None) -> str | None:
+    async def judged(self, changed: bool, key: object = None, connection: int | None = None,
+                     point: bool = False) -> str | None:
         """The caller's word on a touch these hands just played that should change the screen (a tap, long press or
         toggle aimed at something: the caller leaves every other gesture out, and every touch whose outcome the screen
         didn't show for certain): did it? The phone acks a report as it is written, whether or not it does anything,
@@ -342,18 +349,29 @@ class Hands:
 
         `connection`: the one the touch went through (Hands.connection as it was sent). The verdict comes after the
         screen settled, and another connection may be open by then (opened again for doubt, or by the next call):
-        a verdict for a connection that is gone says nothing of this one, and is dropped (CodeRabbit, PR #29)."""
+        a verdict for a connection that is gone says nothing of this one, and is dropped (CodeRabbit, PR #29).
+
+        `point`: a tap at a point the agent chose (a canvas, a map), where changing nothing is often right. Its miss
+        counts only in a run of misses that already holds one aimed at something (2.0.4 last review M2): three taps
+        on empty spots of a map never reopen a connection that works."""
         if self._touch is None or (connection is not None and connection != self.connection):
             return None
         if changed:
             self._proven, self._unchanged, self._landed, self._last_key = True, 0, True, None
+            self.aimed_miss = self._run_points = False
             # it lands: the next doubt of this tunnel starts with an opening again, and a first time on the runner
             self._doubted, self._spells = None, 0
+            return None
+        if point and not self.aimed_miss:
             return None
         if self._proven and key is not None and key == self._last_key:
             return None
         self._last_key = key
         self._unchanged += 1
+        if point:
+            self._run_points = True
+        else:
+            self.aimed_miss = True
         after = 1 if self._spells and not self._landed else DOUBT_AFTER
         if self._unchanged < after:
             return None
@@ -363,10 +381,12 @@ class Hands:
             if rsd is None or self._unchanged < after or (connection is not None and connection != self.connection):
                 return None
             landed = self._proven
+            self.doubt_by_points = self._run_points
             await self._drop()
             if landed or self._doubted is not rsd:
                 self._doubted = rsd
-                self.log(f"hands: {DOUBT_AFTER} touches aimed at an element changed nothing in a row"
+                self.log(f"hands: {DOUBT_AFTER} touches" + ("" if self._run_points else " aimed at an element")
+                         + " changed nothing in a row"
                          + (" (earlier touches of this connection did)" if landed else
                             " and none of this connection's has changed the screen yet")
                          + ": opening CoreDevice HID again")
@@ -422,6 +442,7 @@ class Hands:
         self._rsd, self._touch, self._buttons, self._keyboard = rsd, touch, buttons, keyboard
         self._failed = None
         self._proven, self._unchanged, self._last_key = False, 0, None
+        self.aimed_miss = self._run_points = False
         self.connection += 1
         if self._tunnel is not rsd:
             # another tunnel: a new connection altogether, with no history. Told by the tunnel itself, not by _doubted

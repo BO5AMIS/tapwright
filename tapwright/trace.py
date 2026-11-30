@@ -21,7 +21,10 @@ before personal mode's front-app check; each phase is the first time it was reac
   settled   the settle ended
   returned  the call returned
 A read line: {"tool": "read", "kind": "read", "t0", "bytes", "phases": {sent, received, parsed, built}}: the request
-went out, the answer's bytes came, the XML was parsed, the element list was built."""
+went out, the answer's bytes came, the XML was parsed, the element list was built.
+(2.1.0 round PF5) A look line: {"tool": "look", "kind": "look", "t0", "answer": "picture" or "tree", "veil": {why, cut,
+reach, whole} (the top band's cut, when the look judged one), "over": which check sent a look under SpringBoard to the
+tree (daemon._over_unknown's word, or "no evidence", "front"), "phases": {scope, returned}}. Never a line's text."""
 import contextvars
 import json
 import math
@@ -33,7 +36,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 TOUCH_TOOLS = ("tap", "long_press", "toggle", "type_text", "swipe", "scroll")
-PHASES = {"touch": ("scope", "act", "still", "read", "resolved", "policy", "guard", "sent", "wda", "wda_last", "frame", "settled",
+LOOK_TOOLS = ("look",)  # (2.1.0 round PF5) a line for each look, whatever it read
+PHASES = {"look": ("scope", "returned"),
+          "touch": ("scope", "act", "still", "read", "resolved", "policy", "guard", "sent", "wda", "wda_last", "frame", "settled",
                     "returned"),
           "read": ("sent", "received", "parsed", "built")}
 TOUCH_SUFFIXES = ("/wda/tw/tap", "/wda/tw/drag", "/actions")  # the routes a touch goes by (fast tap, fast drag, W3C)
@@ -118,9 +123,9 @@ def mark(name: str) -> None:
 
 
 def begin(tool: str) -> tuple[Rec, contextvars.Token] | None:
-    if _path is None or tool not in TOUCH_TOOLS:
+    if _path is None or (tool not in TOUCH_TOOLS and tool not in LOOK_TOOLS):
         return None
-    rec = Rec(tool, "touch")
+    rec = Rec(tool, "look" if tool in LOOK_TOOLS else "touch")
     arrived = _arrival.get()
     if arrived is not None:
         rec.t0 = arrived
@@ -129,13 +134,16 @@ def begin(tool: str) -> tuple[Rec, contextvars.Token] | None:
 
 
 def end(started: tuple[Rec, contextvars.Token] | None) -> None:
-    """The call returns: written only when a touch went out in it (a call refused before any touch is no sample)."""
+    """The call returns: written only when a touch went out in it (a call refused before any touch is no sample); a
+    look's line always."""
     if started is None:
         return
     rec, token = started
     _active.reset(token)
     rec.mark("returned")
-    if "sent" in rec.phases:
+    if rec.kind == "look":
+        _write(rec)
+    elif "sent" in rec.phases:
         rec.extra["touches"] = rec.touches
         _write(rec)
 

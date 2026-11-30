@@ -1,5 +1,386 @@
 # Changelog
 
+## 2.1.0 (2026-11-30), "the Picture Update"
+
+Slow apps answer from the screen's picture, and other apps' notifications stay out of the answers. Runner 15 as before.
+
+- A `look` of a slow app answers from the screen's picture: the phone's own text reading (about 0.3 s whatever the app
+  does), listed as `o` refs, with no tree read in the call. The answer says plainly what it is (`Read from the picture:
+  …`), never `Elements: none`. It has no `Alert:` or `Keyboard:` line and no counts of what lies off screen: those come
+  from the elements (`look {"elements": "all"}`). If the text isn't read within 1.5 s, the answer is the picture alone,
+  with a line that says so. `TAPWRIGHT_PICTURE_FIRST=0` turns all of this off (the looks and reads of the elements, the 8 s read
+  included), except the rule for text at the top: on a screen whose elements were read only in part, text in the top 220 pt still shows only once it is proven the app's own, which keeps a notification's text out of the answer (the rule and its known limits are below, under "Not covered").
+- Which apps are slow: Tapwright keeps, per app, how its last three tree reads came back. An app is fast while two of
+  them were whole within 1 s; it turns slow after a read that was cut, or two slow ones in a row. A fast app's look and
+  actions are as before. An app with no record yet is read first with a 0.7 s limit: whole, the answer is as before;
+  cut, the picture answers (about 1 s at worst, once per app). The record is kept in `~/.tapwright/app-speed.json`
+  (bundle ids and read kinds only, nothing of the screens), so a restart doesn't make every app new.
+- `look {"elements": "all"}` reads the elements and waits for them (the 8 s read for a slow app). Where the picture can
+  answer, a plain look and an action's answer no longer make the 8 s read; `audit`, `wait_for`, `explore`, journeys,
+  `drive`, `replay` and the look after `unlock` or after a permission prompt read the elements, never the picture.
+  (Round PF3: `wait_for` a text answers from the picture too, see below.)
+- After a picture answer, with nothing else going on (no call, no settle owed, not inside a `run`, the runner not held,
+  nobody driving the phone or being asked to confirm), and only while that app is still in front, one tree read of at
+  most 0.5 s may follow. Whole, and the screen the same before and after it: the next look uses it while the screen
+  still looks the same and nothing was done since (it lists the elements, with a note saying when they were read), and
+  an id or label is found in it. Cut or slow: none for that app for 60 s, doubling to 10 minutes. A call that comes
+  meanwhile waits for it 0.5 s at most; its first request can still wait a little longer when the app keeps the read
+  past its limit.
+- On a picture answer: touch an `o` ref, a `{text}` (looked for in the picture, after any settle a `look: false` action
+  owed) or a point. An `{id}` or `{label}` is found in that later read while the screen is unchanged, else in one read
+  of the tree as before; it is `not_found` without a read, pointing to the `o` refs, only when the app is proven slow:
+  its last tree read at the normal budget was cut, less than 2 minutes ago, with no whole read since (round PF2b; a
+  cut 0.5 s short read or the probe proves nothing). After an action with `look: false`, the next id or label reads
+  the tree as before.
+- An action on such an app answers with what changed in the picture's text (`+` and `-` lines with `o` refs; a line
+  read with a letter or two otherwise keeps its ref), or the whole text when most of it is new, and with the picture
+  after it unless `screenshot: false` (as on a screen whose elements weren't read). `brief` cuts it to 12 lines.
+- Another app's notification text is kept out of answers (rounds PF2, PF2b, PF2c, PF2d, PF2e). On iOS 26.5 the route can
+  name the app while a banner shows, and a picture answer would have listed the banner's sender and message. The rule:
+  text in the top band of an answer made from the picture (the status bar to 220 pt; 120 pt in landscape) is shown only
+  once it is proven the app's own, and is otherwise cut and painted black in the picture sent. Proof is one of (round
+  PF2d, PF2e):
+  - the app's own elements say those words at that place: an element of a whole tree read of the app (a look's or an
+    action's answer, `look {"elements": "all"}`, a fast app's look; a look's only when the front route named that app,
+    and never a tree that held SpringBoard's banner) or of the short read after a picture answer while the screen is
+    still the one it was read on (not one that held SpringBoard's banner). Its label, value (never a password field's)
+    or placeholder says the line's words whole, or one line of it does (a label with line breaks), never a part of a
+    longer label; and its frame holds the line's whole box. Only keyed digests of those words are kept, never the words,
+    and only those of the app's latest whole tree answer, until any action (round PF2f: words of an earlier screen prove
+    nothing on a later one), and each only while the picture around its element (12 pt around its frame) is still the
+    one the tree was read on (round PF2g: a banner come over a header that says its sender's name, with no action
+    between, is not proven by the header; with no stream frame from the read to compare, or in landscape, the words
+    prove nothing and the age rule decides);
+  - the age rule: the same text at the same place seen in every one of your reads of this app from its first sighting,
+    8 s or more before, with no sign of a system layer, and proven as a group: a line with a line of the band within
+    40 pt of it that isn't proven is not proven either (a second banner of the same sender brings a new preview under
+    the old sender's line: both are cut, and the sender's line is seen anew with it). One letter read otherwise, on a
+    line of 6 characters or more, doesn't end the sighting, but each reading ages by itself (round PF2f): a reading
+    proves only 8 s after its own first sighting, so a title misread once shows again when read right, and a second
+    banner one letter from the first ("4 new messages" after "3 new messages") is new words that wait their own 8 s.
+    Reads that are no
+    answers count: `wait_for` and a step's `expect` polls, `back`'s and a `{text}` touch's reads; an answer read from
+    the app's whole tree counts too (a sighting lasts across it only where its elements say the line). 8 s is one
+    constant with the carry's 8 s, a hit test's 8 s and the touches' banner wait. Another agent's reads prove nothing
+    for you;
+  - a touch of yours aimed at the line's box (the line of your last answer, or the element with an action, holding the
+    touched point; no taller than 80 pt) and the line stands in the place of one that was there (about its size and
+    length) on a screen that stayed: a button's own words or a count changed by your tap. After a touch that opened
+    another screen it explains nothing; when one new line beside it is unexplained, neither is the line in its box;
+  - the text you typed, inside the field you typed into.
+  A sighting, proven or not, is forgotten when a read of the app doesn't show it at its place (proof doesn't outlive the
+  line: a banner proven once is no permit for its sender's next one), when a sign's region covers its place or comes
+  within 40 pt of it, and every sighting of every app when a read finds Notification Center, Control Center or the lock
+  screen. So a first look, and the first answers after a tap that opens another screen (or goes back to one), show no
+  text of the top band unless the app's elements say it; it shows from the first answer 8 s later (`Note: text at the
+  top isn't shown until it's proven the app's own (the app's own elements say it there, or it stays at the same place
+  for 8 seconds or more) …`; `Note: text appeared at the top; …` when it appeared while the rest stayed). On a fast app
+  read whole, `{text}` on the top's text works as without picture first when an element says it (a field's placeholder), else once
+  the age rule proves it.
+  The signs of a layer only ever cut more, and a read with one proves none of its lines. They are judged on the very
+  picture the text was read from (the runner sends both in one request), never on a stream frame from another moment:
+  - the hit test at the status bar's clock, asked at most once a call (never in `wait_for`'s or the keyboard's polls,
+    not while the runner waits on the app, not in landscape, and for 5 minutes not of an app whose own element answered
+    at the clock point in a whole picture read of it, the front route naming it: its status bar is hidden (only that
+    answer marks it, a read that asks nothing never renews it, and a read of the app that shows the status bar's own
+    time ends it at once); another
+    process's element there, Spotlight's or Siri's, marks no app, nor does a slow "no element answered", which a layer
+    coming in over a slow app gives too). SpringBoard's whole screen there is Notification or Control Center; a timer's,
+    an alarm's, a call's or a banner's frame there is cut with the band, and keeps being cut down to its bottom while
+    the clock gives no word (the runner held, landscape, a poll, an app whose clock isn't asked), with no time limit,
+    until the clock answers again; so is the whole band after an answer read from the tree that held SpringBoard's
+    banner. Both, and the carry below, last across answers read from the tree (`look {"elements": "all"}`). A slow "no
+    element answered" there sets the hold the touches' hit tests set; a silence there sets no quiet time;
+  - a touch's own hit test that said "banner over" in the last 8 s, with the frame of what it hit (when that region
+    now holds only the app's lines of your last answer, the banner left: it no longer counts);
+  - a banner's plate in the picture (a panel whose two sides sit 8 to 12 pt in from the screen's edges, judged at one
+    pixel per point): one that starts where a banner starts (by 72 pt) counts whatever its contrast; one lower down
+    (an app's own card) only with new text inside it;
+  - the lock screen's large centred clock (also read without its colon) with a short line centred on it just above or
+    below (its date, in any language), or with SpringBoard's "over" at the clock: Notification Center, and nothing of
+    the screen is shown. An app's own large time alone never hides its screen; a date line alone never decides;
+  - the lines of your last answer's layer still there (by their words anywhere in the band: a banner read while it
+    slid in sits lower next time): for 8 s from when a sign last saw the layer, and after that until an answer's clock
+    question says SpringBoard's own status bar answers there (no word: they stay cut);
+  - text that appeared in the band since your last answer of the app (also after `look: false` actions and a `run`'s
+    steps) while the rest of the screen stayed, that your own action doesn't explain. A line in the place of one
+    before, about its size and length and alone (a count that changed), is no such sign.
+  - No picture of the text's moment at all (a runner that can't send one): nothing in the band is proven, with `Note:
+    the picture the text was read from couldn't be had …`.
+  An answer whose text wasn't read in time, or that found Notification or Control Center, keeps your earlier answer as
+  what the next one compares with. No hit question is asked at a layer's place (it would go into a slow app's
+  accessibility and hold the runner). Cut lines are never listed (no `o` ref, no `+`/`-` line), never matched by a
+  `{text}` touch, a `wait_for` text or a step's `if`, never taken for the app's back button, never read as your typed
+  text (the typed check reads only what is shown), and nothing of their words is kept (only a keyed digest, its length
+  and the place). A `wait_for {gone}` text, or a step's `if`, while lines are cut can't be told (the time runs out as
+  `timeout`, never `Done`); a `wait_for` for a new screen's title that no element says ends once the age rule proves
+  it, so give it more than 8 s; a step's `expect` on a text with no timeout of its own waits up to 9 s, not 2, while
+  your view is a slow app's picture and a poll had lines cut (else it ends at its 2 s; its note says so when it waited
+  past 2 s). `back` whose corner control isn't proven
+  yet says so (`unproven`), not that the screen has none. The answer says which: `Note: a notification or a system
+  panel covers the top of the screen …` when a sign found a layer now, `Note: a notification or a system layer seen
+  earlier is still taken to cover the top of the screen: the phone hasn't said it left …` while a layer found earlier
+  is kept (a hit frame's, carried lines, SpringBoard's banner in a tree: waiting alone may not end it), `Note: Notification Center, Control Center or the lock screen covers the app …`
+  (no line listed, the picture all black), or one of the proof notes above. The picture an answer made from the picture
+  sends is that capture with the cut painted black (the lines proven the app's own keep their pixels); a cut-short
+  look's (`ocr: true` too) is the capture its text was read from, painted the same way, never the stream's frame from
+  before the judgement (if that capture can't be had, the answer has no picture); when the text wasn't read in time the
+  band and your last answer's layer are painted on the stream's picture; an answer that judged nothing is painted with
+  your last answer's layer and the whole band; a picture whose sides don't run the screen's way is painted whole. A fast
+  app's picture (read from its tree) is painted too while a sign stands: a hit test's "over" of the last 8 s (its frame,
+  else the band), or SpringBoard's banner in the tree or over the app as it was read (the band); and, with no sign, a
+  banner's plate found in that picture itself (its box); a layer kept across answers read from the tree is painted on
+  their pictures too (the band, down to its bottom). The live view to the
+  person is not changed. An `o` ref a layer covers now is refused `covered`; a `{text}` not shown while lines are cut is
+  `not_found` with the same words whether or not they hold it.
+  Not covered: a banner no sign sees that stays 8 s or more at the same place (a persistent banner, one the person
+  holds, an ordinary banner over an app where its plate isn't found, a call's banner while no clock word comes:
+  landscape, a held runner, an app whose status bar is hidden) shows from the read 8 s after its first; two banners of
+  one sender whose lines are all alike, or a one-line banner that repeats the last, at the same place, with no read
+  between that missed them; a banner's one read line about a title's size in the box of a title you touched, on a screen
+  that stayed, shows as your touch's change; a layer's line carried as such, a hit frame's layer and the band after
+  SpringBoard's banner in a tree stay cut while no clock word comes (landscape, a runner held, an app whose status bar
+  is hidden), also over the app's own text, for as long as that lasts; a tall layer's text below the band with no hit
+  frame known (a timer's banner arriving while the clock can't be asked); in landscape no plate and no clock are looked
+  for (only the rule and the appeared lines); an app that draws its own text where the status bar's clock is still gets
+  its clock questions; pictures that judge no text with no sign standing (`filmstrip`, `compare_screen`, explore's and a
+  journey's pictures) are sent as taken; the plate's thresholds and the 8 s are synthetic until the phone's frames and
+  its plate miss rate confirm them. The cost: a title that no element says needs a read 8 s after its first, on a screen
+  that stays and with nothing new within 40 pt of it, so an agent that moves on faster sees no titles of a slow app's
+  screens (`look {"elements": "all"}` reads the app's own); a line read differently twice in a row, or missed once,
+  starts again.
+- Actions on a slow app read no tree of their own (rounds PF3, PF3b, PF3c, PF3d). After an answer from the picture of an
+  app proven slow, and after your own actions with `look: false` since it (each step of a `run` but the last) while the
+  app in front is slow (after your own `open_app` or `open_url` to another app, that app's own speed decides: a fast one
+  reads its elements as before; one never read is read first with a look's short first-read budget, 0.7 s, and that
+  read decides: cut, the app is slow and its picture's rules apply; whole, its elements'): their targets are then judged on a fresh picture read, never on the old one or a tree read (an `{id}` or
+  `{label}` reads the elements, as before). Keys or a touch go only where you aimed; when that can't be proven, nothing
+  is sent and the refusal says why:
+  - `type_text` at a point, an `o` ref or a `{text}`: before the tap the runner is asked whether a field has the
+    keyboard's focus. The keyboard is taken as down only when both say so: the runner (no field has the focus) and the
+    picture, read, with no keys in it. Then the tap must bring a keyboard up in the picture, and that field is the one
+    typed into, wherever the keyboard moves it. Otherwise (a field has the focus, keys in the picture, or either can't
+    say) after the tap the field with the focus must be the one at your point (its frame), else `stale`, nothing typed,
+    with `replace` or without; with the picture unreadable (or read with no line at all below the status bar: it
+    witnesses nothing), nothing is touched, and with a field focused, or the runner unable to say, and no keys read, a
+    point in the lower part of the screen where keys can be isn't touched either. After the tap the front is asked
+    once: the front route must name the app you aimed at (in personal mode, a given one; iOS's process list alone, which
+    can't tell a sheet over the app from the app, is no answer), else `stale`, `The tap was made; nothing was typed` (a
+    tap that opened another app, or a sheet with a field over it, never gets the keys). A point on the keys or on the
+    suggestion bar is refused `covered`, nothing touched: the keyboard's top is measured in the picture, its first row
+    of keys, with the bar's 56 pt above it when the bar's words show there; a point inside the part of the focused
+    field's frame above the keyboard is that field's, never the keyboard's (a frame that runs on into the keys, a text
+    view laid out under the keyboard, counts only above the bar's 56 pt, words or none). `replace` (the default) clears
+    the proven field, and an empty text with `replace` only clears it (`Cleared the field at …`); when the clear fails,
+    or the phone can't say which field has the focus, the call is refused before any key (`replace: false` adds to the
+    old text), and a refusal after the tap says the tap was made. The answer says `Sent N characters …, but the text
+    doesn't show in the picture` when its picture after the keys doesn't show them (the status bar, the keyboard and its
+    suggestions count on neither side, so the bar's word is never the typed text; the typed field's own lines above the
+    keyboard always count, so a composer right above a keyboard with no bar is checked: the field's frame, or the
+    tapped line's box when the phone gives no frame). Without a target: only with a keyboard in the picture, then the
+    app you typed into named in front by the front route (asked after that picture read, right before the clear; never
+    the home screen, the system over the app, a guess or no answer), and a field the runner says has the focus. A saved
+    account's value is never typed there. In the box of the field typed into, a line that is the text typed, or ends
+    with it (text added to the old; its last 8 characters for a long one; a text under 3 characters only when the line
+    is just that), or a password's dots, is your own typing: it is listed and never taken for a notification. Any other
+    line there (a banner's second line over a search field, with "2" typed) follows the top band's rule, and a text
+    view's tall frame spares nothing by itself. Your typed line with a notification's unexplained lines appearing within
+    40 pt of it is cut with them: the answer says `Typed N characters into …, but lines of a notification or another
+    layer came beside it, so this answer hides the text with them. Look again in a few seconds; don't type it again.`
+    The typing is forgotten at your next answer and counts only in the app it went into. By an `{id}` the answer's
+    picture checks the text too.
+  - `toggle` takes a switch from the picture only when it looks like one: a green track with a white knob at one end and
+    no word inside (a green Add or Buy button, an On badge is none), under your point, or the one green switch on the
+    point's row at the screen's trailing end. Touched, the answer says `Tapped the switch at …; it no longer shows green`
+    only when the picture right after the tap and the answer's own picture after the settle agree; else `look to check
+    it` (a switch the app turns back is never said off). Anything else, and when the picture's text can't be read to
+    tell a button from a switch: the tree is read once, and a label's point takes the one switch on its row (also when
+    the app turned fast since your picture answer); on a read that was cut the refusal says to tap the switch's own
+    point. That one read must be of the app you aimed at (else `stale`: another app's switch is never said to be
+    "already" anything). Turned on is said only where the picture showed no green before the tap. By an `{id}` or
+    `{label}` the state isn't claimed.
+  - `scroll` at a point or an `o` ref drags through it (at its height for left and right, at its x for up and down, as
+    `Scrolled the screen left at y 650.`); `to: "end"`/`"start"` stops when a drag leaves the picture as it was; `to:
+    "target"` with a `{text}` drags until the picture shows it (`not_found` when the screen stops moving first, or when
+    `index` is past its matches); each of its reads is asked about the front before and after, as `wait_for`'s: another
+    app in front is `stale`, its text never said.
+  - `back` taps the picture's own back control (the rule below, under the fixes first built as 2.0.4). With none in the picture it no longer swipes from the
+    edge: `no_action`, nothing touched, saying to tap the screen's back control (a sheet's Cancel or close) by its `o`
+    ref or text, or to swipe from the edge yourself if the app has none.
+  - `wait_for` a text and a `run` step's `if` (or `optional`) on a text poll the picture's text while the app is in
+    front (asked before and after each read, in one turn, for a `run`'s `if` too), and the answer comes from the picture; `gone` needs two reads
+    in a row without the text, and a notification cutting part of the picture leaves it undecided. An id or a label
+    keeps the tree.
+  - No landing polls after a toggle or typing, no read for a swipe that is a touch, no reflex read where the app
+    declares none, and a `run` step on such an app learns no place.
+  An app that reads fast again by then: a point of `type_text`, `toggle` or `scroll` reads its elements (cheap now) and
+  acts on the one under it. A fast app's actions are as before.
+- Round PF4 (the first phone session's findings):
+  - A top line is also proven by its own pixels (finding 3). The top-band rule's age proof was for a group: a line
+    with an unproven line within 40 pt was not proven, and any sign within 40 pt started it again, so a header beside
+    a promo that turns every few seconds showed in 1 look of 10. Now a line that has held still 8 s is proven by
+    itself whatever its neighbours do: the same words, its box within 4 pt, the picture 6 pt around its box alike, in
+    reads at most 3 s apart, or further apart while the live stream's own frames (no picture is asked for) showed its
+    place still: at least one frame per 1.5 s of the gap, each alike around its box with the stream's frame at the
+    read (the newest when its picture was taken, at most 1.5 s old; round PF4d: not the first frame after it); no
+    frame at the read, too few frames, one unlike frame or one of another size or turned, and it starts again, as
+    before. Which app a frame shows can't be known from the stream: a line's run goes on across frames of another app
+    in front whose place there looks the same (not covered). Lines stacked as one block of text (less than 12 pt
+    between their boxes, and left edges within 4 pt or (round PF4d) heights within a factor 1.3: a banner's sender
+    over its preview, also a right-aligned preview under a name or one whose box starts after an emoji) hold still as
+    one: a new or changed line in the block starts every line of it again, so a second message under an unchanged
+    sender restarts the sender too (a line's box holds its letters' room above and below, so the new preview need not
+    touch the sender's own pixels). The header beside the promo stands at another left edge with a taller promo line,
+    and proves alone (the factor is to be measured on the phone). A line that came new to the band with a layer's sign
+    (a banner's own lines), a line the carry holds and a line inside a banner's plate keep the group rule, also after
+    a pause between reads; (round PF4d) a line younger than 8 s that nothing proved, of about one size (1.3) with a
+    sign's own line and within 40 pt of its region (for the carry: of a carried line), is taken into that layer, cut
+    and carried with it (a banner's sender beside a line of it the OCR read late), while a line proven before the sign
+    (the header already shown) is untouched; a line that isn't holding still drawn into another's box (a
+    banner's line over a field) keeps that one from proving. A line that holds still since a read proved it, or that
+    proves so, is in no region of text that appeared or of the carry: a promo's new lines beside a header no longer
+    cut the header. Inside a banner's plate only a line proven since it began holding still stays shown: holding
+    still alone never lifts a line out of a plate. The hit test's layer, a kept one and Notification or Control
+    Center cut it all the same. The age rule's assumption stands: no banner rests 8 s unchanged.
+  - The carry lets go once the pictures show the banner left (finding 1). After the last banner the top stayed cut for
+    minutes, and came back with no banner at all: a promo turning in the band made "text appeared", the lines beside
+    it that weren't proven yet were taken for the layer's, and each later look that showed them carried the cut again;
+    only the clock's SpringBoard word let go, and it never came on that screen. Now the carry lets go of every line
+    once the band below the status bar is again what it was in the last picture before the carry's first sign (the
+    banner left; compared at the stream thumbnail's coarseness, 3 points to a pixel), after it was seen otherwise
+    since that sign (round PF4d: a return needs a departure, in a read or in a stream frame, compared with the
+    stream's frame at that last picture; the last picture before the sign is one with no sign and no line in the band
+    younger than 8 s, so a first look that may already show a banner nothing signed is none) and then held still 8 s
+    with no sign (between reads more than 3 s apart, witnessed by the stream's frames as above), and of a line the app's own
+    whole tree read says at its place, the picture there unchanged since. No line is let go by its own stillness, and
+    no other change of the band counts: a band that never changed since the sign (a banner that stays, a call's
+    card, a timer's banner at rest), a banner that slid in during the read that found it and then rests, a banner
+    that grows, or the app's promo turning (with the banner or after it) stay cut until the clock's SpringBoard word,
+    a whole tree read showing the line, or `look {"elements": "all"}`; so does a carry with no picture kept from
+    before its sign. A line let go is still cut until proven.
+  - A look (or an action's answer) on a slow app while SpringBoard is over it took 8-12 s: a 3.8 s tree read that
+    SpringBoard answered, then the wait for the banner to pass. It now answers from the picture at once (the front
+    route, the clock, a shot, the text and the front again: on the phone's numbers 1.5-2.8 s, not yet measured) when
+    something shows a banner there: the hit test at the status bar's clock gives a frame (Notification or Control
+    Center's whole screen lists nothing), a touch's hit test said "over" with a frame in the last 2 s, or the phone's
+    own shot (about 50 ms) shows a banner's plate; and only when every line below the top band is one your last
+    answer from the picture of the app listed at the same place (within 4 pt, the same words), and (round PF4d) every
+    line that answer listed below the band is read again there, at least one: a layer that hides the app and shows no
+    text below the band (a photo in an expanded notification, Control Center's tiles) is read from the tree. A banner
+    shows that a
+    banner is there, not that only a banner is: anything else below the band (an expanded notification, Notification
+    Center's cards, an alert's buttons), or no such answer before, and the tree is read as before (an alert gets its
+    `Alert:` line, another app's screen is withheld). The top band is cut with its note, and the agent's record says
+    the system is over the app. A banner that comes while the text is read answers so too when that picture shows
+    its plate, under the same limit. With nothing that shows a banner (an alert, a sheet) the tree is read as before
+    and no text is read for it.
+  - A read that finds a notification banner over the app waits for it 8 s at most by the clock, the tree read's wait
+    and the front question's after it together. Each round of those waits asks the phone (a tree read, the process
+    list), and only the sleeps between were counted: a swipe from the top edge that opened the App Switcher answered
+    after 46.5 s (26 s and 16.7 s of "8 s" waits). The bound is 8 s and one round: the round under way when the time
+    is up still ends (on the phone's numbers about 8 s plus 1.4-4.7 s).
+  - What the still tracker keeps between answers holds no text of a line: its sets name lines by a keyed digest of
+    the words (this process's random key) and the box, the whole of it is dropped once the read is judged, and a
+    detector's own line keeps no picture of its place.
+- Round PF5 (the second phone session's findings and the release review):
+  - A look under a banner answers from the picture again (it took 5.6-12.9 s on the tree). The screen below the band
+    is compared with your last answer by one rule both ways: every line there read again within 4 pt with the same
+    words (a letter read otherwise counts when the digits are the same, and the line is then listed by the words
+    you were shown, never by those read now), and nothing there it didn't list. A line lying across the band's edge,
+    which the phone's text reading has in some reads and not in others, is cut with the band and asked nothing. And
+    after an answer the tree made (its text listed as `o` refs), the next look under the same banner compares with
+    those lines, so one slow look no longer makes every look after it slow. Still read from the tree: the first look
+    of the app, or a screen that changed below the band while the banner shows.
+  - A still header shows once it held still 8 s even when the phone's text reading drops one of its lines now and
+    then: a line missing from up to two reads in a row, within 6 s of the read that last read it, its picture
+    unchanged there, keeps its age, and it no longer counts as text that appeared when it is read again. Missing longer, or its place changed, and it starts again.
+  - A timer's banner (a pill at the top, but its hit frame 490 pt tall) no longer hides the top half of the app: where
+    your last answer's lines are read again inside that frame, the layer ends above them: that answer is cut down to
+    the top of the first of them. Any other line inside the frame below that top (the layer's own, or the app's that
+    changed), or no such line, and the whole frame is cut as before. The layer kept for later answers is still the
+    whole frame: an answer with no clock word (its text not read, landscape) is cut down to its bottom.
+  - With `TAPWRIGHT_TRACE=1`, each look writes a trace line: whether the picture or the tree answered, the top band's
+    cut (why, how many lines, how far down, whole or not), and for a look under SpringBoard that went to the tree,
+    which check sent it there. Never a line's text.
+  - Release review: a read cut at a limit under 1 s (the 0.7 s first read, the 0.5 s read after a picture answer) no
+    longer counts as cut in the app's speed record: it says nothing of the 1 s rule. So an app that reads in 0.5-1 s
+    turns fast again at its first whole read. A picture answer's `o` refs belong to the screen as it was before its
+    read: a person's or another agent's action meanwhile makes them stale.
+
+- CodeRabbit's review of the pull request:
+  - Privacy: a tree look with `ocr: true` cuts its text and paints its picture by the layer your last picture answer
+    kept (a timer's frame, the carry), as a picture answer does. A line whose box begins in the top band is the band's
+    whatever its centre (an app's own large time starting there now shows once proven, 8 s later). No pixel of a cut
+    line is restored with a proven line's box beside it, and a cut line across the band's edge is painted below it too.
+    A timer's frame whose text is cut at your app's first line read again inside it is painted down to its bottom in
+    the picture, the lines listed there keeping theirs. A run of a top line ends at the next read when the stream saw
+    its place change between, however short the gap. When a touch near the top was taken by another app and the app
+    is opened again, the answer's picture is the app's, never the other app's capture. The lock screen's clock is
+    judged by the displayed height (landscape) and with a date beside any centred large time.
+  - Touches: after the wait for a moving target, another control at its place with no id (Save turned Delete) is
+    refused `stale`, never tapped by its role and frame; a ticking label (digits) still is. An action's lookup takes
+    the tree read after a picture answer only with its app in front. A picture-only toggle takes the switch at the
+    row's end only when its track holds the row's middle, and two switches one above the other are told apart.
+    `scroll` to an id or a label on a picture view goes by its element, never a picture search. A label or text is
+    matched as written before Arabic is folded (two words that fold to one are told apart); words that fold to nothing
+    never match an element with no label.
+  - Answers: a picture diff says a line whose digits changed (a total), never takes it for a misread; new dots never
+    prove typing (a loading line of dots over a field looks the same), only said, unconfirmed; typed text that folds to nothing is checked, never said to show; `wait_for {gone}`
+    can't be told while a layer's sign stands; a submit-only typing says "Pressed return"; a dry run of a scroll to a
+    text already on screen answers as a dry run.
+  - Reads: a look's or an action's read that opted out of the 8 s read never sends one after another app's retry; the
+    phone's text reading retries without languages only within what is left of its limit; the short read after a
+    picture answer plans no later read by the app it found in front; the banner wait logs its last verdict without
+    asking again.
+
+### Also in 2.1.0: the fixes first built as 2.0.4 (never released on their own)
+
+Four findings of a phone run on a shopping app (2026-11-28).
+
+- `back` no longer swipes from the edge when the screen's own back button was in your last answer. Its own read of a busy
+  page is often cut; the button is now taken from your last answer's elements while nobody acted since, the app in front
+  is the one it showed and the picture around the button is the one it was read against, else from the picture's text (a
+  chevron pointing toward its corner's edge, or "Back" / "رجوع" / "عودة", in a top corner, never the status bar's,
+  never under a banner); your last answer only when its read was whole. Both top corners are looked in: a right-to-left
+  layout has its control in the top right one. The swipe starts at the right edge only when the back controls found
+  are all on the right, never because the screen's words are Arabic (an English app with Arabic product names kept its
+  back on the left; a swipe from the right edge on a list is a row's trailing swipe). A swipe on a cut read that leaves
+  the settled picture as it was says `no_action: the screen didn't change`, not a success.
+- `type_text` without a target on a screen whose elements weren't read sends no key unless a keyboard shows (the read's
+  keyboard, or its keys in the picture's text) and says `Sent N characters, but the picture doesn't show the text`
+  (look before typing anything more: this path can't clear a field) when the typed text isn't there afterwards. It
+  answered `Typed` while no field had focus. A value the field shows regrouped (a card number, a phone number) answers
+  `Typed` with a note (2.1.0: a password's dots are never proof, see above); a picture that couldn't be read is said so. Two picture reads at most.
+- A tap by text is no longer refused `closing the keyboard opened another screen` on the screen it was made on. After the
+  keyboard closes, "another screen" is judged by the picture above the keyboard when a read was cut, not by a cut list.
+- A tap by the words an empty field shows (its placeholder) finds the field, after its label and value; a placeholder
+  shown in the picture can be matched there too. A field holding a value doesn't match by its placeholder.
+- The phone's text reading defaults to English and Arabic (`TAPWRIGHT_OCR_LANGUAGES` unset; empty means Vision's default).
+  `wait_for`'s fast polls read the default with no languages and stay fast; a read the phone answers with its language
+  error is made again without languages, that read only. Text matching folds Arabic: short vowels, tatweel and bidi marks
+  left out, alef and kaf forms one, Arabic-Indic digits as ASCII; alef maqsura and ya, ta marbuta and ha (word pairs such
+  as على and علي) only when nothing matched as written, and only to one thing.
+- A button tapped as it appears (a summary's Done sliding in) no longer takes the tap and does nothing: an element touch
+  waits, at most 0.5 s, for the picture of its target's own box to stand still for 0.15 s (an animation beside it
+  doesn't hold it up). When it was still moving and the tap changed nothing, the answer says so and suggests one more
+  tap.
+- A change that shows after the 1.5 s an element touch waits (a selection's checkmark) is reported: the picture is
+  compared once more as the answer is made, and a change found then is read, never `No visible change`.
+- `type_text` no longer passes on WebDriverAgent's raw "stale element reference … not present in the current view
+  anymore": it is `stale`, saying the field was redrawn and whether any keys went out.
+- An in-app browser or a sign-in sheet that another process draws over the whole screen no longer blocks element
+  touches near the top for good. The `covered` refusal names the process and says to look again; that view's own
+  elements of a look made after it are touched, while the app's elements it hides stay covered (a point there is still
+  refused, another process's sheet is covered as before, and once the sheet has gone a later one is refused again).
+- An element of the app's own list is no longer refused `stale` because a banner the look saw over the app has gone;
+  only an element of the system's part (an alert's button, a tile of a system read) is.
+- `open_app` and `open_url` whose open went out but whose read of what is in front failed answer the open's success
+  with a note (look before touching; don't open it again), never an error that invites opening a link twice. The next
+  touch is refused until a look.
+- The touch connection's safeguard also counts a tap at a point on a screen that stood still before and after it and
+  changed nothing: taps had stopped landing while drags still moved, and a mix of element taps and a point tap never
+  added up to the reconnect.
+
 ## 2.0.3
 
 - An app that doesn't answer the hit test's question at its point holds the phone's accessibility. The question stays
@@ -8,7 +389,7 @@
   known hold out (below), never repeats the question, and a hold that outlasts 12 s is answered `not_answering` with
   the connection kept (the next entry). A fix in the runner was tried and isn't shipped (runner 16: on iOS 26.5 Apple's
   own client lookup raises on every call, and the accessibility timeout doesn't bound the request); it is planned
-  another way for 2.0.4. 2.0.3 stays on runner 15 (`tw-16.15.3.15`).
+  another way for 2.1.0. 2.0.3 stays on runner 15 (`tw-16.15.3.15`).
   Measured on a phone (iPhone 14 Pro Max, iOS 26.5, runner 15, 2026-11-28): a shopping app 1.5 s after a fresh open held for about 4 s, waited out, then tapped, the connection kept; a video app's feed, eight touches at its top over 20 s after a fresh open: the first 3.9 s, then 0.5 to 1.2 s, its list read whole after them in 0.6 s; a timer's banner over a system app, the home screen and the shopping app: refused `covered` after about 8 s, a flick sent it away; on runner 16 one point question held the shopping app's channel 3.4 to 4.6 s whatever the accessibility timeout (0.3 s or 3 s).
 - A runner held by an app no longer costs the connection. On a video feed opened a second time, the runner stayed held
   after a touch for more than 80 s; the wait for it gave up after 12 s, its next question went into the held runner,
