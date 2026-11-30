@@ -44,6 +44,16 @@ def test_a_new_line_of_dots_still_proves_a_secure_field_typed():
     assert daemon_module.typed_shows("abc", before, [seen(". . .", 300)]) == "formatted"
 
 
+def test_a_progress_line_of_dots_growing_is_no_typing_proof():
+    """(CodeRabbit follow-up) A field shows one dot per key: dots that grow by less than the keys sent (a progress
+    indicator's ".." to "..."), or a single key's one dot, prove nothing."""
+    before = [seen("Password", 300), seen("..", 500)]
+    assert daemon_module.typed_shows("abc", before, [seen("Password", 300), seen("...", 500)]) == ""
+    assert daemon_module.typed_shows("a", [seen("Password", 300)], [seen("Password", 300), seen(".", 340)]) == ""
+    # the field's own dots, one per key, still prove it beside the progress line
+    assert daemon_module.typed_shows("abc", before, [seen("...", 340), seen("..", 500)]) == "formatted"
+
+
 # ==== 4733607756: a tree look with `ocr: true` cuts down to the layer the last picture answer kept ====
 
 def test_a_tree_look_with_ocr_keeps_cutting_a_timers_layer_below_the_band():

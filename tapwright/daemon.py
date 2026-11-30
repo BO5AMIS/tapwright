@@ -1402,8 +1402,11 @@ def typed_shows(text: str, before: "list[ocr.Seen] | None", after: "list[ocr.See
     if bare and any(count(after, part, _bare) > count(before, part, _bare) for part in {bare, bare[-8:]}):
         return "formatted"
     # (CodeRabbit, PR #32) a secure field's dots are a line of dots alone: a full stop new in another line (a status
-    # line's "Saving." or "Done.") is no sign that the keys reached a field
-    return "formatted" if _secure_dots(after) > _secure_dots(before) else ""
+    # line's "Saving." or "Done.") is no sign that the keys reached a field. (CodeRabbit, PR #32, follow-up) and a field
+    # shows one dot per key: the dots must grow by the keys sent at least, two keys or more, so a progress line of dots
+    # ("..", then "...") is never proof; fewer (a replaced value, Vision missing a dot) is unverified, never a success
+    grown = _secure_dots(after) - _secure_dots(before)
+    return "formatted" if len(text) >= 2 and grown >= len(text) else ""
 
 
 def _secure_dots(seen: "list[ocr.Seen]") -> int:
