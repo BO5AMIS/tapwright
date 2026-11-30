@@ -743,3 +743,16 @@ def test_a_runner_that_cant_send_a_picture_is_read_for_its_text_alone():
         assert '"Groceries"' in r["text"] and daemon_module.VEIL_UNSEEN in r["text"], r["text"]
         assert s.calls.count("read_text") == 1, s.calls  # (the request was refused before any reading)
     run(go)
+
+
+# ==== last review M1: step by step, the words as written before folded at each, so a folded exact match beats a partial one ====
+
+def test_a_folded_exact_text_match_beats_a_partial_match_as_written():
+    """The agent leaves out the hamza (سال for a button سأل); a message's words hold سال as a part (رسالة جديدة)."""
+    def el(ref, label, y, actions=("tap",), role="Button"):
+        return ui.Element(ref=ref, role=role, label=label, rect=(20.0, y, 200.0, 40.0), actions=actions)
+    items = [el("e1", "سأل", 100), el("e2", "رسالة جديدة", 200, actions=(), role="StaticText")]
+    assert getattr(ui.resolve(items, ui.Target(text="سال")), "ref", None) == "e1"
+    # the words as written still come first within a step: an exact سال beside an exact سأل is the one meant
+    both = [el("e1", "سأل", 100), el("e3", "سال", 300)]
+    assert getattr(ui.resolve(both, ui.Target(text="سال")), "ref", None) == "e3"

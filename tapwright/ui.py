@@ -1836,20 +1836,28 @@ def _hits(items: list[Element], target: Target) -> tuple[list[Element], str, str
         # in a user's eyes (a journey) text is what shows on the glass: an icon-only button's label is VoiceOver's
         pool = [e for e in items if not (USERS_EYES.get() and e.icon_only)]
 
-        def by_text() -> list[Element]:
+        def stage(step: int) -> list[Element]:
             want = _norm(target.text)
             if not want and target.text.strip():
                 return []  # (CodeRabbit, PR #32: words that fold to nothing never match an element with no text)
-            hits = [e for e in pool if want in _forms(e.label) | _forms(e.value)]
-            if not hits:  # (2.0.4) a field named by the words it shows while empty: after its label and value
+            if step == 0:
+                hits = [e for e in pool if want in _forms(e.label) | _forms(e.value)]
+            elif step == 1:  # (2.0.4) a field named by the words it shows while empty: after its label and value
                 hits = [e for e in pool if _shows_placeholder(e) and want in _forms(e.placeholder)]
-            if not hits:
+            elif step == 2:
                 hits = [e for e in pool if shows(e, want)]
-            if not hits:
+            else:
                 hits = [e for e in pool if _shows_placeholder(e) and any(want in form for form in _forms(e.placeholder))]
             return _without_nested(hits)
-        # (CodeRabbit, PR #32: the words as written, then folded; part 3, L1: the letter pairs last)
-        hits = as_written(by_text) or by_text() or folding_letters(by_text)
+
+        def by_text() -> list[Element]:
+            return next((hits for step in range(4) if (hits := stage(step))), [])
+        # (CodeRabbit, PR #32: the words as written, then folded; part 3, L1: the letter pairs last). (Last review M1)
+        # step by step, the words as written before folded at each: a folded exact match ("سال" for a button "سأل")
+        # beats a partial one as written (a message "رسالة جديدة"), as before the written words came first
+        hits = next((found for step in range(4)
+                     if (found := as_written(lambda step=step: stage(step)) or stage(step))), []) \
+            or folding_letters(by_text)
         what, miss = f'text "{target.text}"', f'nothing on screen shows "{target.text}"; look, then pick another target.'
     return hits, what, miss
 
