@@ -1,8 +1,8 @@
 # Changelog
 
-## 2.1.0 (unreleased)
+## 2.1.0 (2026-11-30), "the Picture Update"
 
-Picture first, round 1. Runner 15 as before.
+Slow apps answer from the screen's picture, and other apps' notifications stay out of the answers. Runner 15 as before.
 
 - A `look` of a slow app answers from the screen's picture: the phone's own text reading (about 0.3 s whatever the app
   does), listed as `o` refs, with no tree read in the call. The answer says plainly what it is (`Read from the picture:
