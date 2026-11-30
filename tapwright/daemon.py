@@ -12014,7 +12014,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return e.role == was.role and (not was.identifier or e.identifier == was.identifier)
         here = next((e for e in items if kin(e) and ui._same_rect(e.rect, was.rect)), None)
         if here is not None:
-            if not was.identifier and _no_digits(here.label) != _no_digits(was.label):
+            # (CodeRabbit, PR #32 follow-up) a label with no words but its digits ("1", "2", or none) carries no identity
+            # to keep across a digit change: there only the very same label and value count ("1" become "2" is stale)
+            wordless = not _no_digits(was.label or "").strip()
+            if not was.identifier and (_no_digits(here.label) != _no_digits(was.label)
+                                       or (wordless and (here.label, here.value) != (was.label, was.value))):
                 # (CodeRabbit, PR #32) role and frame alone are no identity: "Save" whose place now holds "Delete" is
                 # another control. Only digits may change in place with no identifier (a timer, a count ticking)
                 raise Refused("stale", TARGET_CHANGED.format(where=f" ({here.ref})"))

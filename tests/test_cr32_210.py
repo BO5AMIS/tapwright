@@ -155,6 +155,31 @@ def test_a_target_with_no_id_whose_place_now_holds_another_control_is_refused():
     run(go)
 
 
+@pytest.mark.parametrize("was,now,taps", [("1", "2", False), ("", "", True), ("1", "1", True), ("Stop 0:12", "Stop 0:13", True)])
+def test_a_target_with_no_id_and_no_words_keeps_its_place_only_unchanged(was, now, taps):
+    """(CodeRabbit follow-up) A label with no words (digits alone, or none) has no identity a digit change can keep:
+    "1" become "2" at the same place is refused stale; the very same label, or a label whose words stay, still taps."""
+    from test_204b import _steady_daemon
+    from test_204d import OTHER_RECT, STOP_RECT, _waits_then
+    from tapwright.session import Refused
+
+    async def go():
+        d, s = _steady_daemon()
+        s.tree = [button("e1", was, rect=STOP_RECT), button("e2", "Other", rect=OTHER_RECT)]
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        _waits_then(d, s, [button("e1", now, rect=STOP_RECT), button("e2", "Other", rect=OTHER_RECT)])
+        if taps:
+            await d.run_tool("a", "tap", {"target": {"ref": "e1"}, "look": False})
+            assert len(s.tap_points) == 1
+        else:
+            with pytest.raises(Refused) as e:
+                await d.run_tool("a", "tap", {"target": {"ref": "e1"}, "look": False})
+            assert e.value.code == "stale" and s.tap_points == []
+        await finish(stop, task)
+    run(go)
+
+
 # ==== 4733607770: an action's lookup takes the late tree only with its app in front now ====
 
 @pytest.mark.parametrize("front_app,used", [("com.example.other", False), (SHOP, True)])
