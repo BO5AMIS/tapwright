@@ -61,6 +61,19 @@ def test_a_progress_line_of_dots_growing_is_no_typing_proof():
     assert daemon_module.typed_shows("abc", before, [seen("...", 340), seen("..", 500)], field=FIELD) == "formatted"
 
 
+def test_dots_in_the_tapped_lines_box_prove_nothing_without_the_runners_focused_field():
+    """(CodeRabbit, third follow-up) With no frame from the runner, the typing's frame is the tapped line's box, which
+    may be a progress line's own: dots growing there ("..", then ".....") answer "Sent…, but", never Typed; in the
+    field the runner said has the focus they still prove it."""
+    def typed(focused):
+        done = daemon_module.PictureTyped("Typed 3 characters into the field at (120, 352) (read from the picture).")
+        done.text, done.before, done.where = "abc", (seen("..", 340),), "the field at (120, 352)"
+        done.field, done.focused = FIELD, focused
+        return done.verdict([seen(".....", 340)])
+    assert typed(None).startswith("Sent 3 characters")
+    assert typed(FIELD).startswith("Typed 3 characters")
+
+
 # ==== 4733607756: a tree look with `ocr: true` cuts down to the layer the last picture answer kept ====
 
 def test_a_tree_look_with_ocr_keeps_cutting_a_timers_layer_below_the_band():

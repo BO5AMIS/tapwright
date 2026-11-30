@@ -1922,6 +1922,9 @@ class PictureTyped(Noted):
     where: str = ""  # the field, as the answer says it ("the field at (195, 128)", an element's line)
     # (PF3c, review PF3b finding 5) the typed field's frame as the runner gave it: its lines always count (_typing_lines)
     field: "tuple[float, float, float, float] | None" = None
+    # (CodeRabbit, PR #32, third follow-up) the frame of the field the runner said has the keyboard's focus, the only one
+    # whose new dots prove typing; None when the frame is the tapped line's box (no field the phone confirmed)
+    focused: "tuple[float, float, float, float] | None" = None
     # (PF2f, review PF2e L6) typed with `replace: false` (added to what the field held): a line that ends with the text is
     # the typing's; with `replace` (cleared first) only a line that is the text (or a long one's tail)
     appended: bool = False
@@ -1931,10 +1934,10 @@ class PictureTyped(Noted):
         left out on both sides, review PF3 finding 11): unchanged when it shows the text, else "Sent…, but". (PF3d, the
         lead's decision 2) `uncut`: the same lines before a system layer's cut, when it cut any: the text that shows only
         there was hidden with a layer's lines (the group rule), so it isn't said to be missing."""
-        if not self.text or typed_shows(self.text, list(self.before), seen, field=self.field):
+        if not self.text or typed_shows(self.text, list(self.before), seen, field=self.focused):
             return str(self)
         count = f"{len(self.text)} character{'s' if len(self.text) != 1 else ''}"
-        if uncut is not None and typed_shows(self.text, list(self.before), uncut, field=self.field):
+        if uncut is not None and typed_shows(self.text, list(self.before), uncut, field=self.focused):
             return (f"Typed {count} into {self.where}, but lines of a notification or another layer came beside it, so "
                     "this answer hides the text with them. Look again in a few seconds; don't type it again.")
         return (f"Sent {count} to {self.where}, but the text doesn't show in the picture: the keys may have gone nowhere "
@@ -9795,6 +9798,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             done.text, done.before, done.where = ("" if submit else text), tuple(self._typing_lines(before, focus.rect)), \
                 "the field with the keyboard's focus"
             done.field, done.appended = focus.rect, not replace
+            done.focused = focus.rect  # (the runner's own focused field: proven above)
             return done
         x, y = target.point
         where = f"({round(x)}, {round(y)})"
@@ -9876,6 +9880,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         done.text, done.before, done.where = ("" if submit else text), tuple(self._typing_lines(shown, frame)), \
             f"the field at {where}"
         done.field, done.appended = frame, not replace
+        # (CodeRabbit, PR #32) dots prove typing only in the field the runner gave; the tapped line's box (no frame from
+        # the runner) may be a progress line's own, so there they prove nothing
+        done.focused = focus.rect if focus.proven is True else None
         return done
 
     async def _front_after_tap(self, pictured: str, aimed_words: str, where: str) -> None:
