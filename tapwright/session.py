@@ -29,6 +29,7 @@ from .stream import NO_IDLE_WAIT
 FOCUS_POLL, FOCUS_WAIT = 0.1, 1.5  # seconds: how often, and for how long, typing waits for focus to arrive
 AUDIT_TIMEOUT = 60.0  # seconds: XCTest's audit walks the whole screen, element by element
 LOCK_WAIT = 5.0  # seconds: /wda/locked answers in about 10 ms, since it doesn't read the app (measured)
+ALERT_WAIT = 5.0  # (2.1.1) seconds an alert route is waited for (it answers in well under one), asked once
 FIRST_READ_WAIT = 10.0  # seconds: the window size, the first read of the app; past this the app is stuck
 BANNER_ZONE = 200.0  # points from the top: where a notification banner can lie (a touch lower down is never held)
 SPRINGBOARD = "com.apple.springboard"
@@ -4250,13 +4251,19 @@ class Session:
         if action != "text":
             self.typed_into = None
         try:
+            # (2.1.1) bounded, and never asked twice: WebDriverAgent's alert route can hang under a system layer (a timer's
+            # pill: 35 s, then a dropped connection, phone 2026-11-30); its silence is a timeout, not a lost line
             if action == "text":
-                return (await self._call("GET", "/session/{sid}/alert/text")).get("value") or "(no alert)"
+                return (await self._call("GET", "/session/{sid}/alert/text", timeout=ALERT_WAIT,
+                                         once=True)).get("value") or "(no alert)"
             await self._touching(TAP_MS)
             chosen = "dismiss" if action == "cancel" else action
             button = (name or "Cancel") if action == "cancel" else name
             await self._call("POST", f"/session/{{sid}}/alert/{chosen}",
-                             {"name": button} if button is not None else {}, again=False)
+                             {"name": button} if button is not None else {}, again=False, timeout=ALERT_WAIT)
+        except Unanswered:
+            raise Unanswered(f"WebDriverAgent didn't answer the alert request within {ALERT_WAIT:g} s (a system layer "
+                             "may be over the screen); look at the screen before trying again") from None
         except DeviceError as e:
             if "no such alert" in str(e).lower() and not isinstance(e, ConnectionLost):
                 raise Refused("not_found", "no alert on screen.") from e

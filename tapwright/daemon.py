@@ -116,6 +116,10 @@ OCR_HIDDEN = "Text in the picture (OCR): none shown (see the note)."  # (PF2c: a
 PICTURE_FIRST = os.environ.get("TAPWRIGHT_PICTURE_FIRST", "1").strip() != "0"
 PICTURE_HEAD = "Read from the picture: the text the screen shows and where (o refs; touch one by its ref, or by {text}):"
 PICTURE_EMPTY = "Read from the picture: no text shows on this screen; the screenshot shows what is there."
+# (2.1.1) `alert` while a system pill or banner covers the top of the screen
+NO_ALERT_UNDER_PILL = ("no alert to answer: a system pill or banner (a timer's, a call's or an alarm's) is over the top of "
+                       "the screen {frame}, and no alert was asked for under it. Look at the screen; answer it in its own "
+                       "app (Clock for a timer), or wait for it to go, then call alert again if an alert is up.")
 NOTE_PICTURE = ('this app\'s screen was answered from its picture, to answer fast; look {"elements": "all"} waits for '
                 "its elements.")
 NOTE_LATE = "elements read {seconds:.1f} s after the picture; the screen still looks the same."
@@ -11658,9 +11662,37 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             name = name or "Cancel"
         await self._last_checks("alert", a, None, hit=False)  # (first: a dry run meets the same gate, review R180 L5)
         self._dry(a, f"Would {action} alert" + (f" using {name!r}." if name else "."))
+        # (2.1.1) a system pill or a banner over the top of the screen (a timer's, a call's, an alarm's: the hit test at
+        # the status bar's clock gives its frame) is no alert, and WebDriverAgent's alert route hangs under it (phone
+        # 2026-11-30: `alert text` under a ringing timer's pill took 35 s and dropped the connection): no alert route is
+        # asked, the answer says what is there
+        if (over := await self._pill_over()) is not None:
+            raise Refused("not_found", NO_ALERT_UNDER_PILL.format(frame=over))
         if name is not None:
             return await self.session.alert(action, name=name)
         return await self.session.alert(action)
+
+    async def _pill_over(self) -> str | None:
+        """(2.1.1) The hit test at the status bar's clock says a layer that is not a whole screen covers it (a timer's,
+        a call's or an alarm's pill or banner): its frame in words ("at (x, y), w x h pt"), else None (nothing there, a
+        whole screen, which an alert's dimming may be, or no word)."""
+        ask = getattr(self.session, "clock_layer", None)
+        if not callable(ask):
+            return None
+        try:
+            said = await ask()
+        except (ConnectionLost, Refused):
+            raise
+        except Exception as e:  # noqa: BLE001 - no word: the alert route is asked as before
+            self.log(f"alert: clock question: {type(e).__name__}")
+            return None
+        if not (isinstance(said, tuple) and len(said) == 2 and said[0] == session_module.BANNER_OVER and said[1]):
+            return None
+        frame = said[1]
+        if veillib.whole_frame(frame, self.session.screen):
+            return None
+        x, y, w, h = (round(float(v)) for v in frame[:4])
+        return f"at ({x}, {y}), {w} x {h} pt"
 
     async def _swipe(self, view, a: dict) -> str:
         """`swipe`: a drag that barely moves is a touch where it starts, so it goes through the policy as a tap there

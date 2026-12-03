@@ -249,3 +249,57 @@ def test_an_element_tap_is_judged_by_its_own_box_not_by_a_screen_that_changes_el
         assert d._own_box_changed(before, rect) is None
         await finish(stop, task)
     run(go)
+
+
+# ---- 4: `alert` under a timer's pill ----
+
+def test_alert_under_a_system_pill_answers_at_once_and_never_asks_the_alert_route():
+    """Phone 2026-11-30: `alert {"action": "text"}` while a ringing timer's pill was up took 35 s and dropped the
+    connection. The hit test at the status bar's clock gives the pill's frame: no alert route is asked."""
+    from fakes import DescribingSession
+    from tapwright.control import Refused
+
+    async def go():
+        s = DescribingSession()
+        s.screen = (430.0, 932.0)
+        d = make(s)
+        stop, task = await started(d)
+        s.clock_said = ("over", [120.0, 11.0, 190.0, 37.0])  # (a timer's pill at the top)
+        for action in ("text", "accept", "dismiss"):
+            with pytest.raises(Refused) as e:
+                await d.run_tool("a", "alert", {"action": action})
+            assert e.value.code == "not_found" and "pill" in str(e.value) and "at (120, 11), 190 x 37 pt" in str(e.value)
+        assert "alert" not in s.calls
+        s.clock_said = ("over", [0.0, 0.0, 430.0, 932.0])  # (a whole screen: an alert's dimming may be it)
+        await d.run_tool("a", "alert", {"action": "text"})
+        s.clock_said = None
+        await d.run_tool("a", "alert", {"action": "text"})
+        assert s.calls.count("alert") == 2
+        await finish(stop, task)
+    run(go)
+
+
+def test_the_alert_route_is_bounded_and_asked_once():
+    from tapwright import session as session_module
+    from tapwright.device import Unanswered
+
+    async def go():
+        s = session_module.Session(object())
+        asked = []
+
+        async def call(method, path, payload=None, timeout=30, again=None, once=False):
+            asked.append((method, path.split("/")[-1], timeout, again, once))
+            raise Unanswered("the phone didn't answer")
+        s._call = call
+
+        async def touching(*a, **k):
+            return None
+        s._touching = touching
+        for action in ("text", "accept"):
+            with pytest.raises(Unanswered) as e:
+                await s.alert(action)
+            assert "within 5 s" in str(e.value)
+        assert asked == [("GET", "text", session_module.ALERT_WAIT, None, True),
+                         ("POST", "accept", session_module.ALERT_WAIT, False, False)]
+        assert session_module.ALERT_WAIT <= 5.0
+    asyncio.run(go())
