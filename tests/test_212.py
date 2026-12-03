@@ -36,6 +36,14 @@ def quick(monkeypatch):
     monkeypatch.setattr(daemon_module, "KEYS_SHOW_WAIT", 0.1)
 
 
+@pytest.fixture
+def scaled(monkeypatch):
+    """The hold's times at a tenth, as test_round_k_203's fixture of that name sets them."""
+    for name, value in (("HIT_HELD", 1.2), ("HIT_FREE_EVERY", 0.07), ("HIT_FREE_WAIT", 0.1), ("HIT_FREE_MIN", 0.025),
+                        ("HIT_NOTHING_SLOW", 0.025), ("HIT_NOTHING_MARGIN", 0.02), ("HIT_WITNESS_PROMPT", 0.015)):
+        monkeypatch.setattr(session_module, name, value)
+
+
 # ---- 1: typing on a stuck app never drops the link ----
 
 def _stuck_runner(monkeypatch, silent: str):
@@ -191,4 +199,61 @@ def test_the_daemons_watchdog_asks_the_device_channel_before_saying_gone(witness
         assert said == ([watchdog.GONE_USB] if witness == "none" else [watchdog.NOT_ANSWERING])
         stop.set()
         await asyncio.wait_for(task, 2)
+    run(go)
+
+
+# ---- 4: `wait` waits, then looks once ----
+
+@pytest.mark.parametrize("frees", [False, True])
+def test_wait_on_a_held_runner_sleeps_first_then_checks_once(scaled, frees):
+    """Phone 2026-12-03: `wait` answered not_answering in 0.3 s while the runner was held (given up): the state was
+    checked before `wait` ran, so it never slept and the agent needed a shell sleep. It sleeps, then asks once."""
+    from test_round_n_203 import HeldSession, _held
+
+    async def go():
+        s = HeldSession(hold_for=9.0)
+        d, stop, task = await _held(s)
+        if frees:
+            s.held_until = 0.0  # (the app answers its request during the wait)
+        clock, asked = d.control.clock, []
+        held_answers = s.held_answers
+
+        async def noted(*a, **kw):
+            asked.append(clock())
+            return await held_answers(*a, **kw)
+        s.held_answers = noted
+        began = clock()
+        code, said = await call(d, "wait", {"seconds": 4.0, "screenshot": False})
+        assert clock() - began >= 4.0, (clock() - began, code, said)  # (the test's clock: a sleep moves it)
+        assert asked and all(at >= began + 4.0 for at in asked), asked  # the clock asked only after the wait
+        assert said.startswith("Waited 4.0 s"), said
+        if frees:
+            assert code == "ok" and d.stuck is None and d.state == "live"
+        else:
+            assert code == "not_answering" and "still isn't answering" in said and "close_app" in said
+            assert isinstance(d.stuck, session_module.RunnerHeld)
+        await finish(stop, task)
+    run(go)
+
+
+def test_wait_on_a_frozen_app_sleeps_first_and_answers_after_the_wait():
+    """The same for the app in front not answering at a reconnect (AppNotAnswering): the wait first, then the state
+    said; the app answering again by then makes it an ordinary wait."""
+    from fakes import FakeSession
+    from test_daemon import until_stuck
+
+    from tapwright.device import AppNotAnswering
+
+    async def go():
+        s = FakeSession()
+        s.stuck = AppNotAnswering("com.example.lab", "Lab")
+        d = make(s, ready_wait=2.0)
+        stop, task = await started(d, until=())
+        await until_stuck(d)
+        clock = d.control.clock
+        began = clock()
+        code, said = await call(d, "wait", {"seconds": 3.0, "screenshot": False})
+        assert clock() - began >= 3.0 and code == "not_answering", said
+        assert said.startswith("Waited 3.0 s; the app in front still isn't answering: Lab (com.example.lab)"), said
+        await finish(stop, task)
     run(go)

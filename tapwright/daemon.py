@@ -5541,6 +5541,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         view = self.control.client(client_id)
         # an agent that hasn't looked yet has no "last look": its first list is whole anyway
         notes = [NOTE_PERSON] if 0 <= view.seen < self.control.person_generation else []
+        if name == "wait" and (isinstance(self.stuck, AppNotAnswering)
+                               or (self.stuck is None and self.state == "reconnecting")):
+            # (2.1.2) `wait` waits first, then looks once: on a stuck app it answered not_answering in 0.3 s, never
+            # sleeping, and the agent needed a shell sleep to wait
+            return await self._wait_out(view, args, notes, shot)
         if isinstance(self.stuck, session_module.RunnerHeld):
             return await self._held_call(view, name, args, notes)
         if name == "close_app" and isinstance(self.stuck, AppNotAnswering):
@@ -7632,7 +7637,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         `not-answering`, the line kept), before anything of it waits for the line: the clock is asked once
         (Session.held_answers, HELD_ASK_WAIT at most). A real answer ends the state and the call goes on as usual. Else
         close_app, open_app and the home button go on, by the device channel (_held_call: how an agent gets out);
-        anything else is answered `not_answering` at once, nothing else asked."""
+        anything else is answered `not_answering` at once, nothing else asked. (2.1.2) `wait` asks nothing here: it
+        sleeps first, then asks the clock once (_wait_out)."""
+        if name == "wait":
+            return
         try:
             answered = await self.control.read(self.session.held_answers)
         except ConnectionLost as e:
@@ -8049,10 +8057,33 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         return _answer(["Pressed home: Notification Center was open (iOS reports the phone as locked while it is); "
                         "look before acting."], notes)
 
-    async def _wait(self, view, args: dict, notes: list, shot) -> dict:
-        """Sleep outside the phone's queue (a person may act meanwhile), then answer with what changed."""
+    async def _wait_out(self, view, args: dict, notes: list, shot) -> dict:
+        """(2.1.2) `wait` while the app in front isn't answering (or the given-up hold, RunnerHeld) or the line is coming
+        back: the sleep first, then one check. A given-up hold asks the clock once (as a way out does); the line live
+        again answers as `wait` does; else the refusal, said after the wait."""
         seconds = args["seconds"]
         await self.control.sleep(seconds)
+        if isinstance(self.stuck, session_module.RunnerHeld):
+            try:
+                answered = await self.control.read(lambda: self.session.held_answers(session_module.HIT_FREE_WAIT))
+            except ConnectionLost as e:
+                self.lost(e)
+                answered = False
+            if answered:
+                self._end_held("after a wait")
+        if self.stuck is None and self._connected.is_set():
+            return await self._wait(view, args, notes, shot, slept=True)
+        refusal = self._not_connected()
+        if refusal.code == "not_answering":
+            raise Refused(refusal.code, f"Waited {seconds:.1f} s; the app in front still isn't answering: {refusal}")
+        raise Refused(refusal.code, f"Waited {seconds:.1f} s; {refusal}")
+
+    async def _wait(self, view, args: dict, notes: list, shot, slept: bool = False) -> dict:
+        """Sleep outside the phone's queue (a person may act meanwhile), then answer with what changed. (2.1.2) `slept`:
+        the sleep was made already (_wait_out)."""
+        seconds = args["seconds"]
+        if not slept:
+            await self.control.sleep(seconds)
         result = f"Waited {seconds:.1f} s."
         if not args.get("look", True):
             view.unlooked += 1
