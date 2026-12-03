@@ -7896,6 +7896,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 device_module.BEFORE_SEND.reset(token)
 
         await self.control.agent(close)
+        # (CodeRabbit, PR #34) its process is gone, and with it its launch conditions and its stuck mark (one with no pid
+        # would else outlive the relaunch), as the other closes do
+        self._launched_with.pop(stuck.bundle_id, None)
+        self._app_ended(stuck.bundle_id)
         self.log(f"closed {stuck.bundle_id}, which wasn't answering")
         self.stuck = None
         self._wake.set()
