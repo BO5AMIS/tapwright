@@ -303,3 +303,73 @@ def test_the_alert_route_is_bounded_and_asked_once():
                          ("POST", "accept", session_module.ALERT_WAIT, False, False)]
         assert session_module.ALERT_WAIT <= 5.0
     asyncio.run(go())
+
+
+# ---- 5: `toggle` reads the row's own state ----
+
+def test_a_switch_whose_value_says_its_state_in_words_reads_so():
+    from tapwright import ui
+    xml = ('<AppiumAUT><XCUIElementTypeApplication type="XCUIElementTypeApplication" name="A" label="A" '
+           'bundleId="com.example.a" x="0" y="0" width="400" height="800" visible="true">'
+           '<XCUIElementTypeSwitch type="XCUIElementTypeSwitch" name="ai" label="Label" value="{v}" enabled="true" '
+           'visible="true" x="300" y="100" width="60" height="30"/></XCUIElementTypeApplication></AppiumAUT>')
+    for value, state in (("1", True), ("0", False), ("Checked", True), ("On", True), ("Off", False), ("", False)):
+        tree = ui.read(xml.format(v=value), (400.0, 800.0))
+        switch = next(e for e in tree.items if e.role == "switch")
+        assert switch.checked is state, value
+    assert ui.state_words("Made with AI, Checked") is True and ui.state_words("Not checked") is False
+    assert ui.state_words("Checkout") is None and ui.state_words("Online") is None
+
+
+def test_a_toggle_whose_row_says_checked_while_its_value_says_off_says_so_instead_of_off():
+    """Phone 2026-12-02 (a photo app's AI-label switch): toggle answered checked=false while the row's label said
+    "Checked" and the screenshot showed it on. The answer must not report off then."""
+    from test_daemon import looked
+    from tapwright import ui
+
+    async def go():
+        d = make()
+        stop, task = await started(d)
+        off = ui.Element("e1", "switch", "AI label", value="0", rect=(300, 100, 60, 30), checked=False,
+                         actions=("toggle",), type="Switch")
+        row = ui.Element("e2", "cell", "AI label, Checked", rect=(0, 90, 400, 50), actions=("tap",), type="Cell")
+        await looked(d, [row, off])
+        d.session.tree = [row, off]  # (its value never moved; the row's words say on)
+        r = await d.run_tool("a", "toggle", {"target": {"ref": "e1"}})
+        first = r["text"].splitlines()[0]
+        assert "still checked=false" not in first and "its row says on" in first and "Look to check it." in first
+        r = await d.run_tool("a", "toggle", {"target": {"ref": "e1"}, "value": True})  # (not refused: the row says on)
+        assert "its row says on" in r["text"].splitlines()[0]
+        await finish(stop, task)
+    run(go)
+
+
+def test_a_toggle_whose_switch_shows_green_while_its_value_says_off_says_so():
+    import io
+    from PIL import Image
+    from test_daemon import looked
+    from tapwright import ui
+
+    def picture(green: bool) -> bytes:
+        img = Image.new("RGB", (400, 800), (255, 255, 255))
+        if green:
+            img.paste((52, 199, 89), (300, 100, 360, 130))  # the switch's track, green
+        out = io.BytesIO()
+        img.save(out, "JPEG", quality=95)
+        return out.getvalue()
+
+    async def go():
+        d = make()
+        stop, task = await started(d)
+        off = ui.Element("e1", "switch", "AI label", value="0", rect=(300, 100, 60, 30), checked=False,
+                         actions=("toggle",), type="Switch")
+        await looked(d, [off])
+        feeder = FrameFeeder(d.hub).change_on_touch(d.session, picture(True))
+        feeder.start(then=picture(False))
+        await asyncio.sleep(0.05)
+        r = await d.run_tool("a", "toggle", {"target": {"ref": "e1"}})
+        first = r["text"].splitlines()[0]
+        assert "the picture shows it on (green)" in first and "still checked=false" not in first, first
+        await feeder.stop()
+        await finish(stop, task)
+    run(go)

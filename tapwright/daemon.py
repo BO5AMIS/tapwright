@@ -1857,10 +1857,14 @@ class Toggled(Noted):
     flipped: bool | None = None  # where a tap should have taken it
     seen: "SwitchSeen | None" = None  # (PF3b) aimed on a slow app's picture view: judged on the answer's picture too
 
-    def verdict(self, now: ui.Element, alert: bool) -> str:
+    def verdict(self, now: ui.Element, alert: bool, doubt: str | None = None) -> str:
         """The first line from the switch as it reads after the tap. Raises when a wanted value wasn't reached
-        (unless an alert is up: it may be asking to confirm)."""
+        (unless an alert is up: it may be asking to confirm). (2.1.1) `doubt`: what else on the screen says the switch is
+        otherwise than its value (its row's words, the picture's green): then nothing is claimed and nothing raised."""
         line = now.line(actions=False, place=False)
+        if doubt:
+            return (f"Tapped {line}; its value reads checked={'true' if now.checked else 'false'}, but {doubt}. "
+                    "Look to check it.")
         if now.checked == self.flipped:
             return f"Toggled {line}."
         if self.want is not None and not alert:
@@ -6188,7 +6192,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # only switch with that identity
             now = next((e for e in same if e.ref == result.ref), same[0] if len(same) == 1 else None)
             if now is not None:
-                answer["text"] = answer["text"].replace(str(result), result.verdict(now, bool(view.alert)), 1)
+                # (2.1.1) the row's own words and the picture are asked too: when either says otherwise, the answer says so
+                doubt = self._switch_doubt(view.items, now) or await self._switch_doubt_by_picture(now)
+                answer["text"] = answer["text"].replace(str(result), result.verdict(now, bool(view.alert), doubt), 1)
         if isinstance(result, Typed):  # the value as the new list shows it, not as it was typed
             old = result.field
             alike_fields = [e for e in view.items if e.role == old.role and (
@@ -8436,6 +8442,45 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 return True
             compared += 1
         return False if compared >= 2 else None
+
+    @staticmethod
+    def _switch_doubt(items: "list[ui.Element]", switch: ui.Element) -> str | None:
+        """(2.1.1) Does the switch's own label, or its row (an element holding the switch's middle, or one whose middle
+        lies within switchlook.ROW_REACH of it on its line, not another switch), say its state in words other than its
+        value does ("Checked" against checked=false)? The words, else None. Phone 2026-12-02: a toggle answered
+        checked=false while its row's label said "Checked" and the screenshot showed it on."""
+        state = bool(switch.checked)
+        cx, cy = switch.center
+        said = ui.state_words(switch.label)
+        if said is not None and said != state:
+            return f"its label says {'on' if said else 'off'}"
+        for e in items:
+            if e is switch or e.role == "switch" or e.height <= 0:
+                continue
+            holds = e.x <= cx <= e.x + e.width and e.y <= cy <= e.y + e.height
+            beside = abs(e.center[1] - cy) <= switchlook.ROW_REACH and e.height <= 4 * switchlook.ROW_REACH
+            if not (holds or beside):
+                continue
+            for text in (e.value, e.label):
+                said = ui.state_words(text)
+                if said is not None and said != state:
+                    return f"its row says {'on' if said else 'off'}"
+        return None
+
+    async def _switch_doubt_by_picture(self, switch: ui.Element) -> str | None:
+        """(2.1.1) Does the stream's newest frame (after the touch, fresh) show the switch's track green while its value
+        says off? Only green counts: a switch of another colour shows no green either way, so the picture never says off."""
+        if switch.checked:
+            return None
+        frame = self.hub.latest
+        if (frame is None or self.hub.now_ms() - frame.at > FRESH_FRAME * 1000 or not self._after_touch(frame)
+                or getattr(frame, "picture", None) is not None):
+            return None
+        try:
+            img = await asyncio.to_thread(switchlook.decode, frame.jpeg, self.session.screen)
+        except Exception:  # noqa: BLE001 - no picture, no word
+            return None
+        return "the picture shows it on (green)" if switchlook.is_on(img, switch.rect) is True else None
 
     async def _changed_by(self, since: Frame, until: float) -> bool:
         """(2.0.4 last review M2) Does a fresh frame unlike `since` come by `until` (time.monotonic), or the one frame

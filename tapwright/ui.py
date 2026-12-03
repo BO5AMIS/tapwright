@@ -765,6 +765,23 @@ _RN_STATES = {"checked": True, "selected": True, "unchecked": False, "not checke
               "not selected": False}
 
 
+# (2.1.1) the words a switch's value or a row's label says its state with ("1" and "0" are UIKit's)
+SWITCH_ON = {"1", "on", "true", "checked", "selected"}
+SWITCH_OFF = {"0", "off", "false", "unchecked", "not checked", "unselected", "not selected"}
+
+
+def state_words(text: str) -> bool | None:
+    """(2.1.1) The on/off state a value or a label says in words ("1", "On", "Checked", "Made with AI, Checked": a part
+    between commas that is one of SWITCH_ON or SWITCH_OFF, the last such part deciding), else None."""
+    said = None
+    for part in (p.strip().casefold() for p in (text or "").split(",")):
+        if part in SWITCH_ON:
+            said = True
+        elif part in SWITCH_OFF:
+            said = False
+    return said
+
+
 class _NoTrait(NamedTuple):
     role: str
     label: str
@@ -1116,7 +1133,9 @@ def read(source: str, screen: tuple[float, float] | None = None, keyboard: bool 
         listed = parent  # the nearest listed ancestor, for what this node's children are compared with
         if visible and worth and (keyboard or not in_keyboard):
             enabled = node.get("enabled", "true") != "false" and "NotEnabled" not in traits
-            checked = loose.checked if loose else (value == "1") if role == "switch" else None
+            # (2.1.1) a switch's value in words too ("On", "Checked"): only "1" was on, so a switch whose value said
+            # "Checked" read checked=false
+            checked = loose.checked if loose else (state_words(value) is True) if role == "switch" else None
             candidate = Element("", role, label, identifier, value, rect, enabled,
                                 "Selected" in traits, checked, ("tap",) if loose else ROLE_ACTIONS.get(role, ()), kind,
                                 in_alert, _has_focus(node, role), name, kind == "SecureTextField",
