@@ -15,9 +15,17 @@ Notification Center may have been open for a read (`?for=recording`, which fails
 daemon that does not say it does. The token is read from the daemon's address file, goes only to a process that proved
 it holds it (client._prove), and is never printed, logged, passed on a command line or written to the sidecar.
 
-Safety: Ctrl+C only asks the loop to stop (the signal never lands inside the encoder), the frames still queued are
-encoded, and the video and the sidecar are written under temporary names and renamed together at the end. A file that
-can't be finished is deleted, with the reason; one that was cut short by an error is finished with what it holds.
+Safety: Ctrl+C only asks the loop to stop (the signal never lands inside the encoder), and so do SIGTERM, SIGBREAK,
+SIGHUP and (Windows) the console closing; the frames still queued are encoded, and the video and the sidecar are written
+under temporary names and renamed together at the end. A file that can't be finished is deleted, with the reason; one
+that was cut short by an error is finished with what it holds.
+
+A run that is killed (2.1.2: the shell that started it ended) can't finish anything, so what it leaves is already usable:
+the video is a fragmented MP4 (moov first, then a moof+mdat about every second, written out as each one closes, by an
+encoder that holds no frames back), so its `.part` plays up to the last whole fragment; the frames file is whole JSON
+after every frame. The next run to the same --out (or `--recover`) finds the `.part` files of a run whose process is
+gone and saves them as NAME.recovered.mp4 and NAME.recovered.frames.json; a `.part` of 2.1.1 or older has no index and is
+left as it is, with a note.
 
 Exit codes: 0 saved, 1 nothing was saved (no daemon, no frames, an error), 2 a mistake in the command or PyAV missing."""
 from __future__ import annotations
@@ -29,9 +37,11 @@ import io
 import json
 import os
 import queue
+import re
 import secrets
 import signal
 import socket
+import struct
 import sys
 import threading
 import time
@@ -55,13 +65,24 @@ SILENCE_LIMIT = 30.0  # seconds the line may give nothing, not even a keep-alive
 NO_FRAME_NOTE = 20.0  # seconds without a first frame before a note is printed (the phone may not be connected)
 TIME_BASE = Fraction(1, 1000)  # video time is in ms, as the stream's times are
 
-# per encoder, for a file (the live view's own options in video.ENCODERS are for zero latency and key frames on request)
+# per encoder, for a file (the live view's own options in video.ENCODERS are for key frames on request). No look-ahead
+# (2.1.2): a frame held inside the encoder is lost when the run is killed, and on a still screen ten held frames can be
+# minutes of the recording.
 FILE_OPTIONS: dict[str, dict[str, str]] = {
-    "h264_nvenc": {"preset": "p4", "rc": "vbr", "cq": "21"},
-    "libx264": {"preset": "veryfast", "crf": "20"},
+    "h264_nvenc": {"preset": "p4", "rc": "vbr", "cq": "21", "zerolatency": "1", "delay": "0"},
+    "libx264": {"preset": "veryfast", "tune": "zerolatency", "crf": "20"},
     "h264_mf": {},
 }
 GOP = 60  # frames between key frames, so a player can seek
+FRAGMENT_US = 1_000_000  # a fragment of the MP4 about every second (and at each key frame): a kill loses at most the last
+# delay_moov: the moov is written (still first in the file) when the first fragment closes, so it can hold the edit list
+# that keeps a first picture that came 100 ms in at 100 ms (empty_moov can't). flush_packets: each fragment goes to the
+# disk as it closes, not when a buffer fills.
+MUX_OPTIONS = {"movflags": "frag_keyframe+delay_moov+default_base_moof", "frag_duration": str(FRAGMENT_US),
+               "flush_packets": "1"}
+STOP_SIGNALS = ("SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP")  # each only asks the loop to stop
+CLOSE_GRACE = 4.5  # s: Windows ends a process 5 s after its console is closed; the file is finished before that
+CTRL_CLOSE_EVENTS = (2, 5, 6)  # CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT
 
 
 @dataclass
@@ -234,8 +255,9 @@ def part_name(path: Path) -> Path:
 
 
 class Mp4Writer:
-    """H.264 in an MP4 with PyAV. The size is the first picture's (cut to even numbers); a later picture of another size
-    (a rotation) is fitted into it. Written to a `.part` file; `commit()` renames it."""
+    """H.264 in a fragmented MP4 with PyAV (MUX_OPTIONS: a kill leaves a file that plays up to the last whole fragment).
+    The size is the first picture's (cut to even numbers); a later picture of another size (a rotation) is fitted into
+    it. Written to a `.part` file; `commit()` renames it."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -250,7 +272,7 @@ class Mp4Writer:
     def _open_with(self, name: str, size: tuple[int, int]) -> None:
         """One encoder, opened here with the file's own options. Raises when it can't be used for a file."""
         import av
-        container = av.open(str(self.part), "w", format="mp4")
+        container = av.open(str(self.part), "w", format="mp4", options=dict(MUX_OPTIONS))
         try:
             stream = container.add_stream(name, rate=30)
             ctx = stream.codec_context
@@ -341,27 +363,42 @@ def sidecar_path(out: Path) -> Path:
 
 
 class Sidecar:
-    """`FILE.frames.json`, written a frame at a time to a `.part` file, so a long recording keeps no list in memory."""
+    """`FILE.frames.json`, written a frame at a time to a `.part` file, so a long recording keeps no list in memory. The
+    file is whole JSON after every frame (2.1.2): each write puts the frame where the list's end was and closes the list
+    again, in one unbuffered write, so a run that is killed leaves every frame so far. Finished, it has the same form as
+    before: the head, the frames, then the totals."""
 
     CLOCK = ("epoch ms on this computer's clock, the clock of ~/.tapwright/log/actions-*.jsonl; captured_at is the "
              "same moment in that log's form; video_ms is the place in the video")
+    OPEN_END = b"\n ]\n}\n"  # what makes the file whole while frames are still coming
 
     def __init__(self, final: Path, video_name: str, started_ms: int) -> None:
         self.final, self.part, self.count = final, part_name(final), 0
-        self.file = open(self.part, "w", encoding="utf-8")
+        self.file = open(self.part, "wb", buffering=0)
+        self.at = 0  # where the next frame goes: the start of the end that closes the list for now
         head = {"format": 1, "video": video_name, "clock": self.CLOCK, "started_ms": started_ms,
                 "started_at": iso(started_ms)}
-        self.file.write(json.dumps(head, indent=1)[:-2] + ',\n "frames": [')
+        self._put(json.dumps(head, indent=1)[:-2] + ',\n "frames": [', self.OPEN_END)
+
+    def _put(self, text: str, end: bytes) -> None:
+        """`text` where the end was, then an end that makes the file whole JSON again, in one write."""
+        data = text.encode("utf-8")
+        self.file.seek(self.at)
+        rest = memoryview(data + end)
+        while rest:
+            rest = rest[self.file.write(rest):]
+        self.at += len(data)
 
     def add(self, entry: dict) -> None:
-        self.file.write(("," if self.count else "") + "\n  " + json.dumps(entry))
+        self._put(("," if self.count else "") + "\n  " + json.dumps(entry), self.OPEN_END)
         self.count += 1
 
     def close(self, ended_ms: int, duration_ms: int, size: tuple[int, int] | None, dropped: int = 0) -> None:
         tail = {"ended_ms": ended_ms, "ended_at": iso(ended_ms), "duration_ms": duration_ms, "frame_count": self.count,
                 "frames_dropped_when_encoding_fell_behind": dropped,
                 "width": size[0] if size else None, "height": size[1] if size else None}
-        self.file.write("\n ],\n " + json.dumps(tail, indent=1)[2:-2].strip() + "\n}\n")
+        self._put("", ("\n ],\n " + json.dumps(tail, indent=1)[2:-2].strip() + "\n}\n").encode("utf-8"))
+        self.file.truncate()
         self.file.close()
 
     def commit(self) -> None:
@@ -380,6 +417,259 @@ class Sidecar:
 
 def now_ms() -> int:
     return int(time.time() * 1000)
+
+
+# ---- a run that was killed ----
+def read_frames(text: str) -> dict:
+    """A frames file, finished or not. Whole JSON is read as it is; the `.part` a run of 2.1.1 or older left when it was
+    killed (the head, then one frame a line, cut anywhere) gives its head and every whole frame. ValueError when it is
+    neither."""
+    try:
+        whole = json.loads(text)
+    except ValueError:
+        whole = None
+    if isinstance(whole, dict):
+        return whole
+    mark = text.find('"frames": [')
+    if mark < 0:
+        raise ValueError("not a frames file")
+    head = json.loads(text[:mark].rstrip().rstrip(",") + "}")
+    if not isinstance(head, dict):
+        raise ValueError("not a frames file")
+    frames: list[dict] = []
+    for line in text[mark + len('"frames": ['):].split("\n"):
+        line = line.strip().rstrip(",")
+        if not line:
+            continue
+        try:
+            frame = json.loads(line) if line.startswith("{") else None
+        except ValueError:
+            frame = None
+        if not isinstance(frame, dict):
+            break  # the line the kill cut, or the list's end
+        frames.append(frame)
+    return {**head, "frames": frames}
+
+
+@dataclass
+class Leftover:
+    """The `.part` files of one run to the same --out whose process is gone."""
+    pid: int
+    video: Path | None
+    frames: Path | None
+
+
+def leftovers(path: Path) -> tuple[list[Leftover], int]:
+    """The killed runs' `.part` files next to `path`, and how many runs to it are still going (theirs are never touched).
+    A run's process is gone only on proof (pidlock.process_alive)."""
+    from . import pidlock
+    folder = path.parent
+    try:
+        names = sorted(os.listdir(folder))
+    except OSError:
+        return [], 0
+    runs: dict[int, dict[str, Path]] = {}
+    for target, kind in ((path, "video"), (sidecar_path(path), "frames")):
+        pattern = re.compile(re.escape(target.name) + r"\.(\d+)-[0-9a-f]+\.part")
+        for name in names:
+            m = pattern.fullmatch(name)
+            if m:
+                runs.setdefault(int(m.group(1)), {})[kind] = folder / name
+    dead, live = [], 0
+    for pid, files in sorted(runs.items()):
+        if pid == os.getpid() or pidlock.process_alive(pid):
+            live += 1
+        else:
+            dead.append(Leftover(pid, files.get("video"), files.get("frames")))
+    return dead, live
+
+
+def mp4_fragments(part: Path) -> tuple[int, int] | None:
+    """A killed run's MP4: (the bytes up to the end of its last whole fragment, how many whole fragments), or None when it
+    has no moov before its media (a file of 2.1.1 or older, or not one of ours). Only the boxes' heads are read."""
+    size = part.stat().st_size
+    boxes: list[tuple[bytes, int]] = []  # (type, where it ends)
+    with open(part, "rb") as f:
+        at = 0
+        while at + 8 <= size:
+            f.seek(at)
+            head = f.read(16)
+            length, kind = struct.unpack(">I4s", head[:8])
+            if length == 1:
+                if len(head) < 16:
+                    break
+                length = struct.unpack(">Q", head[8:16])[0]
+            elif length == 0:
+                length = size - at
+            if length < 8 or at + length > size:
+                break  # the box the kill cut
+            at += length
+            boxes.append((kind, at))
+    kinds = [k for k, _ in boxes]
+    if kinds[:2] != [b"ftyp", b"moov"]:
+        return None
+    keep, count, i = boxes[1][1], 0, 2
+    while i + 1 < len(boxes) and kinds[i] == b"moof" and kinds[i + 1] == b"mdat":
+        keep, count, i = boxes[i + 1][1], count + 1, i + 2
+    return keep, count
+
+
+def _video_facts(path: Path) -> tuple[int | None, tuple[int, int] | None]:
+    """Where the video ends (ms) and its size, from its packets (nothing is decoded); (None, None) without PyAV."""
+    if not video.available():
+        return None, None
+    import av
+    end = 0
+    with av.open(str(path)) as c:
+        stream = c.streams.video[0]
+        for packet in c.demux(stream):
+            if packet.pts is not None and packet.time_base:
+                end = max(end, round((packet.pts + (packet.duration or 0)) * packet.time_base * 1000))
+        return end, (stream.codec_context.width, stream.codec_context.height)
+
+
+def recovered_name(path: Path) -> Path:
+    """NAME.recovered.mp4, or NAME.recovered-2.mp4 and on when that (or its frame list) is taken."""
+    n = 1
+    while True:
+        name = path.with_name(f"{path.stem}.recovered{'' if n == 1 else f'-{n}'}.mp4")
+        if not name.exists() and not sidecar_path(name).exists():
+            return name
+        n += 1
+
+
+def _save_leftover(path: Path, lo: Leftover, tell: Callable[[str], None]) -> bool | None:
+    """One killed run's files as NAME.recovered.mp4 and its frame list. True saved, False left as they were, None when
+    they held nothing to keep (they are removed)."""
+    found = mp4_fragments(lo.video) if lo.video is not None else (0, 0)
+    if found is None:
+        tell(f"{lo.video} is from a recording that was ended before it finished, by Tapwright 2.1.1 or older: it has "
+             f"no index (moov), so it can't be rebuilt here; it is left as it is"
+             + (f", with its frame list {lo.frames}" if lo.frames is not None else ""))
+        return False
+    keep, count = found
+    if not count or lo.video is None:
+        for p in (lo.video, lo.frames):
+            if p is not None:
+                _unlink(p)
+        tell(f"a recording to {path} was ended before its first second was written: nothing to keep")
+        return None
+    target = recovered_name(path)
+    try:
+        reserved = _reserve(target, sidecar_path(target))
+    except OSError as e:
+        tell(f"can't save {lo.video} as {target} ({_why(e)}); it is left as it is")
+        return False
+    try:
+        os.replace(lo.video, target)
+    except OSError as e:
+        for p in reserved:
+            _unlink(p)
+        tell(f"can't save {lo.video} as {target} ({_why(e)}); it is left as it is")
+        return False
+    try:
+        if target.stat().st_size > keep:
+            os.truncate(target, keep)  # the fragment the kill cut
+        end, size = _video_facts(target)
+    except Exception as e:  # noqa: BLE001 - the video is saved; only its length is unknown
+        end, size = None, None
+        tell(f"{target}: couldn't read its length ({_why(e)})")
+    try:
+        data = read_frames(lo.frames.read_text("utf-8", errors="replace")) if lo.frames is not None else {}
+    except (OSError, ValueError):
+        data = {}
+    frames = [f for f in data.get("frames", []) if isinstance(f, dict)
+              and (end is None or (isinstance(f.get("video_ms"), int) and f["video_ms"] < end))]
+    started = data.get("started_ms")
+    ended = frames[-1].get("captured_ms") if frames else started
+    side = {"format": data.get("format", 1), "video": target.name, "clock": data.get("clock", Sidecar.CLOCK),
+            "started_ms": started, "started_at": data.get("started_at"), "frames": frames,
+            "ended_ms": ended, "ended_at": iso(ended) if isinstance(ended, int) else None, "duration_ms": end,
+            "frame_count": len(frames), "width": size[0] if size else None, "height": size[1] if size else None,
+            "recovered": True}
+    try:
+        sidecar_path(target).write_text(json.dumps(side, indent=1) + "\n", "utf-8")
+    except OSError as e:
+        tell(f"{target} is saved, but not its frame list ({_why(e)}); that is left in {lo.frames}")
+        return True
+    if lo.frames is not None:
+        _unlink(lo.frames)
+    tell(f"a recording to {path} was ended before it finished: what it had written is saved as {target} "
+         f"({len(frames)} frames" + (f", {end / 1000:.1f} s" if end else "") + f"; frame times in {sidecar_path(target)})")
+    return True
+
+
+def recover_leftovers(path: Path, tell: Callable[[str], None]) -> tuple[int, int, int]:
+    """Save the killed runs' files next to `path` (_save_leftover). Their empty placeholders, `path` and its frame list,
+    go too, unless a run to `path` is still going. Returns (saved, left as they were, runs still going)."""
+    dead, live = leftovers(path)
+    saved = left = 0
+    for lo in dead:
+        done = _save_leftover(path, lo, tell)
+        saved += done is True
+        left += done is False
+    if dead and not live:
+        for p in (path, sidecar_path(path)):
+            try:
+                if p.stat().st_size == 0:
+                    p.unlink()
+            except OSError:
+                pass
+    return saved, left, live
+
+
+# ---- stopping ----
+def close_handler(stop: threading.Event, finished: threading.Event,
+                  grace: float = CLOSE_GRACE) -> Callable[[int], bool]:
+    """Windows' console handler: the console closing (or a log-off, a shut-down) asks the loop to stop and waits until
+    the file is finished, since Windows ends the process as soon as the handler returns. Ctrl+C and Ctrl+Break go on to
+    the signal handlers."""
+    def handler(kind: int) -> bool:
+        if kind not in CTRL_CLOSE_EVENTS:
+            return False
+        stop.set()
+        finished.wait(grace)
+        return True
+    return handler
+
+
+def _guard_console_close(stop: threading.Event, finished: threading.Event) -> Callable[[], None] | None:
+    """Puts close_handler first among this console's handlers (Windows only); returns what takes it away again."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        kind = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.DWORD)
+        handler = close_handler(stop, finished)
+        native = kind(lambda event: bool(handler(int(event))))
+        kernel32.SetConsoleCtrlHandler.argtypes = (kind, wintypes.BOOL)
+        kernel32.SetConsoleCtrlHandler.restype = wintypes.BOOL
+        if not kernel32.SetConsoleCtrlHandler(native, True):
+            return None
+    except (OSError, AttributeError, ValueError):
+        return None
+
+    def undo() -> None:
+        kernel32.SetConsoleCtrlHandler(native, False)
+    return undo
+
+
+def _catch_stops(stop: threading.Event) -> list[tuple[int, object]]:
+    """Each stop signal only asks the loop to stop. A hang-up that was being ignored (nohup) stays ignored."""
+    previous: list[tuple[int, object]] = []
+    for name in STOP_SIGNALS:
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        try:
+            if name != "SIGINT" and signal.getsignal(sig) == signal.SIG_IGN:
+                continue
+            previous.append((sig, signal.signal(sig, lambda *_: stop.set())))
+        except (OSError, ValueError, RuntimeError):
+            pass
+    return previous
 
 
 # ---- the connection ----
@@ -487,17 +777,24 @@ def connect(timeout: float = 10.0) -> Source:
 def check_args(out: str, seconds: float | None, fps: int | None) -> tuple[Path, str | None]:
     """The output path and a mistake in the arguments (None when there is none)."""
     path = Path(out).expanduser()
-    if path.suffix.lower() != ".mp4":
-        return path, "--out must end in .mp4"
-    if seconds is not None and not (0 < seconds <= MAX_SECONDS):
-        return path, f"--seconds must be more than 0 and at most {MAX_SECONDS:g}"
-    if fps is not None and not (1 <= fps <= MAX_FPS):
-        return path, f"--fps must be from 1 to {MAX_FPS}"
+    problem = _value_problem(path, seconds, fps)
+    if problem:
+        return path, problem
     if path.exists():
         return path, f"{path} already exists: choose another name, or delete it"
     if sidecar_path(path).exists():
         return path, f"{sidecar_path(path)} already exists: choose another name, or delete it"
     return path, None
+
+
+def _value_problem(path: Path, seconds: float | None, fps: int | None) -> str | None:
+    if path.suffix.lower() != ".mp4":
+        return "--out must end in .mp4"
+    if seconds is not None and not (0 < seconds <= MAX_SECONDS):
+        return f"--seconds must be more than 0 and at most {MAX_SECONDS:g}"
+    if fps is not None and not (1 <= fps <= MAX_FPS):
+        return f"--fps must be from 1 to {MAX_FPS}"
+    return None
 
 
 def _reserve(*paths: Path) -> list[Path]:
@@ -532,8 +829,24 @@ def _why(e: BaseException) -> str:
 def run(out: str, seconds: float | None = None, fps: int | None = None, *,
         connect_fn: Callable[[], Source] = connect, writer_factory: Callable[[Path], Mp4Writer] = Mp4Writer,
         clock: Callable[[], int] = now_ms, mono: Callable[[], float] = time.monotonic,
-        say: Callable[[str], None] | None = None) -> int:
+        say: Callable[[str], None] | None = None, recover: bool = False) -> int:
     say = say or (lambda text: print(text, flush=True))
+
+    def tell(text: str) -> None:
+        print(f"tapwright record-video: {text}", file=sys.stderr, flush=True)
+
+    first = _value_problem(Path(out).expanduser(), None if recover else seconds, None if recover else fps)
+    if first:
+        tell(first)
+        return 2
+    # a killed run's take is saved first: it would be lost, and its empty files would keep the name taken
+    saved, left, live = recover_leftovers(Path(out).expanduser(), tell)
+    if recover:
+        if not saved and not left:
+            tell(f"nothing to recover next to {Path(out).expanduser()}"
+                 + (" (a recording to it is still going)" if live else ""))
+            return 1
+        return 0 if not left else 1
     path, problem = check_args(out, seconds, fps)
     if problem:
         print(f"tapwright record-video: {problem}", file=sys.stderr)
@@ -553,8 +866,9 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
         return 1
     committed = False
     writer = sidecar = source = None
-    previous = None
-    stop = threading.Event()
+    previous: list[tuple[int, object]] = []
+    undo_close = None
+    stop, finished = threading.Event(), threading.Event()
     on_main = threading.current_thread() is threading.main_thread()
     try:
         try:
@@ -574,11 +888,18 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
             print(f"tapwright record-video: can't start the files ({_why(e)}); nothing was saved", file=sys.stderr)
             return 1
         recorder = Recorder(writer, started, fps, sink=sidecar.add, start_mono_ms=round(started_mono * 1000))
-        if on_main:  # Ctrl+C asks the loop to stop: it never lands inside the encoder, nor in the finishing
-            previous = signal.signal(signal.SIGINT, lambda *_: stop.set())
+        if on_main:  # a stop only asks the loop to stop: it never lands inside the encoder, nor in the finishing
+            previous = _catch_stops(stop)
+            undo_close = _guard_console_close(stop, finished)
         source.start()
         say("Recording the live view" + (f" for {seconds:g} s" if seconds else "") + ". Press Ctrl+C to stop. "
             "It shows whatever is on the phone's screen, so use test data.")
+        tell(f"to stop it and keep the file, press Ctrl+C here, or send SIGINT or SIGTERM to process {os.getpid()}"
+             + (" (or let --seconds end it)" if seconds else "") + ". A background shell with a time limit (an agent's "
+             "command, a CI step) may end it first: give that limit more than --seconds, or run it in a terminal of its "
+             f"own. If it is ended anyway, what it recorded up to about the last second stays in {path.name}.<id>.part: "
+             f"`tapwright record-video --out {path} --recover` (or the next recording to {path.name}) saves it as "
+             f"{recovered_name(path).name}.")
         first_note = mono() + NO_FRAME_NOTE
         told_hidden = told_none = False
         failure: BaseException | None = None
@@ -653,8 +974,11 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
             + (f" ({source.dropped} dropped because encoding fell behind)" if source.dropped else "") + ".")
         return 0
     finally:
-        if previous is not None:
-            signal.signal(signal.SIGINT, previous)
+        for sig, handler in reversed(previous):
+            try:
+                signal.signal(sig, handler if handler is not None else signal.SIG_DFL)
+            except (OSError, ValueError, RuntimeError, TypeError):
+                pass
         if source is not None:
             source.close()
         if not committed:
@@ -663,7 +987,12 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
                     part.abandon()
             for p in reserved:
                 _unlink(p)
+        if undo_close is not None:
+            undo_close()
+        finished.set()  # (a console that is closing may end the process now)
 
 
 def main(a) -> int:
+    if getattr(a, "recover", False):
+        return run(a.out, a.seconds, a.fps, recover=True)
     return run(a.out, a.seconds, a.fps)

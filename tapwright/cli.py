@@ -20,9 +20,10 @@
                      Tapwright always on: a logon task starts `serve --keep-alive` (Windows; launchd or
                      systemd entry elsewhere), so the phone's test runner and iOS's consent are kept
   tapwright view     open the live view in your browser (starts the daemon if needed)
-  tapwright record-video --out FILE.mp4 [--seconds N] [--fps N]
+  tapwright record-video --out FILE.mp4 [--seconds N] [--fps N] [--recover]
                      record the live view as an H.264 MP4 in real time, with FILE.frames.json (each frame's
-                     capture time, on the action log's clock); needs `pip install "tapwright[video]"`
+                     capture time, on the action log's clock); needs `pip install "tapwright[video]"`.
+                     --recover saves what a killed recording to FILE.mp4 left, as FILE.recovered.mp4
   tapwright report [--since TIME] [--client ID]
                      where an agent's calls went, from the action log: calls per tool, failures,
                      and waste to cut (the agent tool session_report answers the same)
@@ -1429,6 +1430,9 @@ def main() -> int:
     p.add_argument("--fps", type=int, metavar="N",
                    help="write at most N frames a second (default: every frame the live view sends, about 15 while "
                         "the screen moves). The video keeps real time either way")
+    p.add_argument("--recover", action="store_true",
+                   help="record nothing: save what a recording to --out that was killed left (its .part files) as "
+                        "NAME.recovered.mp4. A new recording to --out does this first by itself")
     p = sub.add_parser("report",help="where an agent's calls went, from the action log (no phone needed)")
     p.add_argument("--since", metavar="TIME",
                    help="epoch ms, an ISO time or how long ago (30m, 2h, 1d); default: the start of the agent's session")

@@ -23,6 +23,19 @@ runner for 45 s. Runner 15 as before.
   time asked, then checks once.
 - The watchdog no longer says "the phone has gone ... (unplugged?)" while the phone still answers over its own channel:
   it says the app in front has stopped answering, and to close it and open it again.
+- `tapwright record-video` no longer loses a take when it is killed. A 9-minute recording started from an agent's
+  background shell was ended 8 minutes in when that shell ended; it left an empty `take.mp4` and a `.part` file with no
+  index that no player could open. Now:
+  - The video is written as a fragmented MP4 (a fragment about every second, each written to the disk as it closes,
+    by an encoder that holds no frames back), so even a killed recording leaves a file that plays up to about its last
+    second. The finished file is a fragmented MP4 too; it plays in the usual players.
+  - The frame list (`.frames.json`) is valid JSON after every frame. A finished one has the same form as before.
+  - SIGTERM, SIGHUP, Ctrl+Break and closing the console window on Windows now finish the file as Ctrl+C does.
+  - When it starts it says on stderr how to stop it and keep the file, and that a background shell with a time limit
+    may end it first.
+  - A recording to the same `--out` (or `tapwright record-video --out FILE --recover`, which records nothing) saves
+    what a killed run left as `FILE.recovered.mp4` and `FILE.recovered.frames.json`, and frees the name. A `.part`
+    from 2.1.1 or older has no index and can't be rebuilt; it is left in place, and the command says so.
 
 ## 2.1.1 (2026-12-03)
 
