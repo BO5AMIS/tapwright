@@ -17,8 +17,9 @@ runner for 45 s. Runner 15 as before.
   it again (`close_app`, then `open_app`), since waiting never helped. A new process of the app (after it is reopened)
   starts afresh, and so do the background reads after a picture answer (they kept the old process's 10-minute stop).
 - A touch near the top of a stuck app no longer asks the app's own point what is there (that question held the runner
-  for 45 s). It decides by the status bar's clock and the picture: a banner in the picture is still waited out, and
-  anything that can't be told is still refused.
+  for 45 s). Only the status bar's clock is asked: a banner it sees is waited out as before, and otherwise the touch is
+  refused (`covered`), since nothing else can prove that no notification is there. The refusal says the app isn't
+  answering and to close it and open it again (`close_app`, then `open_app`). Touches lower down go as usual.
 - `wait` waits. On an app that wasn't answering it answered `not_answering` at once without waiting; now it waits the
   time asked, then checks once.
 - The watchdog no longer says "the phone has gone ... (unplugged?)" while the phone still answers over its own channel:

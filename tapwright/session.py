@@ -1069,6 +1069,11 @@ COVERED_SLOW = ("covered: what is at the top of the screen can't be told right n
                 "answer, so nothing was touched; try again in a moment, or aim lower. If a notification is there and "
                 "stays, a quick swipe from it up off the top edge sends it away (swipe {x0: 215, y0: 70, x1: 215, "
                 "y1: 2}).")
+# (2.1.2, the lead on review M1: option a) the app in front is taken as stuck (Session.app_stuck): a touch in the top
+# zone is refused, no question asked at its point (one held the runner 45 s) and no picture taken as proof
+COVERED_STUCK = ("covered: what is at the top of the screen can't be told, because the app in front isn't answering (its "
+                 "accessibility is stuck), so nothing was touched; waiting doesn't restore it. close_app it, then "
+                 "open_app it, or aim lower.")
 # (round G) the hit test couldn't say what is at the top of the screen, though the route names the app
 COVERED_UNSURE = ("covered: can't tell whether a notification is over the top of the screen (the phone's runner didn't "
                   "answer what is there), so nothing was touched; aim at an element (by ref, id or label), or lower.")
@@ -1398,9 +1403,6 @@ class Session:
         # it (the front route, a read's root). Kept through reconnects: they are facts about the app's process
         self.stuck_marks: dict[str, StuckMark] = {}
         self.app_pids: dict[str, int] = {}
-        # (2.1.2) set by the daemon: does the stream's newest fresh frame show a banner's plate (None: can't tell)? A
-        # stuck app's banner check decides by it instead of a hit question at the app's own point
-        self.picture_layer: Callable[[], Awaitable[bool | None]] | None = None
 
     async def ensure(self) -> None:
         """Connect, mount and start WebDriverAgent when needed. Once there is a session this is
@@ -2923,6 +2925,7 @@ class Session:
         and would land late (M2): no clear then, slow."""
         self.sheet_over = None  # (round N: another app's sheet over the screen, as this check found it; round O, RN-L1)
         self.sheet_frame = None  # (2.0.4 part 3, H1: that sheet's frame as the hit test answered it)
+        self.banner_stuck = None  # (2.1.2: slow because the app is taken as stuck: COVERED_STUCK, the way out said)
         if HIT_CHECK == "0" or self.tw_version < 6:
             return BANNER_UNASKED
         point = self._portrait_point(at)
@@ -2962,13 +2965,16 @@ class Session:
                     self._banner_real = True
                     return BANNER_OVER
                 holds = frame if said == "holds" else None
-                stuck = getattr(self, "app_stuck", None)  # (a stand-in session that borrows this method may lack it)
-                if holds is not None and callable(stuck) and stuck(app) is not None:
-                    # (2.1.2) an app taken as stuck: the point's question would go into its stalled accessibility and
-                    # hold the runner (phone 2026-12-03: 44.6 s after one such question, given up at 12 s). Decided by
-                    # the clock's prompt answer (SpringBoard's status bar: nothing reaches over it) and the picture (an
-                    # ordinary banner below the status bar: its plate); anything else that can't be told is slow
-                    return await self._banner_stuck(where, holds, t_w, hands)
+            stuck = getattr(self, "app_stuck", None)  # (a stand-in session that borrows this method may lack it)
+            if app is not None and callable(stuck) and stuck(app) is not None:
+                # (2.1.2, the lead on review M1: option a) an app taken as stuck: the point's question would go into its
+                # stalled accessibility and hold the runner (phone 2026-12-03: 44.6 s after one such question, given up
+                # at 12 s), and nothing else proves an ordinary banner below the status bar absent (the clock can't see
+                # one; a picture's plate was only ever an added cut). Slow, as when the point couldn't answer before
+                # 2.1.2: refused, with the way out (COVERED_STUCK)
+                trace.note("banner_slow", {**where, "stuck": True})
+                self.banner_stuck = app
+                return BANNER_SLOW
             kind, value, took = await self._hit_once(point, deadline, where)
             if kind in ("silent", "quiet"):
                 return BANNER_SLOW
@@ -3071,29 +3077,6 @@ class Session:
             if said == BANNER_OVER:
                 self._banner_real = True
             return said
-
-    async def _banner_stuck(self, where: dict, holds: list, t_w: float, hands: bool) -> str:
-        """(2.1.2) _banner_at for an app taken as stuck, once SpringBoard's status bar answered at the clock: no question at
-        the app's own point. Over when the picture shows a banner's plate (waited out, as any banner); clear only by the
-        hands, with the clock's answer prompt and a fresh picture showing none; else slow (refused, as a slow point was:
-        the runner's own touch goes through XCTest into the stalled app, and nothing proves the top free)."""
-        if t_w >= HIT_WITNESS_PROMPT or not hands:
-            trace.note("banner_slow", {**where, "stuck": True, "hands": hands, "ms": round(t_w * 1000)})
-            return BANNER_SLOW
-        look = getattr(self, "picture_layer", None)
-        try:
-            layer = await look() if callable(look) else None
-        except Exception:  # noqa: BLE001 - a picture that can't be judged proves nothing
-            layer = None
-        if layer is True:
-            trace.note("banner_plate", {**where, "stuck": True})
-            self._banner_real = True
-            return BANNER_OVER
-        if layer is None:
-            trace.note("banner_slow", {**where, "stuck": True, "picture": None})
-            return BANNER_SLOW
-        trace.note("banner_witness", {**where, "frame": holds, "stuck": True, "ms": round(t_w * 1000)})
-        return BANNER_CLEAR
 
     async def _hit_once(self, xy: tuple[float, float], deadline: float, where: dict,
                         wait: float | None = None, sets_quiet: bool = True) -> "tuple[str, object, float]":
@@ -3569,7 +3552,9 @@ class Session:
                         now = await hold()
                         continue
                     elif said == BANNER_SLOW:
-                        raise Refused("not_actionable", COVERED_SLOW)  # (round I: an element too, review RH M2)
+                        # (round I: an element too, review RH M2; 2.1.2, review M1: a stuck app's, with the way out)
+                        raise Refused("not_actionable", COVERED_STUCK if getattr(self, "banner_stuck", None)
+                                      else COVERED_SLOW)
                     elif said == BANNER_UNSURE and (not rules.element or (
                             (sheet := getattr(self, "sheet_over", None))
                             and not (sheet == rules.sheet_read and self._sheets_own(rules)))):

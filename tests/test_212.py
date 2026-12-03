@@ -401,41 +401,87 @@ def slow_state(monkeypatch):
 
 
 # ---- 5: a stuck app's banner check asks no hit question at the app's own point ----
+# (round 3, the lead on review M1: option a) a touch in the top zone of a stuck app is refused, with the way out; no touch
+# there goes by the clock and a picture alone
 
-@pytest.mark.parametrize("picture, hands, verdict", [
-    (False, True, "clear"),   # SpringBoard's status bar answered at once, and the picture shows no banner's plate
-    (True, True, "over"),     # a banner's plate in the picture: waited out, as any banner (privacy holds)
-    (None, True, "slow"),     # no fresh picture: it can't be told, refused as a slow check was
-    (False, False, "slow"),   # the runner's own touch would go through XCTest into the stalled app
-])
-def test_a_stuck_apps_banner_check_asks_only_the_clock(picture, hands, verdict):
+@pytest.mark.parametrize("hands", [True, False])
+def test_a_stuck_apps_top_touch_is_slow_with_only_the_clock_asked(hands):
     """Phone 2026-12-03: a tap at (180, 73) on the stuck app: the banner gate asked the clock (27 ms), then the app's own
     point; that question went into the stalled app and held the runner 44.6 s (given up at 12 s, not_answering). On an
-    app taken as stuck, only the clock is asked; the picture says whether a banner is there."""
+    app taken as stuck, only the clock is asked, and the touch is slow (refused), by the hands too: the clock's prompt
+    answer can't see an ordinary banner below the status bar."""
     import time
 
     from test_round_k_203 import status_bar
     from test_round_m_203 import NOTHING, _session
 
     shop = "com.example.shop"
-    pictures = []
-
-    async def layer():
-        pictures.append(1)
-        return picture
 
     async def go():
         s = _session(lambda n, path, dev: (0.02, status_bar()) if "x=66.00" in path else (0.31, NOTHING))
         s.tw_version = 16
         s._busy_cut(shop, 2353)
         s._busy_cut(shop, 2353)
-        s.picture_layer = layer
-        said = await s.banner_at((180.0, 73.0), shop, hands=hands)
-        assert said == {"clear": session_module.BANNER_CLEAR, "over": session_module.BANNER_OVER,
-                        "slow": session_module.BANNER_SLOW}[verdict]
+        assert await s.banner_at((180.0, 73.0), shop, hands=hands) == session_module.BANNER_SLOW
         assert len(s.device.asked) == 1  # the clock alone: nothing asked at the app's own point
+        assert s.banner_stuck == shop
         assert getattr(s, "_held_until", 0.0) <= time.monotonic()  # (the runner isn't held by it)
-        assert pictures == ([1] if hands else [])
+    run(go)
+
+
+def test_a_stuck_apps_touch_in_the_status_bar_asks_nothing():
+    from test_round_m_203 import _session
+
+    def script(n, path, dev):
+        raise AssertionError(f"asked {path}")
+
+    async def go():
+        s = _session(script)
+        s.tw_version = 16
+        s._busy_cut("com.example.shop", 2353)
+        s._busy_cut("com.example.shop", 2353)
+        assert await s.banner_at((300.0, 20.0), "com.example.shop", hands=True) == session_module.BANNER_SLOW
+        assert s.device.asked == []
+    run(go)
+
+
+def test_a_stuck_apps_banner_over_the_status_bar_is_still_over():
+    """A timer's or a call's banner the clock sees is waited out, as on any app (privacy: a layer is never just slow)."""
+    from test_round_i_203 import hit_of
+    from test_round_m_203 import _session
+
+    banner = hit_of(session_module.SPRINGBOARD, [8, 8, 414, 90])
+
+    async def go():
+        s = _session(lambda n, path, dev: (0.02, banner))
+        s.tw_version = 16
+        s._busy_cut("com.example.shop", 2353)
+        s._busy_cut("com.example.shop", 2353)
+        assert await s.banner_at((180.0, 73.0), "com.example.shop", hands=True) == session_module.BANNER_OVER
+        assert len(s.device.asked) == 1
+    run(go)
+
+
+@pytest.mark.parametrize("hands", [True, False])
+def test_a_stuck_apps_top_touch_is_refused_with_the_way_out(hands):
+    """The gate: refused not_actionable with COVERED_STUCK (close_app, then open_app), nothing touched, the clock alone
+    asked; a touch lower down on the same app goes as before."""
+    from test_round_k_203 import WITNESS
+    from test_touch_other_app_203 import SHOP, unread
+
+    async def go():
+        s = unread()
+        s.by_hands = hands
+        s.touch_rules = session_module.TouchRules(session_module.Front(session_module.FRONT_APP, SHOP[1]))
+        s.app_stuck = lambda bundle: object() if bundle == SHOP[1] else None
+        with pytest.raises(Refused) as e:
+            await s._goes("tap", 60, (215.0, 120.0))
+        assert e.value.code == "not_actionable" and str(e.value) == session_module.COVERED_STUCK
+        assert "close_app it, then open_app it" in str(e.value)
+        assert s.sent == [] and s.hit_questions == [WITNESS]
+        s.hit_questions.clear()
+        await s._goes("tap", 60, (215.0, 600.0))
+        assert s.sent == [("tap", (215.0, 600.0))] and s.hit_questions == []
     run(go)
 
 
