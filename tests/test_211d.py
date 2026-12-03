@@ -134,3 +134,55 @@ def test_a_silent_full_read_of_an_unknown_app_answers_cut_and_sends_no_read_behi
         assert tree.tier == "root" and "long budget got no answer" in s.last_why, s.last_why
         assert "None" not in s.last_why
     run(go)
+
+
+# ---- a toggle to off is never doubted by a frame of the knob still sliding ----
+
+def test_a_toggle_to_off_is_not_said_on_from_a_frame_of_the_knob_still_sliding():
+    """CodeRabbit, PR #33: the tree says the new value at once and the toggle answers then, while the knob still slides:
+    a frame early in the slide still shows the track green, and the answer said "the picture shows it on"."""
+    import io
+    from PIL import Image
+    from fakes import FrameFeeder
+    from test_daemon import looked
+    from tapwright import ui
+
+    def picture(green: bool) -> bytes:
+        img = Image.new("RGB", (400, 800), (255, 255, 255))
+        if green:
+            img.paste((52, 199, 89), (300, 100, 360, 130))
+        out = io.BytesIO()
+        img.save(out, "JPEG", quality=95)
+        return out.getvalue()
+
+    def switch(on: bool) -> ui.Element:
+        return ui.Element("e1", "switch", "AI label", value="1" if on else "0", rect=(300, 100, 60, 30), checked=on,
+                          actions=("toggle",), type="Switch")
+
+    async def go():
+        d = make()
+        stop, task = await started(d)
+        await looked(d, [switch(True)])
+        feeder = FrameFeeder(d.hub)
+        real, slides = d.session.tap, []
+
+        async def tap(target, hold_ms=60):
+            d.session.tree = [switch(False)]  # the value says off at once
+
+            async def slide():
+                await asyncio.sleep(0.25)  # the knob's slide: the track green for its first part
+                feeder.then = picture(False)
+            slides.append(asyncio.create_task(slide()))
+            said = await real(target, hold_ms)
+            await asyncio.sleep(0.06)  # (the touch's hold, as on the phone: frames come during it)
+            return said
+        d.session.tap = tap
+        feeder.start(then=picture(True))
+        await asyncio.sleep(0.05)
+        r = await d.run_tool("a", "toggle", {"target": {"ref": "e1"}})
+        first = r["text"].splitlines()[0]
+        assert "checked=false" in first and "picture shows it on" not in first, first
+        await asyncio.gather(*slides)
+        await feeder.stop()
+        await finish(stop, task)
+    run(go)

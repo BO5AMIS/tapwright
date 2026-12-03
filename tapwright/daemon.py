@@ -309,6 +309,11 @@ OWN_BOX_PAD = -10.0
 # (2.1.1 round 3, review M1) seconds before a touch in which a change of the screen elsewhere shows it was changing on its
 # own (a timer ticking once a second ticks within it): then the touched box alike after the touch is a miss (_moved_around)
 MOVED_BEFORE = 1.5
+# (2.1.1, CodeRabbit PR #33) a toggle answers as soon as the tree reads the switch flipped, while its knob still slides:
+# green in the picture is believed only from a frame that came SWITCH_SLIDE after the touch (UISwitch's slide takes about
+# 0.3 s) with the switch's box alike in the frame before it, waited for SWITCH_REST_WAIT at most (then nothing is said)
+SWITCH_SLIDE = 0.4
+SWITCH_REST_WAIT = 0.8
 KEYS_GONE_WAIT = 0.6  # (2.1.1) seconds from the keyboard's going a swipe or scroll may wait for it to have gone
 KEYS_GONE_STILL = 0.15  # (2.1.1) ... ending sooner once the stream shows the screen still this long
 # (2.0.4, the drivers: a selection's checkmark showed after the 1.5 s) an element touch that changed nothing has the
@@ -8548,11 +8553,30 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if (frame is None or self.hub.now_ms() - frame.at > FRESH_FRAME * 1000 or not self._after_touch(frame)
                 or getattr(frame, "picture", None) is not None):
             return None
+        if await self._green_at(frame, switch.rect) is not True:
+            return None  # (most toggles: no wait)
+        # (CodeRabbit, PR #33) green, but the knob may still be sliding to off: the tree said the new value at once. Only
+        # a frame from after the slide, the switch's box at rest, is believed
+        touched, prev = self._touch_mono, frame
+        until = time.monotonic() + SWITCH_REST_WAIT
+        while (left := until - time.monotonic()) > 0:
+            nxt = await self.hub.next_after(prev.seq, timeout=left)
+            if nxt is None or getattr(nxt, "picture", None) is not None:
+                return None
+            arrived = getattr(nxt, "arrived", None)
+            late = touched is None or (isinstance(arrived, float) and arrived >= touched + SWITCH_SLIDE)
+            if late and self._after_touch(nxt) and self._alike_at(prev, nxt, switch.rect, 0.0) is True:
+                return "the picture shows it on (green)" if await self._green_at(nxt, switch.rect) is True else None
+            prev = nxt
+        return None
+
+    async def _green_at(self, frame: Frame, rect: "tuple[float, float, float, float]") -> bool | None:
+        """(2.1.1) switchlook.is_on for `rect` in a stream frame; None when it can't be decoded."""
         try:
             img = await asyncio.to_thread(switchlook.decode, frame.jpeg, self.session.screen)
         except Exception:  # noqa: BLE001 - no picture, no word
             return None
-        return "the picture shows it on (green)" if switchlook.is_on(img, switch.rect) is True else None
+        return switchlook.is_on(img, rect)
 
     async def _changed_by(self, since: Frame, until: float) -> bool:
         """(2.0.4 last review M2) Does a fresh frame unlike `since` come by `until` (time.monotonic), or the one frame
