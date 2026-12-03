@@ -2448,7 +2448,7 @@ class Session:
         hit = ui.resolve(self.items, target)
         if isinstance(hit, tuple):
             return hit[0], hit[1], f"({round(hit[0])}, {round(hit[1])})"
-        cx, cy = hit.center
+        cx, cy = ui.touch_point(hit, self.screen)  # (2.1.1: a tab-bar item at its icon)
         return cx, cy, hit.line(actions=False)
 
     # ---- acting ----

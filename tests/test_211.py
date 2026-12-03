@@ -121,3 +121,33 @@ def test_an_answers_picture_is_never_a_frame_from_before_the_touch():
         await feeder.stop()
         await finish(stop, task)
     run(go)
+
+
+# ---- 2: a tab-bar item is touched at its icon ----
+
+def _el(ref, role, rect, label="Content", type_="Button"):
+    from tapwright import ui
+    return ui.Element(ref, role, label, rect=rect, actions=("tap",), type=type_)
+
+
+def test_an_element_touch_on_a_tab_bar_item_aims_at_its_icon_not_its_centre():
+    """Phone 2026-11-30: a video app's bottom tab (frame y 843-918 on a 932 pt screen) ignored taps at its centre (y 880)
+    and at its label (y 887); a tap at the icon (y 852-862) worked. A second app's Profile tab the same."""
+    from tapwright import session as session_module
+    from tapwright import ui
+    s = session_module.Session(object())
+    s.screen = (430.0, 932.0)
+    tab = _el("e1", "tab", (90.0, 843.0, 78.0, 75.0))
+    bottom = _el("e2", "button", (300.0, 843.0, 78.0, 75.0))  # (no TabBar in the tree: it reaches the strip)
+    middle = _el("e3", "button", (20.0, 400.0, 200.0, 44.0))
+    tall = _el("e4", "scroll", (0.0, 100.0, 430.0, 832.0), "List", "ScrollView")
+    s.items = [tab, bottom, middle, tall]
+    x, y, _ = s._target(ui.Target(ref="e1"))
+    assert (x, y) == (129.0, 843.0 + 75.0 * 0.25) and 852 <= y <= 862
+    assert s._target(ui.Target(ref="e2"))[:2] == (339.0, 861.75)
+    assert s._target(ui.Target(ref="e3"))[:2] == middle.center
+    assert s._target(ui.Target(ref="e4"))[:2] == tall.center
+    short = _el("e5", "tab", (0.0, 834.0, 86.0, 49.0))  # (a classic 49 pt item above the strip: still its icon)
+    assert ui.touch_point(short, s.screen) == (43.0, 834.0 + 49.0 * 0.25)
+    big = _el("e6", "tab", (0.0, 800.0, 86.0, 132.0))
+    assert ui.touch_point(big, s.screen)[1] == 800.0 + ui.TAB_AIM_MAX

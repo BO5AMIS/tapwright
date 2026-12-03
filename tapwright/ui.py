@@ -1943,6 +1943,30 @@ def one_thing(hits: list[Element]) -> Element | None:
     return named[-1]
 
 
+# (2.1.1) The home indicator's strip at the bottom of the screen (points). A tab bar's item reaches into it, and its
+# centre lands on the label or below it: two apps ignored taps there (frame y 843-918 on a 932 pt screen: taps at y 870
+# and 887 did nothing, y 852-862, the icon, worked; phone 2026-11-30).
+HOME_ZONE = 34.0
+TAB_AIM = 0.25  # an element touch on a tab-bar item aims this far down its frame (the icon), not at its centre
+TAB_AIM_MAX = 20.0  # ... at most this many points below its top
+TAB_TALL = 100.0  # an element taller than this that reaches the strip is no tab item: its centre, as before
+
+
+def touch_point(el: Element, screen: tuple[float, float] | None = None) -> tuple[float, float]:
+    """(2.1.1) Where an element touch lands: its centre, except on a tab-bar item (a `tab`, or an element no taller than
+    TAB_TALL whose frame reaches into the home indicator's strip, the bottom HOME_ZONE points): there the upper part of
+    its frame, where the icon is (TAB_AIM of its height, at most TAB_AIM_MAX points below its top)."""
+    cx, cy = el.center
+    if el.height <= 0:
+        return cx, cy
+    bottom = screen[1] if screen and len(screen) > 1 and screen[1] else None
+    tab = el.role == "tab" or (bottom is not None and el.height <= TAB_TALL and el.y + el.height > bottom - HOME_ZONE
+                               and el.y < bottom - HOME_ZONE)
+    if not tab:
+        return cx, cy
+    return cx, min(cy, el.y + min(el.height * TAB_AIM, TAB_AIM_MAX))
+
+
 def resolve(items: list[Element], target: Target) -> Element | tuple[float, float]:
     """The element a target names on the agent's list, or its point (a touch at x, y hits whatever
     is there, so a point never becomes an element). Several matches without an `index` are
