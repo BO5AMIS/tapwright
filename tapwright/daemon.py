@@ -8722,7 +8722,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if not ocr.available():
             return TextRead.of([]), (f"{failed}, and " if failed else "no text read from the picture: ") + ocr.INSTALL
         frame, asked, at_read = self.hub.latest, self.hub.mono(), self._frame_at_read()
-        if frame is not None and self.hub.now_ms() - frame.at <= FRESH_FRAME * 1000:
+        # (2.1.1 round 3, review L3) never a frame from before the last touch, as for an answer's picture (_after_touch)
+        if frame is not None and self.hub.now_ms() - frame.at <= FRESH_FRAME * 1000 and self._after_touch(frame):
             if self.frame_private(frame):
                 raise Refused("busy", UNLOCK_BUSY)
             picture = await jpeg_of(frame)
@@ -11704,16 +11705,19 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if a.get("force"):
             # `force` skips the checks above and the hit test, never the policy
             _, _, said = await self._last_checks(tool, a, found, hit=False)
-            await self._hosted_proof(found, found.center)  # (`force` never touches a place that isn't known)
-            self._dry(a, f"Would {word} {_brief(found)} at {round(found.center[0])},{round(found.center[1])}.{said}")
+            # (2.1.1 round 3, review L1) the proof and the dry run name the point the touch goes to (Session._target:
+            # a tab-bar item's icon, else the centre)
+            at = ui.touch_point(found, s.screen)
+            await self._hosted_proof(found, at)  # (`force` never touches a place that isn't known)
+            self._dry(a, f"Would {word} {_brief(found)} at {round(at[0])},{round(at[1])}.{said}")
             self._touching(found)
-            done = Noted(ui.without_place(await self._press(target, hold_ms)))  # at its centre, whatever is drawn there
+            done = Noted(ui.without_place(await self._press(target, hold_ms)))  # there, whatever is drawn over it
             done.note = self._forced(view, found)
             return done
         self._guard(view, found)
 
         found, point, said = await self._last_checks(tool, a, found, aim=self._touch_point)
-        at = point or found.center
+        at = point or ui.touch_point(found, s.screen)  # (review L1: where the touch goes)
         await self._hosted_proof(found, at)
         self._dry(a, f"Would {word} {_brief(found)} at {round(at[0])},{round(at[1])}.{said}")
         self._touching(found)
@@ -11791,13 +11795,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if action == "cancel":
             name = name or "Cancel"
         await self._last_checks("alert", a, None, hit=False)  # (first: a dry run meets the same gate, review R180 L5)
-        self._dry(a, f"Would {action} alert" + (f" using {name!r}." if name else "."))
         # (2.1.1) a system pill or a banner over the top of the screen (a timer's, a call's, an alarm's: the hit test at
         # the status bar's clock gives its frame) is no alert, and WebDriverAgent's alert route hangs under it (phone
         # 2026-11-30: `alert text` under a ringing timer's pill took 35 s and dropped the connection): no alert route is
-        # asked, the answer says what is there
+        # asked, the answer says what is there. (Round 3, review L2) before the dry run: it answers as the real call would
         if (over := await self._pill_over()) is not None:
             raise Refused("not_found", NO_ALERT_UNDER_PILL.format(frame=over))
+        self._dry(a, f"Would {action} alert" + (f" using {name!r}." if name else "."))
         if name is not None:
             return await self.session.alert(action, name=name)
         return await self.session.alert(action)
@@ -11921,11 +11925,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         found = checked if checked is not None else found
         if not force:
             point, shown = aimed, self._touch_point(found)
-        at = point or found.center
+        at = point or ui.touch_point(found, self.session.screen)  # (review L1: where Session._target touches it)
         await self._hosted_proof(found, at)
         self._dry(a, f"Would toggle {_brief(found)} at {round(at[0])},{round(at[1])}.{said}")
         self._touching(found)
-        spot = point or found.center
+        spot = at
         track = self._track(found, spot)
         # (PF3: the picture before, for its verdict)
         was_on = switchlook.is_on(await self._color_picture(), track) if read_once else None
@@ -13267,6 +13271,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 source = await self._phone_picture(width)
                 if self.unlocked_since(asked):
                     raise Refused("busy", UNLOCK_BUSY)
+                if veil is not None and (veil.spare or veil.shown):
+                    # (2.1.1 round 3, review L4) a picture taken now, not the one the layer was judged on: its spared
+                    # boxes were that picture's, so the band is painted whole (as PF2d for an older answer's layer)
+                    veil = dataclasses.replace(veil, spare=(), shown=())
             boxes = [(e.ref, *e.rect) for e in view.items if e.actions] if labels else None
             if veil is None:
                 # (PF2e, review PF2d L12) a picture no text was judged for, with no sign standing: a banner's plate in

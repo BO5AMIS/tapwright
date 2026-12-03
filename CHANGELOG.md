@@ -13,15 +13,18 @@ Fixes from real use of 2.1.0. Runner 15 as before.
 - A tab bar's item is touched at its icon. Two apps ignored taps at the middle of a bottom tab (its label, low in the
   home indicator's strip) and took them at its icon. A touch on a tab-bar item, or on any element up to 100 pt tall that
   reaches into the bottom 34 pt, now goes a quarter of the way down its frame (at most 20 pt below its top). A point
-  `{x, y}` goes where you say.
+  `{x, y}` goes where you say. A dry run names the point the touch would go to.
 - A touch connection that reaches nothing is found sooner. After the cable was reseated, every tap was acknowledged
   and did nothing, and on a map with a ticking timer the safeguard never counted them, because the screen kept
   changing. Now every connect (the start, and each reconnect) opens the touch connection anew, and its first touch at an
   element that changes nothing opens it again at once. And an element touch is judged by its own box: changed there, it
-  landed; the same in every picture after it, it didn't, whatever the rest of the screen does.
+  landed. The same in every picture after it is a miss when the screen was already changing before the touch (a ticking
+  timer) or never stood still after it. On a screen that stood still, a change elsewhere that then stands (a count
+  beside a "+" with no press feedback, a keyboard coming up for a field) still counts as landed.
 - `alert` under a system pill no longer hangs. `alert text` while a ringing timer's pill was up took 35 s and dropped the
   connection. When the hit test at the status bar's clock finds a pill or banner there (a timer's, a call's, an
-  alarm's), `alert` answers `not_found` at once, saying what is there, and asks nothing else. The alert routes are waited
+  alarm's), `alert` answers `not_found` at once, saying what is there, and asks nothing else (a dry run answers the
+  same). The alert routes are waited
   for 5 s at most and asked once: their silence is a `timeout`, not a dropped line.
 - `toggle` checks its verdict. A switch whose value says its state in words (`On`, `Checked`) reads so. When its label or
   its row says the other state (`Checked`), or the picture shows it green while its value says off, the answer says both

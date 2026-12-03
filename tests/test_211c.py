@@ -210,3 +210,46 @@ def test_the_local_text_reading_never_reads_a_frame_from_before_the_touch(monkey
         assert read[-1] == stream
         await finish(stop, task)
     run(go)
+
+
+# ---- L4: a phone picture swapped in for the frame the answer's layer was judged on ----
+
+def test_a_phone_picture_sent_instead_of_the_judged_one_paints_the_layers_band_whole(monkeypatch):
+    """Review L4: the answer's layer (its spared boxes: lines proven the app's own on the picture it was judged on) on
+    the phone's own picture, taken later because the read's frame came before the touch: an older layer on a newer
+    picture, painted whole, as PF2d does for an older answer's layer."""
+    from types import SimpleNamespace
+    from tapwright import veil as veillib
+    masked = []
+
+    def mask(source, screen, veil):
+        masked.append(veil)
+        return source
+    monkeypatch.setattr(veillib, "mask", mask)
+
+    async def go():
+        s = PictureSession()
+        s.screen = (430.0, 932.0)
+        d = make(s)
+        stop, task = await started(d)
+        s.screen = (430.0, 932.0)
+        phone = _frame_jpeg(80, 150)
+
+        async def picture(width=None, queued=True):
+            return phone
+        d._phone_picture = picture
+        judged = veillib.Veil((0.0, 0.0, 430.0, 60.0), "test", spare=((20.0, 10.0, 100.0, 30.0),))
+        frame = d.hub.publish(_frame_jpeg(80, 200))
+        view = SimpleNamespace(picture=None, read_frame=frame, items=[], layer_kept=None)
+        tok = daemon_module._ANSWER_VEIL.set({"veil": judged})
+        try:
+            await d._add_shot({"text": ""}, view, (300, False))
+            assert masked[-1] is judged  # (the frame it was judged with is sent)
+            d._touch_mono = d.hub.mono() + 0.001  # that frame now came before the last touch
+            answer = await d._add_shot({"text": ""}, view, (300, False))
+        finally:
+            daemon_module._ANSWER_VEIL.reset(tok)
+        assert "image" in answer, answer["text"]
+        assert masked[-1].spare == () and masked[-1].box == judged.box
+        await finish(stop, task)
+    run(go)
