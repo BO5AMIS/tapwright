@@ -2215,6 +2215,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         self._bonus_off: dict[str, tuple[float, float]] = {}
         self._late: LateTree | None = None
         self._touch_mono: float | None = None  # (2.1.1) the hub's monotonic time as the last touch went out
+        # (2.1.1 round 3) the hub's monotonic time when an action's settle last ended on a still screen: a change before
+        # it was that action's own, not the screen changing by itself (_moved_around)
+        self._still_mono: float | None = None
         self._keys_gone_at: float | None = None  # (2.1.1) time.monotonic() when the keyboard began to go (_keys_gone_wait)
         # (PF2d) the late tree's elements, parsed once: (the LateTree, its (words, rect) pairs)
         self._late_words: "tuple[LateTree, tuple] | None" = None
@@ -6158,6 +6161,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if (doubt := await self._judge_hands(name, box.get("began"), done, target, box.get("hands"),
                                              still_before=bool(box.get("still_before")), since=mark[1])) is not None:
             notes = [*notes, doubt]
+        if done.still:
+            self._still_mono = self.hub.mono()  # (after the verdict: it judges by the action before this one)
         if done.capped:
             notes = [*notes, NOTE_CAPPED.format(cap=settle)]
         if not done.changed and box.get("moving"):
@@ -8486,11 +8491,15 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         """(2.1.1 round 3, review M1) Was the screen changing around a touch on its own: a kept frame of the last
         MOVED_BEFORE seconds before `since` (the frame as the touch went out) unlike it (a ticking timer, a map), or the
         last two frames after it unlike each other (it never stood still)? False when the frames say neither, or can't
-        say it (no history before the touch)."""
+        say it (no history before the touch). Frames from before the last action's settle ended still (_still_mono) show
+        that action's own change (a `run` of "+" taps), not the screen changing by itself: they don't count."""
         frames = self.hub.recent()
         upto = next((t for t, f in frames if f.seq == since.seq), None)
         if upto is not None:
-            before = [f for t, f in frames if f.seq < since.seq and t >= upto - MOVED_BEFORE]
+            start = upto - MOVED_BEFORE
+            if self._still_mono is not None and self._still_mono < upto:
+                start = max(start, self._still_mono)
+            before = [f for t, f in frames if f.seq < since.seq and t >= start]
             if any(not self._alike(f, since) for f in reversed(before)):  # (newest first: a change ends the look)
                 return True
         after = [f for _, f in frames if f.seq > since.seq]

@@ -108,6 +108,42 @@ def test_a_tap_whose_screen_never_stood_still_after_it_is_judged_by_its_own_box(
     run(go)
 
 
+
+def test_a_change_the_last_action_made_and_that_stood_still_is_not_a_screen_changing_on_its_own():
+    """A `run` of "+" taps on three products: the last tap's own change (its count) came within MOVED_BEFORE of this touch,
+    but that action's settle saw the screen stand still after it. Only a change after that counts as the screen changing
+    on its own; this tap, whose count changed beside it, landed."""
+    from test_hands_doubt_200 import Judge
+    from fakes import button
+
+    async def go():
+        s = PictureSession()
+        s.screen = (430.0, 932.0)
+        d = make(s)
+        stop, task = await started(d)
+        s.screen = (430.0, 932.0)
+        judge = d.session.hands = Judge()
+        d.session.hands_at = 11.0
+        rect = (100.0, 800.0, 100.0, 100.0)
+        s.items = [button("e1", "Add one", "plus", rect=rect)]
+        d.hub.publish(_frame_jpeg(80, 250))  # (the last tap's count changing)
+        for _ in range(3):
+            d.hub.publish(_frame_jpeg(80, 200))  # ... and standing: that action's settle ended still
+        d._still_mono = d.hub.mono()
+        await asyncio.sleep(0.01)
+        for _ in range(2):
+            d.hub.publish(_frame_jpeg(80, 200))
+        before = d.hub.latest
+        d._touch_mono = d.hub.mono()
+        for _ in range(4):
+            d.hub.publish(_frame_jpeg(80, 150))
+        settled = daemon_module.Settled(0.4, True, False, True)
+        await d._judge_hands("tap", 10.0, settled, daemon_module.ui.Target(id="plus"), (d.session.hands_at, None),
+                             since=before)
+        assert judge.heard == [(True, ("tap", "id", "plus", 0))], judge.heard
+        await finish(stop, task)
+    run(go)
+
 # ---- L1: the dry run (and the hosted proof) name the point the touch goes to ----
 
 @pytest.mark.parametrize("force", [False, True])
