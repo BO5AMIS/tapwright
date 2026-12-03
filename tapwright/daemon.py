@@ -3005,7 +3005,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return False
         try:
             await asyncio.wait_for(ask(), CHANNEL_ASK)
-        except Exception:
+        except Exception:  # noqa: BLE001 - any failure (no answer in time, a dropped tunnel, an error): it can't be told
             return False
         return True
 

@@ -404,7 +404,7 @@ def test_a_new_process_of_the_app_ends_its_stuck_mark(slow_state):
     from test_slow_readable_203 import SHOP
 
     async def go():
-        stream, s, runner = await _stuck_shop()()
+        _stream, s, _runner = await _stuck_shop()()
         s.see_pid(SHOP, 7)
         assert s.app_stuck(SHOP) is not None  # (the same process)
         s.see_pid("com.example.other", 8)
