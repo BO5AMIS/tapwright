@@ -5960,6 +5960,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     box["hands"] = (getattr(self.session, "hands_at", None),
                                     getattr(self.session, "hands_connection", None))
                     self.session.touch_hook, self.session.banner_guard = None, False
+                    self.session.sent_hook = None  # (CodeRabbit, PR #33: no later touch, a person's included, takes it)
                     found = getattr(self.session, "found_front", None)
                     if isinstance(found, session_module.Front):  # (review RP2 M2: the system the agent saw has gone)
                         view.seen_front = found
@@ -11348,14 +11349,15 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             await wait()
             return
         kept = (s.touch_hook, s.banner_guard, s.front_apps, getattr(s, "before_input", None),
-                getattr(s, "execution_guard", None), getattr(s, "touch_rules", None))
+                getattr(s, "execution_guard", None), getattr(s, "touch_rules", None), getattr(s, "sent_hook", None))
         s.touch_hook, s.banner_guard, s.front_apps, s.before_input, s.execution_guard = None, False, None, None, None
-        s.touch_rules = None
+        s.touch_rules = s.sent_hook = None  # (CodeRabbit, PR #33: a person's touch while aside takes no agent's moment)
         try:
             await self.control.aside(wait)
         finally:
             if self.control.holds_turn():  # (when the turn wasn't taken back, another action may hold it now)
-                s.touch_hook, s.banner_guard, s.front_apps, s.before_input, s.execution_guard, s.touch_rules = kept
+                (s.touch_hook, s.banner_guard, s.front_apps, s.before_input, s.execution_guard, s.touch_rules,
+                 s.sent_hook) = kept
 
 
     def dialog_channel(self, client_id: str) -> dialog.Channel:

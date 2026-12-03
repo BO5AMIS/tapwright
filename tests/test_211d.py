@@ -190,13 +190,31 @@ def test_a_toggle_to_off_is_not_said_on_from_a_frame_of_the_knob_still_sliding()
 
 # ---- (CodeRabbit, PR #33, follow-up) the moment is taken after the real gate, on the runner path ----
 
-def _gated_session(gate_refuses: bool):
+def _gated_session(gate_refuses: bool, connect: float = 0.0, guard_refuses_at_send: bool = False):
     from test_round_m_203 import _session
+    from tapwright import device as device_module
     from tapwright import session as session_module
     order: list = []
     s = _session(lambda n, path, dev: (0.0, {}))
     s.device.asked, s.device.t0, s.device.held_until, s.device.front_into_held = [], 0.0, 0.0, False
     s._gate_at = (100.0, 200.0)
+    real_http = s.device.http
+
+    async def http(method, path, payload=None, timeout=30.0):
+        # as Device.http: the connection first (it may take a while), then the last check as the bytes go out
+        await asyncio.sleep(connect)
+        if method == "POST":
+            order.append("connected")
+            await device_module.check_before_send()
+        return await real_http(method, path, payload, timeout)
+    s.device.http = http
+    sends = {"n": 0}
+
+    async def guard() -> None:
+        sends["n"] += 1
+        if guard_refuses_at_send and sends["n"] > 1:  # (the first is _timed's own; the second the device's last)
+            raise Refused("busy", "a person used the phone before delivery")
+    s.execution_guard = guard
 
     async def gate(wait: bool = True) -> None:
         order.append("gate")
@@ -212,7 +230,7 @@ def test_the_touch_moment_is_taken_after_the_gate_passed_on_the_runner_path():
     async def go():
         s, order, session_module = _gated_session(False)
         await s._timed("POST", session_module.FAST_TAP_PATH, "/session/s1/wda/tw/tap", {"x": 1, "y": 2}, 1)
-        assert order == ["gate", "sent"]
+        assert order == ["gate", "connected", "sent"]
     run(go)
 
 
@@ -232,4 +250,59 @@ def test_a_read_never_takes_the_touch_moment():
         s, order, session_module = _gated_session(False)
         await s._timed("GET", "/session/{sid}/source", "/session/s1/source", None, 1)
         assert order == []
+    run(go)
+
+def test_the_touch_moment_waits_for_a_slow_connection_and_the_last_check():
+    async def go():
+        s, order, session_module = _gated_session(False, connect=0.2)
+        loop = asyncio.get_running_loop()
+        at: dict = {}
+        s.sent_hook = lambda: (order.append("sent"), at.setdefault("t", loop.time()))
+        began = loop.time()
+        await s._timed("POST", session_module.FAST_TAP_PATH, "/session/s1/wda/tw/tap", {"x": 1, "y": 2}, 1)
+        assert order == ["gate", "connected", "sent"] and at["t"] - began >= 0.2
+    run(go)
+
+
+def test_a_touch_the_last_guard_refuses_at_send_never_takes_the_touch_moment():
+    async def go():
+        s, order, session_module = _gated_session(False, guard_refuses_at_send=True)
+        try:
+            await s._timed("POST", session_module.FAST_TAP_PATH, "/session/s1/wda/tw/tap", {"x": 1, "y": 2}, 1)
+        except Refused:
+            pass
+        assert order == ["gate", "connected"]
+    run(go)
+
+
+def test_the_sent_hook_ends_with_the_agents_turn():
+    """A person's live-view touch after an agent's action never fires that action's hook."""
+    async def go():
+        d = make()
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        await d.run_tool("a", "tap", {"target": {"id": "ok-button"}, "look": False})
+        assert getattr(d.session, "sent_hook", None) is None
+        await finish(stop, task)
+    run(go)
+
+
+def test_the_sent_hook_is_set_aside_while_the_turn_is_aside():
+    async def go():
+        d = make()
+        stop, task = await started(d)
+        seen: dict = {}
+        hook = object()
+        d.session.sent_hook = hook
+        d.session.banner_guard, d.session.before_input, d.session.execution_guard = False, None, None
+        d.session.touch_rules = None
+
+        async def wait() -> None:
+            seen["during"] = getattr(d.session, "sent_hook", None)
+
+        async def action() -> None:
+            await d._aside(wait)
+        await d.control.agent(action)
+        assert seen["during"] is None and d.session.sent_hook is hook
+        await finish(stop, task)
     run(go)

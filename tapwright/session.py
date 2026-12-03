@@ -1544,10 +1544,18 @@ class Session:
             await self._gate()  # (2.0.3) the app in front, right before the touch request goes to the runner
         if validate is not None:
             await validate(self.input_point)
-        if input_request and (sent := getattr(self, "sent_hook", None)) is not None:
-            sent()  # (CodeRabbit, PR #33) the gate, the guard and the checks have passed: the touch goes out now
+        sent = getattr(self, "sent_hook", None) if input_request else None
+
+        async def then_sent(guard=guard, sent=sent) -> None:
+            # (CodeRabbit, PR #33, follow-ups) the touch's moment is taken at the device's very last check, as the bytes
+            # go out: after any wait for a connection and after the final guard, which may still refuse the send
+            if guard is not None:
+                await guard()
+            if sent is not None:
+                sent()
+        last_check = then_sent if sent is not None else (guard if method == "POST" else None)
         pending = None if QUIET.get() else trace.request(method, path)
-        token = device_module.BEFORE_SEND.set(guard if method == "POST" else None)
+        token = device_module.BEFORE_SEND.set(last_check)
         try:
             answer = await self.device.http(method, full, payload, timeout)
         except BaseException:
