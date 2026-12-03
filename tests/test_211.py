@@ -373,3 +373,27 @@ def test_a_toggle_whose_switch_shows_green_while_its_value_says_off_says_so():
         await feeder.stop()
         await finish(stop, task)
     run(go)
+
+
+# ---- 6: a target's key at the top level ----
+
+def test_a_targets_key_at_the_top_level_is_refused_with_where_it_goes(monkeypatch):
+    """JLD lead 2026-11-30: `tap {"text": ...}` was refused only as a missing target."""
+    from tapwright import client, mcp_server, params
+    from tapwright.control import Refused
+    monkeypatch.setattr(client, "call", lambda *a, **k: pytest.fail("the daemon must not be called"))
+    out = asyncio.run(mcp_server.server.call_tool("tap", {"text": "secret-cart"}))
+    text = out.content[0].text
+    assert out.is_error and text.startswith("Error bad_params: tap takes text inside target, not beside it")
+    assert '{"target": {"text": …}}' in text and "secret-cart" not in text
+    out = asyncio.run(mcp_server.server.call_tool("long_press", {"target": {"ref": "e1"}, "label": "Row"}))
+    assert "long_press takes label inside target" in out.content[0].text
+    out = asyncio.run(mcp_server.server.call_tool("toggle", {"x": 10, "y": 20}))
+    assert "toggle takes x and y inside target" in out.content[0].text and '{"x": …, "y": …}' in out.content[0].text
+    for tool, args in (("tap", {"id": "cart"}), ("scroll", {"ref": "e2", "direction": "down"})):
+        with pytest.raises(Refused) as e:
+            params.check(tool, args)  # (the daemon's own check: a call that didn't come through the MCP server)
+        assert e.value.code == "bad_params" and "inside target" in str(e.value)
+    assert params.misplaced("type_text", {"text": "hello", "target": {"ref": "e1"}}) is None  # (its own text)
+    assert "label inside target" in params.misplaced("type_text", {"text": "hi", "label": "Name"})
+    assert params.misplaced("swipe", {"x": 1}) is None and params.misplaced("wait_for", {"text": "Done"}) is None
