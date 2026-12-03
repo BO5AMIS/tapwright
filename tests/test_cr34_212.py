@@ -97,3 +97,32 @@ def test_close_app_on_a_frozen_app_ends_its_stuck_mark():
         assert ended == ["com.example.lab"] and "com.example.lab" not in d._launched_with
         await finish(stop, task)
     run(go)
+
+
+def test_a_session_asked_again_after_an_unanswered_start_waits_for_the_heartbeat(monkeypatch):
+    """CodeRabbit 4788813364: POST /session that got no answer didn't set unanswered_at (only _call did), so the daemon's
+    second ask on the same runner (_session_again_on_runner) went straight out and queued behind the first."""
+    from tapwright.device import ConnectionLost
+    import pytest
+
+    monkeypatch.setattr(session_module, "LOCK_WAIT", 0.01)
+    monkeypatch.setattr(session_module.store, "load_state", lambda: {"runner_id": "runner"})
+    phone = Recorder()
+    original, order, silent = phone.http, [], [1]
+
+    async def http(method, path, payload=None, timeout=30.0):
+        order.append((method, path))
+        if path == "/session" and silent[0]:
+            silent[0] -= 1
+            raise ConnectionLost(f"WebDriverAgent didn't answer {method} {path} within {timeout:.0f} s")
+        return await original(method, path, payload, timeout)
+    phone.http = http
+    s = Session(phone)
+    with pytest.raises(ConnectionLost):
+        asyncio.run(s.ensure())
+    assert s.sid is None and s.unanswered_at is not None
+    order.clear()
+    asyncio.run(s.ensure())
+    assert s.sid == "S"
+    beat = order.index(("GET", "/wda/locked"))
+    assert beat < order.index(("POST", "/session"))  # the heartbeat first

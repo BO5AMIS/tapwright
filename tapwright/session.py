@@ -1428,9 +1428,16 @@ class Session:
         version = await self._probe_version()
         bounded = version is not None and version >= BOUNDED_VERSION
         wanted = {"twAXTimeout": AX_TIMEOUT} if bounded else {}
-        sid = (await self.device.http("POST", "/session", {"capabilities": {"alwaysMatch": wanted}}))["sessionId"]
-        # Asked before anything reads the app: once a read hangs behind a frozen app, nothing else gets an answer.
-        locked = (await self.device.http("GET", f"/session/{sid}/wda/locked", timeout=LOCK_WAIT)).get("value")
+        try:
+            sid = (await self.device.http("POST", "/session", {"capabilities": {"alwaysMatch": wanted}}))["sessionId"]
+            # Asked before anything reads the app: once a read hangs behind a frozen app, nothing else gets an answer.
+            locked = (await self.device.http("GET", f"/session/{sid}/wda/locked", timeout=LOCK_WAIT)).get("value")
+        except ConnectionLost as e:
+            if "didn't answer" in str(e):
+                # (CodeRabbit, PR #34) the runner may still be busy with it, as with _call's: a session asked again on
+                # the same runner waits for its heartbeat first (_free_before_session), not queued behind this one
+                self.unanswered_at = time.monotonic()
+            raise
         self.scale_by_runner = False
         try:
             screen = await self._screen_of_runner() if bounded else None
