@@ -895,7 +895,10 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
         say("Recording the live view" + (f" for {seconds:g} s" if seconds else "") + ". Press Ctrl+C to stop. "
             "It shows whatever is on the phone's screen, so use test data.")
         tell(f"to stop it and keep the file, press Ctrl+C here, or send SIGINT or SIGTERM to process {os.getpid()}"
-             + (" (or let --seconds end it)" if seconds else "") + ". A background shell with a time limit (an agent's "
+             + (" (or let --seconds end it)" if seconds else "")
+             + ("; on Windows another program stops it cleanly only with Ctrl+Break to its process group (SIGTERM and "
+                "taskkill /F end it at once)" if sys.platform == "win32" else "")
+             + ". A background shell with a time limit (an agent's "
              "command, a CI step) may end it first: give that limit more than --seconds, or run it in a terminal of its "
              f"own. If it is ended anyway, what it recorded up to about the last second stays in {path.name}.<id>.part: "
              f"`tapwright record-video --out {path} --recover` (or the next recording to {path.name}) saves it as "
