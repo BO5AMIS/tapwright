@@ -294,6 +294,11 @@ TARGET_STILL_WAIT = 0.5
 # a caret) never stands still, and every tap near one waited the whole bound and said "still moving"; the target itself
 # moving in (a button sliding up, fading in) still changes its own box
 TARGET_STILL_PAD = -2.0
+# (2.1.1) points in from a touched element's edges where the safeguard looks for its own change (_own_box_changed): the
+# stream's grey thumb is 8 times smaller than the frame (a thumb pixel is 8 frame pixels, 2.7 pt at 3x and 8 pt at 1x),
+# and _alike_at's box takes one thumb pixel more at its far edges, so a box's edge mixes in what lies around it. An
+# element under 20 pt tall or wide has nothing left to look at: it is judged as before
+OWN_BOX_PAD = -10.0
 # (2.0.4, the drivers: a selection's checkmark showed after the 1.5 s) an element touch that changed nothing has the
 # picture compared once more as its answer is made: the next frame, waited for at most this long
 LATE_CHANGE_LOOK = 0.25
@@ -2845,6 +2850,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # once per connection, so every header says @3x, not only SpringBoard's; (2.0) not asked again when the
             # session's start had it from the runner's screen route, which doesn't read the app (/wda/screen does)
             await s.read_scale(refresh=not getattr(s, "scale_by_runner", False))
+            hands = getattr(s, "hands", None)
+            if hands is not None and callable(getattr(hands, "reconnected", None)):
+                # (2.1.1) every connect, a reconnect after the line dropped as well as the start: the touch connection is
+                # opened anew and proves itself on its first certain touch (a start, too, can open one that reaches nothing)
+                await hands.reconnected()
             if (warm := getattr(s, "warm_hands", None)) is not None:
                 warm()  # (2.0) the first touch after a connect doesn't open CoreDevice HID itself
             await s.read_app_names(refresh=True)  # so the header's App: line says "Settings", not a bundle id
@@ -8367,7 +8377,18 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             point_miss = False
         if name not in HANDS_EXPECTED or target is None or not aimed:
             return None
-        if done.changed and done.still:
+        # (2.1.1) an element touch is judged by its target's own box: did the picture there change after the touch (a
+        # highlight, the next screen)? A screen that changes elsewhere (a ticking timer on a map) no longer proves a touch
+        # connection that reaches nothing (phone 2026-12-02: taps did nothing after a reconnect, and were never counted)
+        # (the list the touch was aimed with: the answer's read comes after this verdict)
+        rect = (self._aimed_rect({"target": target}, getattr(self.session, "items", []) or [])
+                if target.point is None and not point_miss else None)
+        own = self._own_box_changed(since, rect) if rect is not None else None
+        if own is True:
+            landed = True
+        elif own is False and name != "toggle":
+            landed = False
+        elif done.changed and done.still:
             landed = True
         elif not done.changed and name != "toggle" and not self._fed_by_video():
             landed = False
@@ -8391,6 +8412,26 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if verdict == "runner":
             return NOTE_HANDS_RUNNER
         return None
+
+    def _own_box_changed(self, since: "Frame | None", rect: "tuple[float, float, float, float]") -> bool | None:
+        """(2.1.1) Did the picture inside a touched element's box (OWN_BOX_PAD in from its edges) change in any frame
+        after the touch went out (`since`: the frame then)? True: one frame differs there. False: two or more frames came,
+        all alike there. None: it can't be told (no frame then, too few, frames that can't be compared, the AirPlay video,
+        or the stream stalled since the touch: its frames may be late ones)."""
+        if since is None or self._fed_by_video():
+            return None
+        touched = self._touch_mono
+        if touched is not None and self.hub.stalled_since(touched):
+            return None
+        compared = 0
+        for _, frame in self.hub.since(since.seq):
+            same = self._alike_at(since, frame, rect, OWN_BOX_PAD)
+            if same is None:
+                return None
+            if not same:
+                return True
+            compared += 1
+        return False if compared >= 2 else None
 
     async def _changed_by(self, since: Frame, until: float) -> bool:
         """(2.0.4 last review M2) Does a fresh frame unlike `since` come by `until` (time.monotonic), or the one frame

@@ -151,3 +151,101 @@ def test_an_element_touch_on_a_tab_bar_item_aims_at_its_icon_not_its_centre():
     assert ui.touch_point(short, s.screen) == (43.0, 834.0 + 49.0 * 0.25)
     big = _el("e6", "tab", (0.0, 800.0, 86.0, 132.0))
     assert ui.touch_point(big, s.screen)[1] == 800.0 + ui.TAB_AIM_MAX
+
+
+# ---- 3: a dead touch link after a reconnect, hidden by a moving screen ----
+
+def test_after_a_reconnect_the_touch_connection_is_opened_anew_and_its_first_miss_opens_it_again():
+    """Phone 2026-12-02: after the cable was reseated every tap was acknowledged and did nothing. A reconnect closes the
+    touch connection; the new one proves itself: its first touch aimed at something that changes nothing opens it again."""
+    from test_hands import H, W, make as make_hands
+
+    async def go():
+        hands, wire, phone = make_hands()
+        await hands.tap(W / 2, H / 2)
+        assert await hands.judged(True, "row") is None and wire.opened == 1  # it landed before the line dropped
+        await hands.reconnected()
+        assert wire.closed == 1 and hands.suspect
+        await hands.tap(W / 2, H / 2)  # (a new connection)
+        assert wire.opened == 2
+        assert await hands.judged(False, "a point", point=True) is None  # (a point the agent chose proves nothing)
+        assert await hands.judged(False, "tab") == "reopened" and wire.closed == 2 and not hands.suspect
+        assert any("after a reconnect" in line for line in phone.lines)
+        await hands.tap(W / 2, H / 2)
+        for n in range(hands_module.DOUBT_AFTER - 1):  # (the connection opened for it is judged the usual way)
+            assert await hands.judged(False, f"k{n}") is None
+        await hands.reconnected()
+        await hands.tap(W / 2, H / 2)
+        assert await hands.judged(True, "row") is None and not hands.suspect  # it lands: proven, no doubt left
+        assert await hands.judged(False, "other") is None
+    from tapwright import hands as hands_module
+    asyncio.run(go())
+
+
+def test_the_daemon_tells_the_hands_of_every_connect():
+    from fakes import DescribingSession
+
+    class Hands:
+        def __init__(self):
+            self.told = 0
+
+        async def reconnected(self):
+            self.told += 1
+
+    async def go():
+        s = DescribingSession()
+        s.hands = Hands()
+        d = make(s)
+        await d._connect()
+        await d._connect()
+        assert s.hands.told == 2
+    run(go)
+
+
+def _frame_jpeg(box_grey: int, rest_grey: int) -> bytes:
+    """A 430x932 picture (1 px per pt): grey `rest_grey`, with the box (100, 800)-(200, 900) in `box_grey`."""
+    import io
+    from PIL import Image
+    img = Image.new("RGB", (430, 932), (rest_grey,) * 3)
+    img.paste((box_grey,) * 3, (100, 800, 200, 900))
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=90)
+    return out.getvalue()
+
+
+def test_an_element_tap_is_judged_by_its_own_box_not_by_a_screen_that_changes_elsewhere():
+    """Phone 2026-12-02: on a map with a ticking timer every frame changed, so a tap that did nothing was taken as one
+    that landed, and a dead touch connection was never doubted. The verdict looks at the target's own box."""
+    from test_hands_doubt_200 import Judge
+
+    async def go():
+        s = PictureSession()
+        s.screen = (430.0, 932.0)
+        d = make(s)
+        stop, task = await started(d)
+        s.screen = (430.0, 932.0)  # (as the connect left it: the frames' size in points)
+        judge = d.session.hands = Judge()
+        d.session.hands_at = 11.0
+        rect = (100.0, 800.0, 100.0, 100.0)
+        from fakes import button
+        s.items = [button("e1", "Tab", "tab", rect=rect)]  # (the list the touch was aimed with)
+        before = d.hub.publish(_frame_jpeg(80, 200))
+        d._touch_mono = d.hub.mono()
+        for grey in (150, 100, 50):  # the rest of the screen ticks; the touched box stays
+            d.hub.publish(_frame_jpeg(80, grey))
+        row = daemon_module.ui.Target(id="tab")
+        moving = daemon_module.Settled(0.4, True, False, True)  # (the screen changed, then stood a moment)
+        played = (d.session.hands_at, None)
+        assert d._own_box_changed(before, rect) is False
+        await d._judge_hands("tap", 10.0, moving, row, played, since=before)
+        assert judge.heard == [(False, ("tap", "id", "tab", 0))]  # a miss, though the screen changed
+        judge.heard.clear()
+        d.hub.publish(_frame_jpeg(230, 50))  # the box itself changed (a highlight, the next screen)
+        assert d._own_box_changed(before, rect) is True
+        await d._judge_hands("tap", 10.0, moving, row, played, since=before)
+        assert judge.heard == [(True, ("tap", "id", "tab", 0))]
+        judge.heard.clear()
+        d.hub.stalled()  # (frames after a stall since the touch tell nothing: as before 2.1.1)
+        assert d._own_box_changed(before, rect) is None
+        await finish(stop, task)
+    run(go)

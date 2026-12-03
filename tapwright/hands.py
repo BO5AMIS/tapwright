@@ -257,6 +257,10 @@ class Hands:
         # open when its verdict comes (judged), which may be another (CodeRabbit, PR #29; review R202 L1)
         self.connection = 0
         self._last_key: object = None  # what the last touch that changed nothing was aimed at (judged)
+        # (2.1.1) the touch connection is new after a reconnect (the line dropped and came back, or the tunnel was
+        # rebuilt) and has to prove itself: the first touch with a certain outcome that changes nothing opens it again
+        # (judged). Phone 2026-12-02: after the cable was reseated every tap was acknowledged and did nothing
+        self.suspect = False
 
     # ---- state ----
     @property
@@ -359,6 +363,7 @@ class Hands:
         if changed:
             self._proven, self._unchanged, self._landed, self._last_key = True, 0, True, None
             self.aimed_miss = self._run_points = False
+            self.suspect = False
             # it lands: the next doubt of this tunnel starts with an opening again, and a first time on the runner
             self._doubted, self._spells = None, 0
             return None
@@ -372,7 +377,10 @@ class Hands:
             self._run_points = True
         else:
             self.aimed_miss = True
-        after = 1 if self._spells and not self._landed else DOUBT_AFTER
+        # (2.1.1) a connection opened after a reconnect, that hasn't landed a touch yet: its first miss with a certain
+        # outcome (aimed at something, not a point) is enough
+        suspect = self.suspect and not self._proven and not point
+        after = 1 if (self._spells and not self._landed) or suspect else DOUBT_AFTER
         if self._unchanged < after:
             return None
         async with self._lock:
@@ -383,6 +391,12 @@ class Hands:
             landed = self._proven
             self.doubt_by_points = self._run_points
             await self._drop()
+            if suspect:
+                self.suspect = False  # (the connection opened for it is judged the usual way)
+                self._doubted = rsd
+                self.log("hands: a touch aimed at an element changed nothing on the touch connection opened after a "
+                         "reconnect: opening CoreDevice HID again")
+                return "reopened"
             if landed or self._doubted is not rsd:
                 self._doubted = rsd
                 self.log(f"hands: {DOUBT_AFTER} touches" + ("" if self._run_points else " aimed at an element")
@@ -397,6 +411,23 @@ class Hands:
             self._failed = (rsd, why, asyncio.get_running_loop().time() + spell)
             self._say(rsd, f"hands: not used for {spell / 60:.0f} minutes ({why}); touches go through the runner")
             return "runner"
+
+    async def reconnected(self) -> None:
+        """(2.1.1) The line to the phone dropped and came back (the daemon connected again): the touch connection may
+        be one the phone acknowledges and that reaches nothing (phone 2026-12-02, after the cable was reseated), even on
+        the same tunnel. It is closed, the next gesture (or warm) opens a new one, and that one proves itself: its
+        first touch with a certain outcome that changes nothing opens it again (judged). Never raises."""
+        try:
+            async with self._lock:
+                if self._touch is not None:
+                    await self._drop()
+                self.suspect = True
+                self._unchanged, self._last_key = 0, None
+                self.aimed_miss = self._run_points = False
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the next gesture opens as before
+            pass
 
     async def warm(self) -> bool:
         """Open the services now, ahead of the first touch (the phone just connected): opening them took 0.4-1.7 s of
