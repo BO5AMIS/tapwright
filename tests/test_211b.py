@@ -51,6 +51,7 @@ def test_elements_all_gets_the_long_read_on_a_screen_blocked_after_a_cut_long_re
         tree, said = await full_look(s, stream)
         assert runner.budgets()[2:] == [8000] and tree.tier == "full" and said == ["whole"]
         assert not s.budgets.blocked(SHOP)  # (a whole long read lifts the block, as any)
+        assert s.budgets.slow(SHOP)  # (whole in 4.1 s, past the normal budget: slow but readable, as a long try's read)
     run(go)
 
 
@@ -80,6 +81,20 @@ def test_elements_all_gets_the_long_read_on_a_moving_screen_and_inside_the_short
         runner.answers = {8000: WHOLE}
         tree, said = await full_look(s, stream, moving=True)
         assert runner.budgets()[1:] == [8000] and tree.tier == "full" and said == ["whole"]
+    run(go)
+
+
+def test_a_quick_app_whose_full_read_came_back_within_the_normal_budget_is_not_marked_slow(state, monkeypatch):
+    # (elements:all's read goes out with the long budget for any app: a whole answer in 0.4 s proves no slowness, and
+    # the app's later reads (audit, wait_for) must not be planned with 8 s for it)
+    monkeypatch.setitem(test_slow_readable_203.TOOK, 8000, 0.4)
+    async def go():
+        stream = Stream()
+        s, runner = _shop(stream, ShopRunner(stream, answers={8000: WHOLE}))
+        _on(stream, PAGE)
+        tree, said = await full_look(s, stream)
+        assert runner.budgets() == [8000] and tree.tier == "full" and said == ["whole"]
+        assert not s.budgets.slow(SHOP) and not s.budgets.blocked(SHOP)
     run(go)
 
 

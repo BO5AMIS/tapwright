@@ -477,6 +477,15 @@ class ReadBudget:
                 return "same"
         return "unseen" if unseen else "other"
 
+    def readable(self, bundle: str | None) -> bool:
+        """Did a long read of `bundle` come back whole (slow but readable)?"""
+        return bundle in self._readable
+
+    def not_slow(self, bundle: str | None) -> None:
+        """(2.1.1, round 2) A long read of `bundle` that came back whole within the normal budget proves no slowness:
+        elements:all's read (FULL_READ) goes out with the long budget for any app, a quick one too."""
+        self._readable.discard(bundle)
+
     def slow(self, bundle: str | None) -> bool:
         """Is `bundle` slow but readable now: its reads are planned with the long budget (unless something plays)?"""
         return self.long_on and bundle is not None and bundle in self._readable and not self.blocked(bundle)
@@ -1732,10 +1741,14 @@ class Session:
                 return source
         if budget == long_ms and budget > normal:
             # a slow but readable app, nothing playing on its screen: the long budget is this read's own
+            known, sent_at = self.budgets.readable(bundle), self.budgets.clock()
             source, silent = await self._long_read(timeout, bundle, normal, mark)
             if full_now and full is not None:
                 full.append("silent" if silent else "unread" if source is None else
                             "whole" if self.last_tier == "full" else "cut")
+                if (full[-1] == "whole" and not known
+                        and (self.budgets.clock() - sent_at) * 1000 < normal):
+                    self.budgets.not_slow(bundle)  # (whole within the normal budget: a quick app stays one)
             if source is not None:
                 if _root_bundle(source) in (None, bundle):  # (not a banner's SpringBoard tree)
                     self._note_long(source, began, tell=False)  # (the agent was told when the try made the first answer)
