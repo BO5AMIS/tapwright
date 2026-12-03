@@ -10812,8 +10812,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         """(2.1.1) Right after the keyboard went down (an action whose answer showed it gone, a Hide keyboard or a Done,
         or Tapwright's own closing): a swipe or a scroll waits for it to have finished going, at most KEYS_GONE_WAIT from
         when it began to go: until the stream shows the screen still for KEYS_GONE_STILL (no stream: the whole time).
-        JLD lead 2026-11-30: a swipe right after "Hide keyboard" landed on a row while the list moved down, and opened
-        it."""
+        Phone 2026-11-30 (another app's test run): a swipe right after "Hide keyboard" landed on a row while the list
+        moved down, and opened it."""
         at, self._keys_gone_at = self._keys_gone_at, None
         if at is None:
             return

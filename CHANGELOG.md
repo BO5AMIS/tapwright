@@ -1,5 +1,39 @@
 # Changelog
 
+## 2.1.1 (2026-12-03)
+
+Fixes from real use of 2.1.0. Runner 15 as before.
+
+- A touch's answer is never made from the live stream's pictures from before it. While a slow app held the phone's
+  runner, the stream stalled again and again, and a tap that opened a shopping app's search screen answered "No visible
+  change": the pictures after the tap were old ones. Now a stall is noticed (a silence in the stream, or the stream
+  reopened), and then "nothing changed" isn't believed: the answer reads the screen. On an app answered from its
+  picture, a touch that showed no change in the stream is answered from the phone's own picture taken after it. The
+  picture an answer sends is never one from before the touch. The trace notes `stream_stall`.
+- A tab bar's item is touched at its icon. Two apps ignored taps at the middle of a bottom tab (its label, low in the
+  home indicator's strip) and took them at its icon. A touch on a tab-bar item, or on any element up to 100 pt tall that
+  reaches into the bottom 34 pt, now goes a quarter of the way down its frame (at most 20 pt below its top). A point
+  `{x, y}` goes where you say.
+- A touch connection that reaches nothing is found sooner. After the cable was reseated, every tap was acknowledged
+  and did nothing, and on a map with a ticking timer the safeguard never counted them, because the screen kept
+  changing. Now every connect (the start, and each reconnect) opens the touch connection anew, and its first touch at an
+  element that changes nothing opens it again at once. And an element touch is judged by its own box: changed there, it
+  landed; the same in every picture after it, it didn't, whatever the rest of the screen does.
+- `alert` under a system pill no longer hangs. `alert text` while a ringing timer's pill was up took 35 s and dropped the
+  connection. When the hit test at the status bar's clock finds a pill or banner there (a timer's, a call's, an
+  alarm's), `alert` answers `not_found` at once, saying what is there, and asks nothing else. The alert routes are waited
+  for 5 s at most and asked once: their silence is a `timeout`, not a dropped line.
+- `toggle` checks its verdict. A switch whose value says its state in words (`On`, `Checked`) reads so. When its label or
+  its row says the other state (`Checked`), or the picture shows it green while its value says off, the answer says both
+  and asks you to look, never "still checked=false".
+- `tap {"text": ...}` and the other target keys at the top level are refused with where they go: `tap takes text inside
+  target, not beside it: write {"target": {"text": …}}`.
+- A swipe or scroll right after the keyboard went down (Hide keyboard, a Done) waits for it to finish going: until the
+  screen stands still, at most 0.6 s. A swipe had landed on a row while the list moved, and opened it.
+- (2.1.0 last review L3) A password field read on one line with its label ("Password ••••••") counts its dots for the
+  answer's words. L1, L2 and L4 are left as they were (L1 would ask the clock inside `wait_for`'s polls, which 2.1.0 ruled
+  out; the review asked no change for L2 and L4).
+
 ## 2.1.0 (2026-11-30), "the Picture Update"
 
 Slow apps answer from the screen's picture, and other apps' notifications stay out of the answers. Runner 15 as before.

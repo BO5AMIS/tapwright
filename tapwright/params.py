@@ -64,7 +64,7 @@ TARGET_KEYS = ("ref", "id", "label", "text", "x", "y")  # what goes inside `targ
 
 def misplaced(tool: str, args: dict) -> str | None:
     """(2.1.1) A target's own key given at the top level of a tool that takes `target` (`tap {"text": "Cart"}`, or
-    beside a `target`): the refusal, saying where it goes; None otherwise. JLD's agents wrote `tap {"text": ...}` and
+    beside a `target`): the refusal, saying where it goes; None otherwise. Agents wrote `tap {"text": ...}` and
     were told only that `target` was missing (2026-11-30). type_text's own `text` is its text, not a target."""
     allowed = ALLOWED.get(tool)
     if not isinstance(args, dict) or allowed is None or "target" not in allowed:

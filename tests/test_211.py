@@ -378,7 +378,7 @@ def test_a_toggle_whose_switch_shows_green_while_its_value_says_off_says_so():
 # ---- 6: a target's key at the top level ----
 
 def test_a_targets_key_at_the_top_level_is_refused_with_where_it_goes(monkeypatch):
-    """JLD lead 2026-11-30: `tap {"text": ...}` was refused only as a missing target."""
+    """Phone 2026-11-30 (another app's test run): `tap {"text": ...}` was refused only as a missing target."""
     from tapwright import client, mcp_server, params
     from tapwright.control import Refused
     monkeypatch.setattr(client, "call", lambda *a, **k: pytest.fail("the daemon must not be called"))
@@ -402,7 +402,8 @@ def test_a_targets_key_at_the_top_level_is_refused_with_where_it_goes(monkeypatc
 # ---- 7: a swipe right after the keyboard went down ----
 
 def test_a_swipe_right_after_an_action_took_the_keyboard_down_waits_for_it_to_go():
-    """JLD lead 2026-11-30: a swipe right after "Hide keyboard" landed on a row while the list moved down, and opened it."""
+    """Phone 2026-11-30 (another app's test run): a swipe right after "Hide keyboard" landed on a row while the list
+    moved down, and opened it."""
     import time
     from fakes import button
     from test_daemon import looked
