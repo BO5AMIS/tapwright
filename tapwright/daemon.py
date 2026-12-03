@@ -5907,15 +5907,22 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
 
             async def touching(ms: float) -> None:
                 box["input"] = True  # an input of this call is going out (the aimed app is kept then: act)
-                if not dry:  # (CodeRabbit, PR #33) the touch's moment is when it goes out, not when the action began
-                    box["touch_mono"] = self._touch_mono = self.hub.mono()
-                    box["touched"] = True
                 if grant_call is not None:
                     grant_call.touched = True  # (a grant's use is never given back once a touch went out: A-L1)
                 if by_read:
                     self._touch_in_scope()  # (personal mode, a tap whose scope came from its read: before each touch)
                 await notify(ms)
             self.session.touch_hook = touching
+
+            def sent() -> None:
+                # (CodeRabbit, PR #33, follow-up) the touch's moment and the stream's place as it really goes out: after
+                # the banner gate (which may wait or refuse), the front check and the guard, right before the runner
+                # request or the first HID report. A refused or dry call never gets here, and frames from a banner wait
+                # never count as after the touch
+                if not dry:
+                    box["touch_mono"] = self._touch_mono = self.hub.mono()
+                    box["touched"], box["sent_mark"] = True, self._mark()
+            self.session.sent_hook = sent
             # (2.0.3) every touch in the top of the screen waits a banner out (_guards_banners), and no touch goes to an
             # app the agent's last look or answer didn't show it (Session._seen_check)
             self.session.banner_guard = self._guards_banners(name, target)
@@ -6174,7 +6181,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # cap), not a change seen; the answer's words come from the read after it (phone 2026-11-29 07:03:00)
             self.log(f"trace {name} settle {done.seconds:.2f} s, changed={done.changed}, still={done.still}")
         if (doubt := await self._judge_hands(name, box.get("began"), done, target, box.get("hands"),
-                                             still_before=bool(box.get("still_before")), since=mark[1])) is not None:
+                                             still_before=bool(box.get("still_before")),
+                                             since=box.get("sent_mark", mark)[1])) is not None:
             notes = [*notes, doubt]
         if done.still:
             self._still_mono = self.hub.mono()  # (after the verdict: it judges by the action before this one)

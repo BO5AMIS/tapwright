@@ -683,6 +683,8 @@ class FakeSession:
     async def _touching(self, ms):
         if self.calls_touch_hook and self.touch_hook is not None:
             await self.touch_hook(ms)
+        if self.calls_touch_hook and getattr(self, "sent_hook", None) is not None:
+            self.sent_hook()  # (as Session: the touch goes out after its checks; this fake has no gate)
 
     async def tap(self, target, hold_ms=60):
         if self.center_open and getattr(target, "x", None) is not None:

@@ -1259,6 +1259,9 @@ class Session:
         # Awaited with a touch's length in ms just before each touch while it is set: the daemon sets it for the
         # agent's actions (Tapline is told the touch is the agent's), never for a person's input from the live view
         self.touch_hook = None
+        # (CodeRabbit, PR #33) called (no await) as a touch really goes out: after the banner gate, the front check, the
+        # guard and the input checks, right before the runner request or the first HID report
+        self.sent_hook = None
         # A one-use authorization check installed by the daemon. It runs at HTTP dispatch, after banner waits,
         # touch_hook, session setup and runner probing, and is retained across a refused fast-route fallback.
         self.before_input = None
@@ -1541,6 +1544,8 @@ class Session:
             await self._gate()  # (2.0.3) the app in front, right before the touch request goes to the runner
         if validate is not None:
             await validate(self.input_point)
+        if input_request and (sent := getattr(self, "sent_hook", None)) is not None:
+            sent()  # (CodeRabbit, PR #33) the gate, the guard and the checks have passed: the touch goes out now
         pending = None if QUIET.get() else trace.request(method, path)
         token = device_module.BEFORE_SEND.set(guard if method == "POST" else None)
         try:
@@ -3503,6 +3508,8 @@ class Session:
                 await guard()
             if validate is not None:
                 await validate(self.input_point)
+            if input_ and (sent := getattr(self, "sent_hook", None)) is not None:
+                sent()  # (CodeRabbit, PR #33) after the gate and the checks: the first HID report comes next
             pending.append(None if QUIET.get() else trace.request("POST", f"{HANDS_PATH}/{what}"))
 
         began = time.monotonic()

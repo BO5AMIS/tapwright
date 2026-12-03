@@ -186,3 +186,50 @@ def test_a_toggle_to_off_is_not_said_on_from_a_frame_of_the_knob_still_sliding()
         await feeder.stop()
         await finish(stop, task)
     run(go)
+
+
+# ---- (CodeRabbit, PR #33, follow-up) the moment is taken after the real gate, on the runner path ----
+
+def _gated_session(gate_refuses: bool):
+    from test_round_m_203 import _session
+    from tapwright import session as session_module
+    order: list = []
+    s = _session(lambda n, path, dev: (0.0, {}))
+    s.device.asked, s.device.t0, s.device.held_until, s.device.front_into_held = [], 0.0, 0.0, False
+    s._gate_at = (100.0, 200.0)
+
+    async def gate(wait: bool = True) -> None:
+        order.append("gate")
+        await asyncio.sleep(0.05)  # (a banner wait inside the gate)
+        if gate_refuses:
+            raise Refused("covered", "a notification is over the point")
+    s._gate = gate
+    s.sent_hook = lambda: order.append("sent")
+    return s, order, session_module
+
+
+def test_the_touch_moment_is_taken_after_the_gate_passed_on_the_runner_path():
+    async def go():
+        s, order, session_module = _gated_session(False)
+        await s._timed("POST", session_module.FAST_TAP_PATH, "/session/s1/wda/tw/tap", {"x": 1, "y": 2}, 1)
+        assert order == ["gate", "sent"]
+    run(go)
+
+
+def test_a_touch_the_gate_refuses_never_takes_the_touch_moment():
+    async def go():
+        s, order, session_module = _gated_session(True)
+        try:
+            await s._timed("POST", session_module.FAST_TAP_PATH, "/session/s1/wda/tw/tap", {"x": 1, "y": 2}, 1)
+        except Refused:
+            pass
+        assert order == ["gate"]
+    run(go)
+
+
+def test_a_read_never_takes_the_touch_moment():
+    async def go():
+        s, order, session_module = _gated_session(False)
+        await s._timed("GET", "/session/{sid}/source", "/session/s1/source", None, 1)
+        assert order == []
+    run(go)
