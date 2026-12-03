@@ -41,7 +41,7 @@ def run_grants(policy: str | None, *, revoke_all: bool = False, audit_folder: Pa
     if not policy:
         return "grants needs the policy file: tapwright grants --policy FILE (the file you give `tapwright mcp --policy`)", 2
     path = Path(policy).expanduser().resolve()
-    audit = auditlog.AuditLog(audit_folder)
+    audit = auditlog.AuditLog(audit_folder, now=now)  # one clock: a revoke's audit line is dated like its mark
     book = grants.Book(path, audit, now=now)
     lines: list[str] = []
     if revoke_all:

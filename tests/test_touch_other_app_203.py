@@ -127,6 +127,8 @@ class PointSession(DescribingSession):
                         await self._held_wait()
             else:
                 await self._gate()  # (as the runner's touch request runs it)
+        if (sent := getattr(self, "sent_hook", None)) is not None:
+            sent()  # (2.1.1, as Session: the touch's moment, after the gate passed)
         self._record(kind)
         self.sent.append((kind, at))
         if at in self.opens:

@@ -765,6 +765,35 @@ _RN_STATES = {"checked": True, "selected": True, "unchecked": False, "not checke
               "not selected": False}
 
 
+# (2.1.1) the words a switch's value or a row's label says its state with ("1" and "0" are UIKit's)
+SWITCH_ON = {"1", "on", "true", "checked", "selected"}
+SWITCH_OFF = {"0", "off", "false", "unchecked", "not checked", "unselected", "not selected"}
+
+
+ROW_ON, ROW_OFF = {"on", "checked"}, {"off", "unchecked", "not checked"}  # (a row's words: never a count's "1")
+
+
+def state_words(text: str, row: bool = False) -> bool | None:
+    """(2.1.1) The on/off state a value or a label says in words ("1", "On", "Checked", "Made with AI, Checked": a part
+    between commas that is one of SWITCH_ON or SWITCH_OFF, the last such part deciding), else None. `row`: the words of
+    another element on the switch's row, ROW_ON or ROW_OFF only (a badge's "1" or a list's "Selected" says nothing of
+    the switch)."""
+    on, off = (ROW_ON, ROW_OFF) if row else (SWITCH_ON, SWITCH_OFF)
+    said = None
+    for part in (p.strip().casefold() for p in (text or "").split(",")):
+        if part in on:
+            said = True
+        elif part in off:
+            said = False
+    return said
+
+
+def _switch_checked(role: str, value: str) -> bool | None:
+    """(2.1.1) A switch's checked state from its value ("1", "On", "Checked": state_words), the same on screen and in
+    the off-screen list (CodeRabbit, PR #33: the off-screen list took only "1"); None for any other role."""
+    return (state_words(value) is True) if role == "switch" else None
+
+
 class _NoTrait(NamedTuple):
     role: str
     label: str
@@ -1116,7 +1145,9 @@ def read(source: str, screen: tuple[float, float] | None = None, keyboard: bool 
         listed = parent  # the nearest listed ancestor, for what this node's children are compared with
         if visible and worth and (keyboard or not in_keyboard):
             enabled = node.get("enabled", "true") != "false" and "NotEnabled" not in traits
-            checked = loose.checked if loose else (value == "1") if role == "switch" else None
+            # (2.1.1) a switch's value in words too ("On", "Checked"): only "1" was on, so a switch whose value said
+            # "Checked" read checked=false
+            checked = loose.checked if loose else _switch_checked(role, value)
             candidate = Element("", role, label, identifier, value, rect, enabled,
                                 "Selected" in traits, checked, ("tap",) if loose else ROLE_ACTIONS.get(role, ()), kind,
                                 in_alert, _has_focus(node, role), name, kind == "SecureTextField",
@@ -1397,7 +1428,7 @@ def _plain(node: ET.Element) -> Element | None:
     enabled = node.get("enabled", "true") != "false" and "NotEnabled" not in traits
     placed, raw = _placed(node)
     return Element("", role, label, identifier, value, rect, enabled, "Selected" in traits,
-                   loose.checked if loose else (value == "1") if role == "switch" else None,
+                   loose.checked if loose else _switch_checked(role, value),
                    ("tap",) if loose else ROLE_ACTIONS.get(role, ()), kind, False, _has_focus(node, role), name,
                    kind == "SecureTextField", placeholder=_text(node.get("placeholderValue")),
                    no_trait=loose is not None, placed=placed, raw_rect=raw,  # (a hosted one keeps its mark: CodeRabbit, PR #18)
@@ -1941,6 +1972,30 @@ def one_thing(hits: list[Element]) -> Element | None:
     acting = [e for e in hits if _actionable(e)] or hits
     named = [e for e in acting if e.role != "other"] or acting
     return named[-1]
+
+
+# (2.1.1) The home indicator's strip at the bottom of the screen (points). A tab bar's item reaches into it, and its
+# centre lands on the label or below it: two apps ignored taps there (frame y 843-918 on a 932 pt screen: taps at y 870
+# and 887 did nothing, y 852-862, the icon, worked; phone 2026-11-30).
+HOME_ZONE = 34.0
+TAB_AIM = 0.25  # an element touch on a tab-bar item aims this far down its frame (the icon), not at its centre
+TAB_AIM_MAX = 20.0  # ... at most this many points below its top
+TAB_TALL = 100.0  # an element taller than this that reaches the strip is no tab item: its centre, as before
+
+
+def touch_point(el: Element, screen: tuple[float, float] | None = None) -> tuple[float, float]:
+    """(2.1.1) Where an element touch lands: its centre, except on a tab-bar item (a `tab`, or an element no taller than
+    TAB_TALL whose frame reaches into the home indicator's strip, the bottom HOME_ZONE points): there the upper part of
+    its frame, where the icon is (TAB_AIM of its height, at most TAB_AIM_MAX points below its top)."""
+    cx, cy = el.center
+    if el.height <= 0:
+        return cx, cy
+    bottom = screen[1] if screen and len(screen) > 1 and screen[1] else None
+    tab = el.role == "tab" or (bottom is not None and el.height <= TAB_TALL and el.y + el.height > bottom - HOME_ZONE
+                               and el.y < bottom - HOME_ZONE)
+    if not tab:
+        return cx, cy
+    return cx, min(cy, el.y + min(el.height * TAB_AIM, TAB_AIM_MAX))
 
 
 def resolve(items: list[Element], target: Target) -> Element | tuple[float, float]:

@@ -48,8 +48,8 @@ from .device import (AppNotAnswering, ConnectionLost, CrashTooBig, DeviceError, 
                      NotUnlockedSinceRestart, PasscodeNeeded, PhoneLocked, Proc, Unanswered, PhoneNotFound, PASSCODE_WORDS)
 from .session import Snapshot
 from .tapline import AgentTouches
-from .stream import (ALIKE_TOLERANCE, NO_IDLE_WAIT, PRESETS, Frame, FrameHub, PictureFeeder, PictureGone, StreamPump,
-                     alike, jpeg_of, turn_jpeg)
+from .stream import (ALIKE_TOLERANCE, NO_IDLE_WAIT, PRESETS, STALL_GAP, Frame, FrameHub, PictureFeeder, PictureGone,
+                     StreamPump, alike, jpeg_of, turn_jpeg)
 
 PROTOCOL = 1
 ACCEPTS = ["tap", "longPress", "drag", "scroll", "text", "enter", "backspace", "home", "volume", "quality"]
@@ -100,6 +100,9 @@ FEW_ELEMENTS = 3  # a look with fewer elements than this says that ocr: true can
 NOTE_NO_OCR = "no OCR reading, so this look is the elements alone. " + ocr.INSTALL  # (1.9.0 round 2)
 NOTE_FEW = ("this screen has few elements (a game, a canvas or a web view?); look with ocr: true reads the text "
             "in its picture.")
+# (2.1.1, round 2) a `look {"elements": "all"}` whose one long read (session.FULL_READ) was cut too, or got no answer
+NOTE_FULL_CUT = ("this screen didn't answer even the longest read ({seconds:g} s) look gives: the app was busy. Look again "
+                 "in a few seconds; until then, work from the text read from its picture.")
 OCR_REF = re.compile(r"o[1-9][0-9]*")
 # (2.0.3 round N, N-F7) an o ref is touched only when its text is still within this many points of where the look read
 # it: the picture's text is read once more right before the touch (an o ref tapped 6 s after the look, on a list cut
@@ -116,6 +119,10 @@ OCR_HIDDEN = "Text in the picture (OCR): none shown (see the note)."  # (PF2c: a
 PICTURE_FIRST = os.environ.get("TAPWRIGHT_PICTURE_FIRST", "1").strip() != "0"
 PICTURE_HEAD = "Read from the picture: the text the screen shows and where (o refs; touch one by its ref, or by {text}):"
 PICTURE_EMPTY = "Read from the picture: no text shows on this screen; the screenshot shows what is there."
+# (2.1.1) `alert` while a system pill or banner covers the top of the screen
+NO_ALERT_UNDER_PILL = ("no alert to answer: a system pill or banner (a timer's, a call's or an alarm's) is over the top of "
+                       "the screen {frame}, and no alert was asked for under it. Look at the screen; answer it in its own "
+                       "app (Clock for a timer), or wait for it to go, then call alert again if an alert is up.")
 NOTE_PICTURE = ('this app\'s screen was answered from its picture, to answer fast; look {"elements": "all"} waits for '
                 "its elements.")
 NOTE_LATE = "elements read {seconds:.1f} s after the picture; the screen still looks the same."
@@ -294,6 +301,21 @@ TARGET_STILL_WAIT = 0.5
 # a caret) never stands still, and every tap near one waited the whole bound and said "still moving"; the target itself
 # moving in (a button sliding up, fading in) still changes its own box
 TARGET_STILL_PAD = -2.0
+# (2.1.1) points in from a touched element's edges where the safeguard looks for its own change (_own_box_changed): the
+# stream's grey thumb is 8 times smaller than the frame (a thumb pixel is 8 frame pixels, 2.7 pt at 3x and 8 pt at 1x),
+# and _alike_at's box takes one thumb pixel more at its far edges, so a box's edge mixes in what lies around it. An
+# element under 20 pt tall or wide has nothing left to look at: it is judged as before
+OWN_BOX_PAD = -10.0
+# (2.1.1 round 3, review M1) seconds before a touch in which a change of the screen elsewhere shows it was changing on its
+# own (a timer ticking once a second ticks within it): then the touched box alike after the touch is a miss (_moved_around)
+MOVED_BEFORE = 1.5
+# (2.1.1, CodeRabbit PR #33) a toggle answers as soon as the tree reads the switch flipped, while its knob still slides:
+# green in the picture is believed only from a frame that came SWITCH_SLIDE after the touch (UISwitch's slide takes about
+# 0.3 s) with the switch's box alike in the frame before it, waited for SWITCH_REST_WAIT at most (then nothing is said)
+SWITCH_SLIDE = 0.4
+SWITCH_REST_WAIT = 0.8
+KEYS_GONE_WAIT = 0.6  # (2.1.1) seconds from the keyboard's going a swipe or scroll may wait for it to have gone
+KEYS_GONE_STILL = 0.15  # (2.1.1) ... ending sooner once the stream shows the screen still this long
 # (2.0.4, the drivers: a selection's checkmark showed after the 1.5 s) an element touch that changed nothing has the
 # picture compared once more as its answer is made: the next frame, waited for at most this long
 LATE_CHANGE_LOOK = 0.25
@@ -1424,10 +1446,21 @@ def dots_grew(text: str, before: "list[ocr.Seen]", after: "list[ocr.Seen]",
 
 def _secure_dots(seen: "list[ocr.Seen]", field: "tuple[float, float, float, float]") -> int:
     """(CodeRabbit, PR #32) The dots of the lines that are only dots (a secure field's, bullets or Vision's full stops),
-    whose centre lies inside `field` (4 pt of slack: a field's frame and the read's box differ that much)."""
+    whose centre lies inside `field` (4 pt of slack: a field's frame and the read's box differ that much). (2.1.1, last
+    review L3) And of a line that holds its label too ("Password ••••••", read as one line): its longest run of bullets,
+    two or more (never full stops there: "Saving..." is no password)."""
     x, y, w, h = field
-    return sum(len(bare) for line in seen
-               if (bare := line.text.replace(" ", "")) and all(c in _SECURE_DOTS for c in bare)
+
+    def dots(bare: str) -> int:
+        if all(c in _SECURE_DOTS for c in bare):
+            return len(bare)
+        longest = run = 0
+        for c in bare:
+            run = run + 1 if c in _BULLETS else 0
+            longest = max(longest, run)
+        return longest if longest >= 2 else 0
+    return sum(dots(bare) for line in seen
+               if (bare := line.text.replace(" ", ""))
                and x - 4 <= line.center[0] <= x + w + 4 and y - 4 <= line.center[1] <= y + h + 4)
 
 
@@ -1848,10 +1881,14 @@ class Toggled(Noted):
     flipped: bool | None = None  # where a tap should have taken it
     seen: "SwitchSeen | None" = None  # (PF3b) aimed on a slow app's picture view: judged on the answer's picture too
 
-    def verdict(self, now: ui.Element, alert: bool) -> str:
+    def verdict(self, now: ui.Element, alert: bool, doubt: str | None = None) -> str:
         """The first line from the switch as it reads after the tap. Raises when a wanted value wasn't reached
-        (unless an alert is up: it may be asking to confirm)."""
+        (unless an alert is up: it may be asking to confirm). (2.1.1) `doubt`: what else on the screen says the switch is
+        otherwise than its value (its row's words, the picture's green): then nothing is claimed and nothing raised."""
         line = now.line(actions=False, place=False)
+        if doubt:
+            return (f"Tapped {line}; its value reads checked={'true' if now.checked else 'false'}, but {doubt}. "
+                    "Look to check it.")
         if now.checked == self.flipped:
             return f"Toggled {line}."
         if self.want is not None and not alert:
@@ -2182,6 +2219,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         self._bonus_began = 0.0
         self._bonus_off: dict[str, tuple[float, float]] = {}
         self._late: LateTree | None = None
+        self._touch_mono: float | None = None  # (2.1.1) the hub's monotonic time as the last touch went out
+        # (2.1.1 round 3) the hub's monotonic time when an action's settle last ended on a still screen: a change before
+        # it was that action's own, not the screen changing by itself (_moved_around)
+        self._still_mono: float | None = None
+        self._keys_gone_at: float | None = None  # (2.1.1) time.monotonic() when the keyboard began to go (_keys_gone_wait)
         # (PF2d) the late tree's elements, parsed once: (the LateTree, its (words, rect) pairs)
         self._late_words: "tuple[LateTree, tuple] | None" = None
         # (PF2d) seconds added to the sightings' clock (_own_now): tests stand for time passing with it; 0 in use
@@ -2844,6 +2886,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # once per connection, so every header says @3x, not only SpringBoard's; (2.0) not asked again when the
             # session's start had it from the runner's screen route, which doesn't read the app (/wda/screen does)
             await s.read_scale(refresh=not getattr(s, "scale_by_runner", False))
+            hands = getattr(s, "hands", None)
+            if hands is not None and callable(getattr(hands, "reconnected", None)):
+                # (2.1.1) every connect, a reconnect after the line dropped as well as the start: the touch connection is
+                # opened anew and proves itself on its first certain touch (a start, too, can open one that reaches nothing)
+                await hands.reconnected()
             if (warm := getattr(s, "warm_hands", None)) is not None:
                 warm()  # (2.0) the first touch after a connect doesn't open CoreDevice HID itself
             await s.read_app_names(refresh=True)  # so the header's App: line says "Settings", not a bundle id
@@ -5520,10 +5567,14 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # (2.1.0: the 8 s read only when asked for; PF1b, M11: and wherever no picture can answer, as in 2.0.4)
             long_reads = session_module.LONG_READS.set(all_elements or not pictures)
             capped = session_module.READ_CAP.set(PROBE_MS) if probe else None
+            # (2.1.1, round 2) an explicit elements:all: one read with the long budget, whatever the app's plan says
+            full: list[str] | None = [] if all_elements else None
+            full_token = session_module.FULL_READ.set(full)
             try:
                 answer = await self._look(view, shot, [], notes, paired=args.get("ocr") is not False, late=late,
                                           probe=probe, text_after=bool(args.get("ocr")))
             finally:
+                session_module.FULL_READ.reset(full_token)
                 if capped is not None:
                     session_module.READ_CAP.reset(capped)
                 session_module.LONG_READS.reset(long_reads)
@@ -5545,6 +5596,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # the agent sees what is in front now: typing without a target goes there (1.7.8, X item 4), and not into
             # another app that comes forward after the look (last Opus review, L); a cut-short look too (R200v M3)
             view.aimed_app = self.session.app if isinstance(self.session.app, tuple) else None
+            if full and full[0] in ("cut", "silent") and self._tier_now() != "full" and answer is not None:
+                budgets = getattr(self.session, "budgets", None)
+                long_ms = getattr(budgets, "long_ms", session_module.LONG_BUDGET_MS)
+                answer = {**answer, "text": answer["text"] + "\nNote: " + NOTE_FULL_CUT.format(seconds=long_ms / 1000)}
             if (tier := self._tier_now()) != "full" and args.get("ocr") is not False:
                 # a screen that didn't answer the whole read: its text, read from the picture, comes without asking (and
                 # the picture with it in one request, judged first: PF2c, review PF2b finding 3)
@@ -5737,6 +5792,15 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                         own = self._read_root[0] if self._read_root is not None else None
                         box["app"] = self._meant_app(view, own)
             box["mark"] = self._mark()  # where the stream stands as the gesture goes out
+            # (2.1.1) the touch's moment: no frame that came before it, and no frames after a stall since, make an answer.
+            # (CodeRabbit, PR #33) Here only the action's start: each touch as it goes out sets it (touching, below), so a
+            # banner wait or a check before the touch never counts as after it. The daemon's own (_touch_mono) moves
+            # only when a touch went out or the handler ended (an open_app sends no touch); a dry run, or a call refused
+            # before any touch, never moves it
+            if not dry:
+                box["touch_mono"] = self.hub.mono()
+            # (2.1.1) whether the keyboard was up as the touch went out: an answer that shows it gone starts its going here
+            box["keys_up"], box["touch_at"] = bool(view.read_keyboard), time.monotonic()
             trace.baseline(box["mark"][1])
             trace.mark("resolved")
             # where the app is and what the move aims at, as the agent's list shows them, before the touch (§18.2)
@@ -5783,6 +5847,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             try:
                 out = await (handler(view, use) if handler else call(s, use))
                 box["input"] = True  # (it ended: its answer says what it did)
+                if "touch_mono" in box and not box.get("touched"):
+                    self._touch_mono = box["touch_mono"]  # (an action with no touch of its own: from its start)
                 return out
             except Refused as e:
                 if touched_first and "nothing was touched" in str(e):
@@ -5847,6 +5913,16 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     self._touch_in_scope()  # (personal mode, a tap whose scope came from its read: before each touch)
                 await notify(ms)
             self.session.touch_hook = touching
+
+            def sent() -> None:
+                # (CodeRabbit, PR #33, follow-up) the touch's moment and the stream's place as it really goes out: after
+                # the banner gate (which may wait or refuse), the front check and the guard, right before the runner
+                # request or the first HID report. A refused or dry call never gets here, and frames from a banner wait
+                # never count as after the touch
+                if not dry:
+                    box["touch_mono"] = self._touch_mono = self.hub.mono()
+                    box["touched"], box["sent_mark"] = True, self._mark()
+            self.session.sent_hook = sent
             # (2.0.3) every touch in the top of the screen waits a banner out (_guards_banners), and no touch goes to an
             # app the agent's last look or answer didn't show it (Session._seen_check)
             self.session.banner_guard = self._guards_banners(name, target)
@@ -5884,6 +5960,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                     box["hands"] = (getattr(self.session, "hands_at", None),
                                     getattr(self.session, "hands_connection", None))
                     self.session.touch_hook, self.session.banner_guard = None, False
+                    self.session.sent_hook = None  # (CodeRabbit, PR #33: no later touch, a person's included, takes it)
                     found = getattr(self.session, "found_front", None)
                     if isinstance(found, session_module.Front):  # (review RP2 M2: the system the agent saw has gone)
                         view.seen_front = found
@@ -6092,14 +6169,24 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 # (2.0.4, drivers' 3b) a change that showed after the wait (Settings > Language: the checkmark) is
                 # reported, never "No visible change": the answer reads the screen
                 done = done._replace(changed=True, still=False)
+            if not done.changed and "touch_mono" in box and self.hub.stalled_since(box["touch_mono"]):
+                # (2.1.1) the stream stalled since the touch: the frames alike the one before it may be late ones, captured
+                # before the touch took effect (phone 2026-12-03: a tap that opened search answered "No visible change").
+                # The settle's word is "can't tell": the answer reads the screen (the runner's own picture, or the tree)
+                trace.note("stream_stall", {"ago_ms": round((self.hub.mono() - (self.hub.stalled_at or 0.0)) * 1000)})
+                self.log(f"{name}: the stream stalled since the touch; the answer reads the screen, not the frames")
+                done = done._replace(changed=True, still=False)
         trace.settled()
         if session_module.TRACE:
             # (2.0.4 part 3) `still`: changed=True with still=False is the settle's "can't tell" (a stall, no frames, the
             # cap), not a change seen; the answer's words come from the read after it (phone 2026-11-29 07:03:00)
             self.log(f"trace {name} settle {done.seconds:.2f} s, changed={done.changed}, still={done.still}")
         if (doubt := await self._judge_hands(name, box.get("began"), done, target, box.get("hands"),
-                                             still_before=bool(box.get("still_before")), since=mark[1])) is not None:
+                                             still_before=bool(box.get("still_before")),
+                                             since=box.get("sent_mark", mark)[1])) is not None:
             notes = [*notes, doubt]
+        if done.still:
+            self._still_mono = self.hub.mono()  # (after the verdict: it judges by the action before this one)
         if done.capped:
             notes = [*notes, NOTE_CAPPED.format(cap=settle)]
         if not done.changed and box.get("moving"):
@@ -6112,19 +6199,17 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         # a toggle that changed nothing on the stream is not trusted: the tree says whether the switch flipped
         # Never on the AirPlay video's word alone: a mirror that stalls repeats its last picture, which looks exactly
         # like a still screen, so "No visible change" could be false. Then the tree read decides (0.16 s).
+        # (2.1.1) Nor on a picture answer's view: its "what changed" is read from the runner's own picture taken after
+        # the touch (_picture_after), never from stream frames alike the one before it (a stalled stream shows the old
+        # screen; phone 2026-12-03)
         if (not done.changed and name != "toggle" and not (full[0] or view.moved) and not view.shown_off
-                and not self._fed_by_video()
+                and not self._fed_by_video() and not isinstance(view.picture, PictureSeen)
                 and (mark[1] is view.read_mark[1] or self._alike(mark[1], view.read_mark[1]))):
             # no frame changed after the call returned, and the picture at its start is the one the agent's
             # list was read against (nothing changed silently before it): no tree read, the list stays.
             # Not when something lies off screen: the action's effect may be there, and only a read shows it
             view.read_at, view.read_mark = self.control.clock(), self._mark()
             view.unlooked = 0  # this block covers them: nothing changed since the list
-            if isinstance(view.picture, PictureSeen):
-                # (2.1.0) the picture answer's o refs stay: the frames show its screen unchanged
-                view.ocr = {ref: line.center for ref, line in view.picture.lines.items()}
-                view.ocr_text = {ref: line.text for ref, line in view.picture.lines.items()}
-                view.ocr_gen = view.picture.gen = self.control.generation
             if _health_sheet(view.items):  # iOS's own Health access sheet takes touches and changes nothing
                 notes = [*notes, NOTE_HEALTH]
             elif box.get("hint"):
@@ -6158,6 +6243,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             view.typed_check = None
         if closed_first == NOTE_KEYBOARD and view.read_keyboard:  # the tap focused another input: the keyboard is up again
             answer["text"] = answer["text"].replace(f"\nNote: {closed_first}", "", 1)
+        if (box.get("keys_up") and view.read_keyboard is False and name not in ("swipe", "scroll")
+                and not isinstance(view.picture, PictureSeen)):
+            # (2.1.1) this action took the keyboard down (Hide keyboard, a Done): a swipe or scroll right after waits for
+            # it to have finished going (_keys_gone_wait), counted from this touch
+            self._keys_gone_at = box["touch_at"]
         if isinstance(result, Toggled):
             # say only what the new list shows; if the switch can't be found again, claim nothing
             old = result.before
@@ -6166,7 +6256,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # only switch with that identity
             now = next((e for e in same if e.ref == result.ref), same[0] if len(same) == 1 else None)
             if now is not None:
-                answer["text"] = answer["text"].replace(str(result), result.verdict(now, bool(view.alert)), 1)
+                # (2.1.1) the row's own words and the picture are asked too: when either says otherwise, the answer says so
+                doubt = self._switch_doubt(view.items, now) or await self._switch_doubt_by_picture(now)
+                answer["text"] = answer["text"].replace(str(result), result.verdict(now, bool(view.alert), doubt), 1)
         if isinstance(result, Typed):  # the value as the new list shows it, not as it was typed
             old = result.field
             alike_fields = [e for e in view.items if e.role == old.role and (
@@ -8359,7 +8451,22 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             point_miss = False
         if name not in HANDS_EXPECTED or target is None or not aimed:
             return None
-        if done.changed and done.still:
+        # (2.1.1) an element touch is judged by its target's own box: did the picture there change after the touch (a
+        # highlight, the next screen)? A screen that changes elsewhere (a ticking timer on a map) no longer proves a touch
+        # connection that reaches nothing (phone 2026-12-02: taps did nothing after a reconnect, and were never counted)
+        # (the list the touch was aimed with: the answer's read comes after this verdict)
+        rect = (self._aimed_rect({"target": target}, getattr(self.session, "items", []) or [])
+                if target.point is None and not point_miss else None)
+        own = self._own_box_changed(since, rect) if rect is not None else None
+        if own is True:
+            landed = True
+        elif own is False and name != "toggle" and (not done.still or self._moved_around(since)):
+            # (2.1.1 round 3, review M1) the box alike is a miss only on a screen whose change elsewhere can't be the
+            # touch's own: one already changing before the touch, or one that never stood still after it. A "+" with
+            # no press feedback (the count beside it changes) or a field (the keyboard comes up) changes the rest of a
+            # still screen once and stands: landed, as before 2.1.1
+            landed = False
+        elif done.changed and done.still:
             landed = True
         elif not done.changed and name != "toggle" and not self._fed_by_video():
             landed = False
@@ -8383,6 +8490,102 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if verdict == "runner":
             return NOTE_HANDS_RUNNER
         return None
+
+    def _own_box_changed(self, since: "Frame | None", rect: "tuple[float, float, float, float]") -> bool | None:
+        """(2.1.1) Did the picture inside a touched element's box (OWN_BOX_PAD in from its edges) change in any frame
+        after the touch went out (`since`: the frame then)? True: one frame differs there. False: two or more frames came,
+        all alike there. None: it can't be told (no frame then, too few, frames that can't be compared, the AirPlay video,
+        or the stream stalled since the touch: its frames may be late ones)."""
+        if since is None or self._fed_by_video():
+            return None
+        touched = self._touch_mono
+        if touched is not None and self.hub.stalled_since(touched):
+            return None
+        compared = 0
+        for _, frame in self.hub.since(since.seq):
+            same = self._alike_at(since, frame, rect, OWN_BOX_PAD)
+            if same is None:
+                return None
+            if not same:
+                return True
+            compared += 1
+        return False if compared >= 2 else None
+
+    def _moved_around(self, since: Frame) -> bool:
+        """(2.1.1 round 3, review M1) Was the screen changing around a touch on its own: a kept frame of the last
+        MOVED_BEFORE seconds before `since` (the frame as the touch went out) unlike it (a ticking timer, a map), or the
+        last two frames after it unlike each other (it never stood still)? False when the frames say neither, or can't
+        say it (no history before the touch). Frames from before the last action's settle ended still (_still_mono) show
+        that action's own change (a `run` of "+" taps), not the screen changing by itself: they don't count."""
+        frames = self.hub.recent()
+        upto = next((t for t, f in frames if f.seq == since.seq), None)
+        if upto is not None:
+            start = upto - MOVED_BEFORE
+            if self._still_mono is not None and self._still_mono < upto:
+                start = max(start, self._still_mono)
+            before = [f for t, f in frames if f.seq < since.seq and t >= start]
+            if any(not self._alike(f, since) for f in reversed(before)):  # (newest first: a change ends the look)
+                return True
+        after = [f for _, f in frames if f.seq > since.seq]
+        return len(after) >= 2 and not self._alike(after[-2], after[-1])
+
+    @staticmethod
+    def _switch_doubt(items: "list[ui.Element]", switch: ui.Element) -> str | None:
+        """(2.1.1) Does the switch's own label, or its row (an element holding the switch's middle, or one whose middle
+        lies within switchlook.ROW_REACH of it on its line, not another switch), say its state in words other than its
+        value does ("Checked" against checked=false)? The words, else None. Phone 2026-12-02: a toggle answered
+        checked=false while its row's label said "Checked" and the screenshot showed it on."""
+        state = bool(switch.checked)
+        cx, cy = switch.center
+        said = ui.state_words(switch.label, row=True)
+        if said is not None and said != state:
+            return f"its label says {'on' if said else 'off'}"
+        for e in items:
+            if e is switch or e.role == "switch" or e.height <= 0:
+                continue
+            holds = e.x <= cx <= e.x + e.width and e.y <= cy <= e.y + e.height
+            beside = abs(e.center[1] - cy) <= switchlook.ROW_REACH and e.height <= 4 * switchlook.ROW_REACH
+            if not (holds or beside):
+                continue
+            for text in (e.value, e.label):
+                said = ui.state_words(text, row=True)
+                if said is not None and said != state:
+                    return f"its row says {'on' if said else 'off'}"
+        return None
+
+    async def _switch_doubt_by_picture(self, switch: ui.Element) -> str | None:
+        """(2.1.1) Does the stream's newest frame (after the touch, fresh) show the switch's track green while its value
+        says off? Only green counts: a switch of another colour shows no green either way, so the picture never says off."""
+        if switch.checked:
+            return None
+        frame = self.hub.latest
+        if (frame is None or self.hub.now_ms() - frame.at > FRESH_FRAME * 1000 or not self._after_touch(frame)
+                or getattr(frame, "picture", None) is not None):
+            return None
+        if await self._green_at(frame, switch.rect) is not True:
+            return None  # (most toggles: no wait)
+        # (CodeRabbit, PR #33) green, but the knob may still be sliding to off: the tree said the new value at once. Only
+        # a frame from after the slide, the switch's box at rest, is believed
+        touched, prev = self._touch_mono, frame
+        until = time.monotonic() + SWITCH_REST_WAIT
+        while (left := until - time.monotonic()) > 0:
+            nxt = await self.hub.next_after(prev.seq, timeout=left)
+            if nxt is None or getattr(nxt, "picture", None) is not None:
+                return None
+            arrived = getattr(nxt, "arrived", None)
+            late = touched is None or (isinstance(arrived, float) and arrived >= touched + SWITCH_SLIDE)
+            if late and self._after_touch(nxt) and self._alike_at(prev, nxt, switch.rect, 0.0) is True:
+                return "the picture shows it on (green)" if await self._green_at(nxt, switch.rect) is True else None
+            prev = nxt
+        return None
+
+    async def _green_at(self, frame: Frame, rect: "tuple[float, float, float, float]") -> bool | None:
+        """(2.1.1) switchlook.is_on for `rect` in a stream frame; None when it can't be decoded."""
+        try:
+            img = await asyncio.to_thread(switchlook.decode, frame.jpeg, self.session.screen)
+        except Exception:  # noqa: BLE001 - no picture, no word
+            return None
+        return switchlook.is_on(img, rect)
 
     async def _changed_by(self, since: Frame, until: float) -> bool:
         """(2.0.4 last review M2) Does a fresh frame unlike `since` come by `until` (time.monotonic), or the one frame
@@ -8571,7 +8774,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if not ocr.available():
             return TextRead.of([]), (f"{failed}, and " if failed else "no text read from the picture: ") + ocr.INSTALL
         frame, asked, at_read = self.hub.latest, self.hub.mono(), self._frame_at_read()
-        if frame is not None and self.hub.now_ms() - frame.at <= FRESH_FRAME * 1000:
+        # (2.1.1 round 3, review L3) never a frame from before the last touch, as for an answer's picture (_after_touch)
+        if frame is not None and self.hub.now_ms() - frame.at <= FRESH_FRAME * 1000 and self._after_touch(frame):
             if self.frame_private(frame):
                 raise Refused("busy", UNLOCK_BUSY)
             picture = await jpeg_of(frame)
@@ -10132,6 +10336,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         meanwhile, so "no change at all" would never come), at most MAX_SCROLL_SWIPES times or SCROLL_CAP seconds."""
         s = self.session
         target, to = a.get("target"), a.get("to")
+        if not a.get("dry_run"):
+            await self._keys_gone_wait()  # (2.1.1: the keyboard that just went down has finished going)
         # (2.1.0 round PF3) a slow app's picture view: no element is known, and the last read's list of what lies past the
         # edges is of an older screen. A drag goes through the screen (at the agent's point, if it gave one); `to: end/start`
         # stops when a drag leaves the picture as it was; `to: target` looks for its text in the picture after each drag
@@ -10683,7 +10889,37 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 self.control.touched()
                 raise Refused("stale", "closing the keyboard opened another screen; nothing else was touched: look "
                                        "again.")
+        if tried and not view.read_keyboard:
+            self._keys_gone_at = time.monotonic()  # (2.1.1: a swipe or scroll right after waits for it to finish going)
         return NOTE_KEYBOARD_STAYED if view.read_keyboard else NOTE_KEYBOARD
+
+    async def _keys_gone_wait(self) -> None:
+        """(2.1.1) Right after the keyboard went down (an action whose answer showed it gone, a Hide keyboard or a Done,
+        or Tapwright's own closing): a swipe or a scroll waits for it to have finished going, at most KEYS_GONE_WAIT from
+        when it began to go: until the stream shows the screen still for KEYS_GONE_STILL (no stream: the whole time).
+        Phone 2026-11-30 (another app's test run): a swipe right after "Hide keyboard" landed on a row while the list
+        moved down, and opened it."""
+        at, self._keys_gone_at = self._keys_gone_at, None
+        if at is None:
+            return
+        left = KEYS_GONE_WAIT - (time.monotonic() - at)
+        if left <= 0:
+            return
+        began = time.monotonic()
+        deadline = began + left
+        seq = self.hub.latest.seq if self.hub.latest is not None else 0
+        first, since = None, began  # (each frame is compared with the first of its run: a slow slide is no stillness)
+        while (rest := deadline - time.monotonic()) > 0:
+            frame = await self.hub.next_after(seq, timeout=rest)
+            if frame is None:
+                break  # (no frame by the deadline: the whole wait was spent)
+            seq, now = frame.seq, time.monotonic()
+            if first is not None and self._alike(frame, first):
+                if now - since >= KEYS_GONE_STILL:
+                    break
+            else:
+                first, since = frame, now
+        trace.note("keys_gone_wait_ms", round((time.monotonic() - began) * 1000))
 
     async def _reflex_took_screen(self, before: list[tuple[str, str, str]], after: list[ui.Element], was_whole: bool,
                                   frame: "Frame | None", keys_top: float | None) -> bool:
@@ -11113,14 +11349,15 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             await wait()
             return
         kept = (s.touch_hook, s.banner_guard, s.front_apps, getattr(s, "before_input", None),
-                getattr(s, "execution_guard", None), getattr(s, "touch_rules", None))
+                getattr(s, "execution_guard", None), getattr(s, "touch_rules", None), getattr(s, "sent_hook", None))
         s.touch_hook, s.banner_guard, s.front_apps, s.before_input, s.execution_guard = None, False, None, None, None
-        s.touch_rules = None
+        s.touch_rules = s.sent_hook = None  # (CodeRabbit, PR #33: a person's touch while aside takes no agent's moment)
         try:
             await self.control.aside(wait)
         finally:
             if self.control.holds_turn():  # (when the turn wasn't taken back, another action may hold it now)
-                s.touch_hook, s.banner_guard, s.front_apps, s.before_input, s.execution_guard, s.touch_rules = kept
+                (s.touch_hook, s.banner_guard, s.front_apps, s.before_input, s.execution_guard, s.touch_rules,
+                 s.sent_hook) = kept
 
 
     def dialog_channel(self, client_id: str) -> dialog.Channel:
@@ -11521,16 +11758,19 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if a.get("force"):
             # `force` skips the checks above and the hit test, never the policy
             _, _, said = await self._last_checks(tool, a, found, hit=False)
-            await self._hosted_proof(found, found.center)  # (`force` never touches a place that isn't known)
-            self._dry(a, f"Would {word} {_brief(found)} at {round(found.center[0])},{round(found.center[1])}.{said}")
+            # (2.1.1 round 3, review L1) the proof and the dry run name the point the touch goes to (Session._target:
+            # a tab-bar item's icon, else the centre)
+            at = ui.touch_point(found, s.screen)
+            await self._hosted_proof(found, at)  # (`force` never touches a place that isn't known)
+            self._dry(a, f"Would {word} {_brief(found)} at {round(at[0])},{round(at[1])}.{said}")
             self._touching(found)
-            done = Noted(ui.without_place(await self._press(target, hold_ms)))  # at its centre, whatever is drawn there
+            done = Noted(ui.without_place(await self._press(target, hold_ms)))  # there, whatever is drawn over it
             done.note = self._forced(view, found)
             return done
         self._guard(view, found)
 
         found, point, said = await self._last_checks(tool, a, found, aim=self._touch_point)
-        at = point or found.center
+        at = point or ui.touch_point(found, s.screen)  # (review L1: where the touch goes)
         await self._hosted_proof(found, at)
         self._dry(a, f"Would {word} {_brief(found)} at {round(at[0])},{round(at[1])}.{said}")
         self._touching(found)
@@ -11608,10 +11848,38 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if action == "cancel":
             name = name or "Cancel"
         await self._last_checks("alert", a, None, hit=False)  # (first: a dry run meets the same gate, review R180 L5)
+        # (2.1.1) a system pill or a banner over the top of the screen (a timer's, a call's, an alarm's: the hit test at
+        # the status bar's clock gives its frame) is no alert, and WebDriverAgent's alert route hangs under it (phone
+        # 2026-11-30: `alert text` under a ringing timer's pill took 35 s and dropped the connection): no alert route is
+        # asked, the answer says what is there. (Round 3, review L2) before the dry run: it answers as the real call would
+        if (over := await self._pill_over()) is not None:
+            raise Refused("not_found", NO_ALERT_UNDER_PILL.format(frame=over))
         self._dry(a, f"Would {action} alert" + (f" using {name!r}." if name else "."))
         if name is not None:
             return await self.session.alert(action, name=name)
         return await self.session.alert(action)
+
+    async def _pill_over(self) -> str | None:
+        """(2.1.1) The hit test at the status bar's clock says a layer that is not a whole screen covers it (a timer's,
+        a call's or an alarm's pill or banner): its frame in words ("at (x, y), w x h pt"), else None (nothing there, a
+        whole screen, which an alert's dimming may be, or no word)."""
+        ask = getattr(self.session, "clock_layer", None)
+        if not callable(ask):
+            return None
+        try:
+            said = await ask()
+        except (ConnectionLost, Refused):
+            raise
+        except Exception as e:  # noqa: BLE001 - no word: the alert route is asked as before
+            self.log(f"alert: clock question: {type(e).__name__}")
+            return None
+        if not (isinstance(said, tuple) and len(said) == 2 and said[0] == session_module.BANNER_OVER and said[1]):
+            return None
+        frame = said[1]
+        if veillib.whole_frame(frame, self.session.screen):
+            return None
+        x, y, w, h = (round(float(v)) for v in frame[:4])
+        return f"at ({x}, {y}), {w} x {h} pt"
 
     async def _swipe(self, view, a: dict) -> str:
         """`swipe`: a drag that barely moves is a touch where it starts, so it goes through the policy as a tap there
@@ -11633,6 +11901,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         elif (row := full_row_swipe(items, x0, y0, x1, y1)) is not None:
             said = await self._full_swipe_ok(a, row)
         self._dry(a, f"Would swipe from ({x0:g}, {y0:g}) to ({x1:g}, {y1:g}).{said}")
+        await self._keys_gone_wait()  # (2.1.1)
         return await ACTIONS["swipe"][0](self.session, a)
 
     async def _full_swipe_ok(self, a: dict, row: ui.Element) -> str:
@@ -11709,11 +11978,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         found = checked if checked is not None else found
         if not force:
             point, shown = aimed, self._touch_point(found)
-        at = point or found.center
+        at = point or ui.touch_point(found, self.session.screen)  # (review L1: where Session._target touches it)
         await self._hosted_proof(found, at)
         self._dry(a, f"Would toggle {_brief(found)} at {round(at[0])},{round(at[1])}.{said}")
         self._touching(found)
-        spot = point or found.center
+        spot = at
         track = self._track(found, spot)
         # (PF3: the picture before, for its verdict)
         was_on = switchlook.is_on(await self._color_picture(), track) if read_once else None
@@ -12987,11 +13256,30 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         return int(width), bool(args.get("labels", False))
 
     async def _newest_frame(self) -> Frame | None:
-        """The newest stream frame if it's recent, else the next one if it comes soon, else None."""
+        """The newest stream frame if it's recent, else the next one if it comes soon, else None. (2.1.1) Never a frame
+        from before the last touch, nor any while the stream stalled since it (_after_touch): None, the phone's own."""
         latest = self.hub.latest
         if latest is not None and self.hub.now_ms() - latest.at <= self.shot_fresh * 1000:
-            return latest
-        return await self.hub.next_after(latest.seq if latest else 0, timeout=self.shot_wait)
+            return latest if self._after_touch(latest) else None
+        frame = await self.hub.next_after(latest.seq if latest else 0, timeout=self.shot_wait)
+        return frame if self._after_touch(frame) else None
+
+    def _after_touch(self, frame: Frame | None) -> bool:
+        """(2.1.1) May `frame` show the screen as it is after the last touch? Not when it came before the touch, nor when
+        the stream stalled since the touch and the frame came within STALL_GAP after the stall (frames right after a
+        stall may be late ones; the stream's own pace after that is live again). True with no touch yet."""
+        if frame is None:
+            return False
+        touched = self._touch_mono
+        if touched is None:
+            return True
+        arrived = getattr(frame, "arrived", None)
+        if not isinstance(arrived, float):
+            return not self.hub.stalled_since(touched)
+        if arrived < touched:
+            return False
+        stalled = self.hub.stalled_at
+        return stalled is None or stalled < touched or arrived >= stalled + STALL_GAP
 
     async def _add_shot(self, answer: dict, view, shot: tuple[int, bool] | None, at_read: bool = True,
                         picture: bytes | None = None) -> dict:
@@ -13021,6 +13309,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             veil = self._kept_veil(view)  # (PF2f, review PF2e finding 4: a layer kept across tree answers)
         try:
             frame = None if picture is not None else view.read_frame if at_read else await self._newest_frame()
+            if frame is not None and not self._after_touch(frame):
+                frame = None  # (2.1.1: a frame from before the last touch, or after a stall since: the phone's own)
             if self.frame_private(frame):  # (M1: an unlock ran when it was taken; a Note, the call itself is done)
                 raise Refused("busy", UNLOCK_BUSY)
             try:
@@ -13034,6 +13324,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 source = await self._phone_picture(width)
                 if self.unlocked_since(asked):
                     raise Refused("busy", UNLOCK_BUSY)
+                if veil is not None and (veil.spare or veil.shown):
+                    # (2.1.1 round 3, review L4) a picture taken now, not the one the layer was judged on: its spared
+                    # boxes were that picture's, so the band is painted whole (as PF2d for an older answer's layer)
+                    veil = dataclasses.replace(veil, spare=(), shown=())
             boxes = [(e.ref, *e.rect) for e in view.items if e.actions] if labels else None
             if veil is None:
                 # (PF2e, review PF2d L12) a picture no text was judged for, with no sign standing: a banner's plate in

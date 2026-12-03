@@ -29,6 +29,7 @@ from .stream import NO_IDLE_WAIT
 FOCUS_POLL, FOCUS_WAIT = 0.1, 1.5  # seconds: how often, and for how long, typing waits for focus to arrive
 AUDIT_TIMEOUT = 60.0  # seconds: XCTest's audit walks the whole screen, element by element
 LOCK_WAIT = 5.0  # seconds: /wda/locked answers in about 10 ms, since it doesn't read the app (measured)
+ALERT_WAIT = 5.0  # (2.1.1) seconds an alert route is waited for (it answers in well under one), asked once
 FIRST_READ_WAIT = 10.0  # seconds: the window size, the first read of the app; past this the app is stuck
 BANNER_ZONE = 200.0  # points from the top: where a notification banner can lie (a touch lower down is never held)
 SPRINGBOARD = "com.apple.springboard"
@@ -246,6 +247,12 @@ NO_LONG: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_no_lon
 # the 8 s read stays for audit, explore, wait_for and `look {"elements": "all"}`, whose callers wait for it knowingly.
 # Unlike NO_LONG, the read budgets learn from such a read as from any
 LONG_READS: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_long_reads", default=True)
+# (2.1.1, round 2) an explicit `look {"elements": "all"}`: its read gets the long budget once, from the start, whatever
+# the app's block after a cut long read, its short-budget memory (a read left unasked too) or what plays on its screen
+# (a shopping app's elements looks answered "Elements: none" and a second look 3-5 s later read whole). The daemon
+# sets an empty list; the read puts in it how that one long read went: "whole", "cut" (its answer, cut short even so),
+# "silent" (no answer in its time) or "unread" (refused or unreadable: then read as before). None: any other read.
+FULL_READ: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("tapwright_full_read", default=None)
 # (CodeRabbit, PR #32) does this front question record its app for the next read's plan (Session.front_seen)? The short
 # read after a picture answer asks with it False: an app forward for a moment then must not plan a call's read
 FRONT_RECORDS: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_front_records", default=True)
@@ -469,6 +476,15 @@ class ReadBudget:
             elif not said:
                 return "same"
         return "unseen" if unseen else "other"
+
+    def readable(self, bundle: str | None) -> bool:
+        """Did a long read of `bundle` come back whole (slow but readable)?"""
+        return bundle in self._readable
+
+    def not_slow(self, bundle: str | None) -> None:
+        """(2.1.1, round 2) A long read of `bundle` that came back whole within the normal budget proves no slowness:
+        elements:all's read (FULL_READ) goes out with the long budget for any app, a quick one too."""
+        self._readable.discard(bundle)
 
     def slow(self, bundle: str | None) -> bool:
         """Is `bundle` slow but readable now: its reads are planned with the long budget (unless something plays)?"""
@@ -1243,6 +1259,9 @@ class Session:
         # Awaited with a touch's length in ms just before each touch while it is set: the daemon sets it for the
         # agent's actions (Tapline is told the touch is the agent's), never for a person's input from the live view
         self.touch_hook = None
+        # (CodeRabbit, PR #33) called (no await) as a touch really goes out: after the banner gate, the front check, the
+        # guard and the input checks, right before the runner request or the first HID report
+        self.sent_hook = None
         # A one-use authorization check installed by the daemon. It runs at HTTP dispatch, after banner waits,
         # touch_hook, session setup and runner probing, and is retained across a refused fast-route fallback.
         self.before_input = None
@@ -1525,8 +1544,18 @@ class Session:
             await self._gate()  # (2.0.3) the app in front, right before the touch request goes to the runner
         if validate is not None:
             await validate(self.input_point)
+        sent = getattr(self, "sent_hook", None) if input_request else None
+
+        async def then_sent(guard=guard, sent=sent) -> None:
+            # (CodeRabbit, PR #33, follow-ups) the touch's moment is taken at the device's very last check, as the bytes
+            # go out: after any wait for a connection and after the final guard, which may still refuse the send
+            if guard is not None:
+                await guard()
+            if sent is not None:
+                sent()
+        last_check = then_sent if sent is not None else (guard if method == "POST" else None)
         pending = None if QUIET.get() else trace.request(method, path)
-        token = device_module.BEFORE_SEND.set(guard if method == "POST" else None)
+        token = device_module.BEFORE_SEND.set(last_check)
         try:
             answer = await self.device.http(method, full, payload, timeout)
         except BaseException:
@@ -1708,6 +1737,15 @@ class Session:
             budget, unasked = normal, False
         if cap is not None:
             budget, unasked = min(budget, cap), False
+        full = FULL_READ.get()
+        full_now = (full is not None and not full and cap is None and self.budgets.long_on and long_here
+                    and timeout - (time.monotonic() - began) >= long_wait)
+        if full_now:
+            # (2.1.1, round 2) `look {"elements": "all"}`: the long budget at once, once, past the block, the short
+            # budget's memory and what plays; a read left unasked would make "Elements: none" up with no read at all
+            budget, unasked = long_ms, False
+            if mark is None:
+                mark, _ = await self._still_mark(check=False)  # (the screen its block would hold for, if it is cut)
         if bundle_long and not slow and budget == normal and not unasked:
             mark, _ = await self._still_mark(check=False)
         if unasked and self.tw_version >= FRONT_VERSION and bundle is not None:
@@ -1716,17 +1754,25 @@ class Session:
                 return source
         if budget == long_ms and budget > normal:
             # a slow but readable app, nothing playing on its screen: the long budget is this read's own
+            known, sent_at = self.budgets.readable(bundle), self.budgets.clock()
             source, silent = await self._long_read(timeout, bundle, normal, mark)
+            if full_now and full is not None:
+                full.append("silent" if silent else "unread" if source is None else
+                            "whole" if self.last_tier == "full" else "cut")
+                if (full[-1] == "whole" and not known
+                        and (self.budgets.clock() - sent_at) * 1000 < normal):
+                    self.budgets.not_slow(bundle)  # (whole within the normal budget: a quick app stays one)
             if source is not None:
                 if _root_bundle(source) in (None, bundle):  # (not a banner's SpringBoard tree)
                     self._note_long(source, began, tell=False)  # (the agent was told when the try made the first answer)
                 self.budget_app = _root_bundle(source) or bundle
                 return source
-            if silent and bundle is not None:
+            if silent:
                 # (CodeRabbit, PR #30) no answer in its time: the runner may still be reading it ("a request that timed
                 # out keeps running"), and a read sent now would queue behind it, get no answer either, be asked again
-                # and drop the line. Answered here as a cut read, the runner asked nothing more
-                return self._root_here(bundle, LONG_SILENT_WHY.format(bundle=bundle))
+                # and drop the line. Answered here as a cut read, the runner asked nothing more. (CodeRabbit, PR #33)
+                # Also with no app known (elements:all before any read): the root then names none, as the runner's may
+                return self._root_here(bundle, LONG_SILENT_WHY.format(bundle=bundle or "the app in front"))
             budget = normal  # (refused or unreadable: counted as cut, and read as in 2.0.2)
             mark = None
             timeout = max(0.1, timeout - (time.monotonic() - began))  # (re-check R203b L-b: what is left of it)
@@ -1905,10 +1951,16 @@ class Session:
         age = self.budgets.tried_ago(bundle) or 0.0
         return self._root_here(bundle, UNASKED_WHY.format(bundle=bundle, age=age), front[1])
 
-    def _root_here(self, bundle: str, why: str, pid: int | None = None) -> str:
+    def _root_here(self, bundle: str | None, why: str, pid: int | None = None) -> str:
         """The `root` answer a read of `bundle` would get, made here (the application node, the screen in points), with
-        `why` as the read's reason: for a read left unasked, or a long read that got no answer (2.0.3)."""
-        node: dict = {"t": "Application", "r": [0, 0, self.screen[0], self.screen[1]], "b": bundle}
+        `why` as the read's reason: for a read left unasked, or a long read that got no answer (2.0.3). With no app
+        known (`bundle` None) the node names none, as a runner's root it can't name an app for (`b` left out)."""
+        node: dict = {"t": "Application", "r": [0, 0, self.screen[0], self.screen[1]]}
+        if bundle is not None:
+            node["b"] = bundle
+        # (last review 2.1.1 M2) a root made here naming no app: its snapshot asks the runner nothing (no front question
+        # behind a long read that got no answer); the app is then unknown, and the look is refused with nothing shown
+        self._nameless_made = bundle is None
         if pid is not None:
             node["pid"] = pid
         label = self.read_app[0] if isinstance(self.read_app, tuple) and self.read_app[1] == bundle else \
@@ -2251,6 +2303,13 @@ class Session:
         self.items, self.offscreen, self.behind = tree.items, tree.offscreen, tree.behind
         self.last_insets = (tree.top_inset, tree.bottom_inset)
         known = tree.app
+        made, self._nameless_made = getattr(self, "_nameless_made", False), False
+        if known is None and tree.tier != "full" and made:
+            self.app = self.read_app = None  # (last review 2.1.1 M2: a made root naming no app; the runner isn't asked)
+            self.last_alert, self.last_keyboard = tree.alert, tree.keyboard
+            self.last_tree = tree
+            self._seen_tree(tree)
+            return Snapshot(tree, None, self.scale)
         if known is None and tree.tier != "full" and self.tw_version >= FRONT_VERSION:
             # (2.0, worker H) a cut-short root that names no app: activeAppInfo reads the app (1.7-30 s on TikTok's feed);
             # route version 11 says which app is in front without reading it, and if it can't say, the app isn't known
@@ -2448,7 +2507,7 @@ class Session:
         hit = ui.resolve(self.items, target)
         if isinstance(hit, tuple):
             return hit[0], hit[1], f"({round(hit[0])}, {round(hit[1])})"
-        cx, cy = hit.center
+        cx, cy = ui.touch_point(hit, self.screen)  # (2.1.1: a tab-bar item at its icon)
         return cx, cy, hit.line(actions=False)
 
     # ---- acting ----
@@ -3467,6 +3526,8 @@ class Session:
                 await guard()
             if validate is not None:
                 await validate(self.input_point)
+            if input_ and (sent := getattr(self, "sent_hook", None)) is not None:
+                sent()  # (CodeRabbit, PR #33) after the gate and the checks: the first HID report comes next
             pending.append(None if QUIET.get() else trace.request("POST", f"{HANDS_PATH}/{what}"))
 
         began = time.monotonic()
@@ -4065,18 +4126,21 @@ class Session:
         label) is compared first when no other listed input has it, then its rect against where a fresh read of the
         tree shows the field now (under the tap, when another input has its key too). Without this, keys would land in
         the old field. An element that goes stale as the field takes focus (React Native redraws it) is "not yet";
-        raised (_FieldGone) only when the wait ends on it."""
+        raised (_FieldGone) only when the wait ends on it. (2.1.1, round 2) The wait ends on a question asked once the
+        focus had its whole FOCUS_WAIT: on a busy app one question took 3.4 s and said "nobody" (it was asked before the
+        field took the focus), and that one answer refused the typing; the field had the focus by the next call."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + FOCUS_WAIT
         while True:
             gone = False
+            asked_at = loop.time()
             element = await self._active_element()
             try:
                 if element and await self._is_field(element, field, point=point, tapped=tapped):
                     return element
             except _FieldGone:
                 gone = True
-            if loop.time() >= deadline:
+            if asked_at >= deadline:
                 if gone:
                     raise _FieldGone()
                 return None
@@ -4250,13 +4314,19 @@ class Session:
         if action != "text":
             self.typed_into = None
         try:
+            # (2.1.1) bounded, and never asked twice: WebDriverAgent's alert route can hang under a system layer (a timer's
+            # pill: 35 s, then a dropped connection, phone 2026-11-30); its silence is a timeout, not a lost line
             if action == "text":
-                return (await self._call("GET", "/session/{sid}/alert/text")).get("value") or "(no alert)"
+                return (await self._call("GET", "/session/{sid}/alert/text", timeout=ALERT_WAIT,
+                                         once=True)).get("value") or "(no alert)"
             await self._touching(TAP_MS)
             chosen = "dismiss" if action == "cancel" else action
             button = (name or "Cancel") if action == "cancel" else name
             await self._call("POST", f"/session/{{sid}}/alert/{chosen}",
-                             {"name": button} if button is not None else {}, again=False)
+                             {"name": button} if button is not None else {}, again=False, timeout=ALERT_WAIT)
+        except Unanswered:
+            raise Unanswered(f"WebDriverAgent didn't answer the alert request within {ALERT_WAIT:g} s (a system layer "
+                             "may be over the screen); look at the screen before trying again") from None
         except DeviceError as e:
             if "no such alert" in str(e).lower() and not isinstance(e, ConnectionLost):
                 raise Refused("not_found", "no alert on screen.") from e

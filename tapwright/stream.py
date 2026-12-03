@@ -200,6 +200,13 @@ class MjpegParser:
 
 
 HISTORY = 64  # recent frames kept (about 2.5 s at 25 fps), so a settle can see what happened during an action
+# (2.1.1) A silence this long inside one connection is a stall: WDA's stream sends frames continuously (about 22 a
+# second), so the frames that come after such a gap may be pictures queued during it, arriving late (a frame's `at` is
+# its arrival, not its capture). Seen on the phone 2026-12-03: the stream stalled again and again ("no frame for 5 s")
+# while a slow app's tree reads held the runner, and a tap that opened another screen was answered "No visible change"
+# from frames alike the one before it.
+STALL_GAP = 1.0
+STALL_GAPS = 8  # ... or this many median frame gaps, whichever is longer (a slow preset's 10 fps)
 
 
 class FrameHub:
@@ -216,9 +223,33 @@ class FrameHub:
         # (2.1.0 round PF4b) called with each frame as it is published, on the event loop; each must be cheap and its
         # failure is its own (the frame goes out whatever a watcher does)
         self.watchers: list[Callable[[Frame], None]] = []
+        # (2.1.1) when the stream last stalled (monotonic seconds): a silence of STALL_GAP inside one connection, seen
+        # as the next frame came, or the pump's own "no frame" timeout. None: never
+        self.stalled_at: float | None = None
+        self._opened = True  # the next frame is the first of a new connection (no gap is measured to it)
 
     def publish(self, jpeg: bytes) -> Frame:
         return self._put(lambda seq, at: Frame(seq, at, jpeg))
+
+    def opened(self) -> None:
+        """(2.1.1) A new stream connection: its first frame is a fresh capture, never a late one from a gap."""
+        self._opened = True
+
+    def stalled(self, at: float | None = None) -> None:
+        """(2.1.1) The stream stalled (the pump's timeout, a drop): frames from before it are no word on the screen now."""
+        self.stalled_at = self._mono() if at is None else at
+
+    def stalled_since(self, since: float) -> bool:
+        """(2.1.1) Did the stream stall at or after `since` (monotonic seconds), or is it silent now for a stall's time?
+        Then a run of alike frames proves nothing about the screen after `since`."""
+        if self.stalled_at is not None and self.stalled_at >= since:
+            return True
+        age = self.age()
+        return age is not None and age >= self._stall_gap()
+
+    def _stall_gap(self) -> float:
+        gap = self.gap()
+        return max(STALL_GAP, STALL_GAPS * gap) if gap else STALL_GAP
 
     def publish_frame(self, picture: Picture, arrived: float | None = None) -> PictureFrame:
         """A frame of a decoded picture (no JPEG is made until something reads it). `arrived` is when the picture
@@ -232,6 +263,11 @@ class FrameHub:
         self._seq += 1
         self.latest = make(self._seq, self.now_ms() - round(ago * 1000))
         arrived = self._mono() - ago
+        if self._arrivals and not self._opened and arrived - self._arrivals[-1] >= self._stall_gap():
+            # (2.1.1: frames after a silence may be late ones) (CodeRabbit, PR #33) a backdated arrival (a picture
+            # published after it was decoded) never moves a newer stall back
+            self.stalled_at = arrived if self.stalled_at is None else max(self.stalled_at, arrived)
+        self._opened = False
         # (CodeRabbit, PR #30 cycle 2) the frame keeps its monotonic arrival: after it leaves the kept history, when it
         # came is still known without the wall clock (a step back made a frame of an unlock look old enough to show)
         object.__setattr__(self.latest, "arrived", arrived)  # (Frame is frozen; not a field: equality is unchanged)
@@ -407,6 +443,7 @@ class StreamPump:
                 delay = min(delay * 2, 10.0)
                 continue
             parser = MjpegParser()
+            self.hub.opened()
             try:
                 while not self._unwatched() and not self.suspended():
                     chunk = await asyncio.wait_for(conn.recv_any(262144), self.stall)
@@ -417,8 +454,10 @@ class StreamPump:
                             self.hub.publish(jpeg)
                         delay = self.retry
             except asyncio.TimeoutError:
+                self.hub.stalled()
                 self.log(f"stream: no frame for {self.stall:.0f} s; opening it again")
             except Exception as e:
+                self.hub.stalled()
                 self.log(f"stream: dropped ({e}); opening it again")
             finally:
                 try:

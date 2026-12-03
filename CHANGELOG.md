@@ -1,5 +1,57 @@
 # Changelog
 
+## 2.1.1 (2026-12-03)
+
+Fixes from real use of 2.1.0. Runner 15 as before.
+
+- A touch's answer is never made from the live stream's pictures from before it. While a slow app held the phone's
+  runner, the stream stalled again and again, and a tap that opened a shopping app's search screen answered "No visible
+  change": the pictures after the tap were old ones. Now a stall is noticed (a silence in the stream, or the stream
+  reopened), and then "nothing changed" isn't believed: the answer reads the screen. On an app answered from its
+  picture, a touch that showed no change in the stream is answered from the phone's own picture taken after it. The
+  picture an answer sends is never one from before the touch: the touch's moment is when it goes out, after any wait
+  for a banner, and a dry run or a call refused before its touch doesn't move it. The trace notes `stream_stall`.
+- A tab bar's item is touched at its icon. Two apps ignored taps at the middle of a bottom tab (its label, low in the
+  home indicator's strip) and took them at its icon. A touch on a tab-bar item, or on any element up to 100 pt tall that
+  reaches into the bottom 34 pt, now goes a quarter of the way down its frame (at most 20 pt below its top). A point
+  `{x, y}` goes where you say. A dry run names the point the touch would go to.
+- A touch connection that reaches nothing is found sooner. After the cable was reseated, every tap was acknowledged
+  and did nothing, and on a map with a ticking timer the safeguard never counted them, because the screen kept
+  changing. Now every connect (the start, and each reconnect) opens the touch connection anew, and its first touch at an
+  element that changes nothing opens it again at once. And an element touch is judged by its own box: changed there, it
+  landed. The same in every picture after it is a miss when the screen was already changing before the touch (a ticking
+  timer) or never stood still after it. On a screen that stood still, a change elsewhere that then stands (a count
+  beside a "+" with no press feedback, a keyboard coming up for a field) still counts as landed.
+- `alert` under a system pill no longer hangs. `alert text` while a ringing timer's pill was up took 35 s and dropped the
+  connection. When the hit test at the status bar's clock finds a pill or banner there (a timer's, a call's, an
+  alarm's), `alert` answers `not_found` at once, saying what is there, and asks nothing else (a dry run answers the
+  same). The alert routes are waited
+  for 5 s at most and asked once: their silence is a `timeout`, not a dropped line.
+- `toggle` checks its verdict. A switch whose value says its state in words (`On`, `Checked`) reads so, on screen and in
+  the list of what lies off screen. When its label or its row says the other state (`Checked`), or the picture shows it
+  green while its value says off, the answer says both and asks you to look, never "still checked=false". Green counts
+  only once the knob has finished sliding (a picture from at least 0.4 s after the touch with the switch at rest,
+  waited for up to 0.8 s and only when the first picture shows green).
+- `tap {"text": ...}` and the other target keys at the top level are refused with where they go: `tap takes text inside
+  target, not beside it: write {"target": {"text": …}}`.
+- A swipe or scroll right after the keyboard went down (Hide keyboard, a Done) waits for it to finish going: until the
+  screen stands still, at most 0.6 s. A swipe had landed on a row while the list moved, and opened it.
+- (2.1.0 last review L3) A password field read on one line with its label ("Password ••••••") counts its dots for the
+  answer's words. L1, L2 and L4 are left as they were (L1 would ask the clock inside `wait_for`'s polls, which 2.1.0 ruled
+  out; the review asked no change for L2 and L4).
+- `look {"elements": "all"}` gets the long read (8 s) every time you ask. On a busy shopping app it often answered
+  `Elements: none` and a second look a few seconds later read the whole screen: after a long read on the same screen
+  had been cut, or a read had just been cut, or while the picture moved, it got 3 s, 1.5 s or no read at all. Now it
+  gets the 8 s read once, from the start. When even that read is cut, a note says so: the app was busy; look again in
+  a few seconds. When it gets no answer at all, no other read is sent behind it, also before any app is known.
+- `type_text` into a field on a busy app no longer says "didn't take focus" too soon. Its tap had gone out, but the
+  phone took 3.4 s to say which field had the focus, and that one late answer ended the wait. Now the wait ends only on
+  a question asked after the field had its whole time to take the focus.
+- `grants --revoke-all` dates its audit lines with the same clock as its revoke marks.
+- The docs say what the code does since 1.7.5: no button word (Buy, Delete, Send, Post, Sign out) holds an agent's own
+  touch or asks a person for it. Only `explore`'s and a repair's own moves are held, by their skip floor. The host's
+  dialog is for moments that need a person, such as unlocking the phone.
+
 ## 2.1.0 (2026-11-30), "the Picture Update"
 
 Slow apps answer from the screen's picture, and other apps' notifications stay out of the answers. Runner 15 as before.

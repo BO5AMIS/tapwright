@@ -59,6 +59,24 @@ NOT_IN_MCP["wait_for"] = NOT_IN_MCP.get("wait_for", set()) | {"network_idle"}  #
 NOT_IN_MCP["explore"] = {"account"}  # §25.8's, not offered in Tapwright 1.8.0: answered unsupported in plain words (R180 M3)
 
 
+TARGET_KEYS = ("ref", "id", "label", "text", "x", "y")  # what goes inside `target`, never beside it
+
+
+def misplaced(tool: str, args: dict) -> str | None:
+    """(2.1.1) A target's own key given at the top level of a tool that takes `target` (`tap {"text": "Cart"}`, or
+    beside a `target`): the refusal, saying where it goes; None otherwise. Agents wrote `tap {"text": ...}` and
+    were told only that `target` was missing (2026-11-30). type_text's own `text` is its text, not a target."""
+    allowed = ALLOWED.get(tool)
+    if not isinstance(args, dict) or allowed is None or "target" not in allowed:
+        return None
+    keys = [k for k in TARGET_KEYS if k in args and k not in allowed]
+    if not keys:
+        return None
+    shown = "{" + ", ".join(f'"{k}": …' for k in keys) + "}"  # (the names only: an answer never echoes the input)
+    return (f"{tool} takes {' and '.join(keys)} inside target, not beside it: write {{\"target\": {shown}}} "
+            f"(target is exactly one of ref, id, label, text, or x with y).")
+
+
 def unknown(tool: str, args: dict) -> list[str]:
     """The names in `args` that `tool` doesn't take; none for a tool the table doesn't know (the daemon refuses it)."""
     allowed = ALLOWED.get(tool)
@@ -71,7 +89,9 @@ def refusal(tool: str, names: list[str], prefix: str = "") -> str:
 
 
 def check(tool: str, args: dict, prefix: str = "") -> None:
-    """`bad_params` when `args` has a name `tool` doesn't take."""
+    """`bad_params` when `args` has a name `tool` doesn't take (a target's own key says to put it inside `target`)."""
+    if (said := misplaced(tool, args)) is not None:
+        raise Refused("bad_params", f"{prefix}{said}")
     names = unknown(tool, args)
     if names:
         raise Refused("bad_params", refusal(tool, names, prefix))

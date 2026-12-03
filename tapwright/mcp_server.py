@@ -26,7 +26,7 @@ from mcp.server.mcpserver.exceptions import ToolError, UnexpectedToolError
 from mcp.types import CallToolResult, ImageContent, TextContent, ToolAnnotations
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from . import client, device, exploretool, hostdialog, policy, repair, scriptrepair, ui, uxcheck
+from . import client, device, exploretool, hostdialog, params, policy, repair, scriptrepair, ui, uxcheck
 from .descriptions import describe, instructions
 
 logger = logging.getLogger("tapwright")
@@ -87,6 +87,9 @@ class TapwrightServer(MCPServer):
     async def call_tool(self, name, arguments, context=None):
         token = _CONTEXT.set(context)  # the tool reads it to reach the host's dialog (hostdialog.py)
         try:
+            # (2.1.1) `tap {"text": ...}`: the schema would only say that target is missing; say where the text goes
+            if (said := params.misplaced(name, arguments)) is not None:
+                return _error("bad_params", said)
             return await super().call_tool(name, arguments, context)
         except UnexpectedToolError:
             logger.exception("tool %s crashed", name)
