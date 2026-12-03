@@ -405,6 +405,9 @@ class Device:
         self._gone_at: float | None = None  # when that screen was first seen gone, for the pause before the next start
         self._hurry = False  # see hurry()
         self._answered_at: float | None = None  # when the running runner last answered _still_answers (monotonic)
+        # (2.1.2) when the phone's own device channel (its process list) last answered (monotonic): the watchdog's
+        # witness that the phone is there while the runner is stuck
+        self.channel_at: float | None = None
 
     # ---- the tunnel ----
     async def connect(self) -> None:
@@ -688,6 +691,7 @@ class Device:
         from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
         async with DvtProvider(self.rsd) as dvt, DeviceInfo(dvt) as info:
             procs = await info.proclist()
+        self.channel_at = time.monotonic()
         # iOS calls its passcode screen an application too: it is never "the app in front" (closing it as a
         # frozen app would take the screen away from the person typing)
         return [p["bundleIdentifier"] for p in procs
@@ -728,6 +732,7 @@ class Device:
         from pymobiledevice3.services.dvt.instruments.dvt_provider import DvtProvider
         async with DvtProvider(self.rsd) as dvt, DeviceInfo(dvt) as info:
             raw = await info.proclist()
+        self.channel_at = time.monotonic()
         return [Proc(p["pid"], _started_of(p), p.get("bundleIdentifier") or None)
                 for p in raw if isinstance(p.get("pid"), int)]
 

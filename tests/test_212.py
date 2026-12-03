@@ -140,3 +140,55 @@ def test_typing_by_the_picture_on_a_stuck_app_answers_too_busy_not_a_dropped_lin
         assert d.state == "live"
         await finish(stop, task)
     run(go)
+
+
+# ---- 2: the watchdog never says "gone" while the phone answers ----
+
+def test_the_watchdog_says_the_app_isnt_answering_while_the_phone_answers_over_usb():
+    """Phone 2026-12-03: "the phone has gone ... (unplugged?)" after 63 s of reconnecting, while its process list answered
+    over USB every 3.4 s. With the device channel answering, the state is said as the app in front not answering."""
+    from tapwright import watchdog
+    said, now = [], [0.0]
+    w = watchdog.Watchdog(lambda kind, text: said.append((kind, text)), clock=lambda: now[0], grace=60)
+    w.state("live", "USB")
+    for t in (1, 30, 61, 120):
+        now[0] = t
+        w.state("reconnecting", answering=True)
+    assert said == [("not_answering", watchdog.NOT_ANSWERING)]
+    assert "close_app" in watchdog.NOT_ANSWERING and "open_app" in watchdog.NOT_ANSWERING
+    now[0] = 130
+    w.state("live", "USB")
+    w.state("reconnecting")  # (the channel quiet too: the phone may really have gone)
+    now[0] = 191
+    w.state("reconnecting")
+    assert said[-1] == ("gone", watchdog.GONE_USB)
+
+
+@pytest.mark.parametrize("witness", ["recent", "asked", "none"])
+def test_the_daemons_watchdog_asks_the_device_channel_before_saying_gone(witness):
+    import time
+
+    from tapwright import watchdog
+
+    async def go():
+        logged: list = []
+        d = make(log=logged.append)
+        now = [0.0]
+        d.watchdog = watchdog.Watchdog(d._watchdog_say, clock=lambda: now[0], grace=60)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        device = d.session.device
+        if witness == "recent":
+            device.channel_at = time.monotonic()
+        elif witness == "asked":
+            async def foreground_apps():
+                return ["com.example.shop"]
+            device.foreground_apps = foreground_apps
+        d._set_state("reconnecting", "the connection dropped")
+        now[0] = 61.0  # (the grace has passed, the daemon still reconnecting)
+        await d.watch_once()
+        said = [line for line in logged if line.startswith("Watchdog:")]
+        assert said == ([watchdog.GONE_USB] if witness == "none" else [watchdog.NOT_ANSWERING])
+        stop.set()
+        await asyncio.wait_for(task, 2)
+    run(go)

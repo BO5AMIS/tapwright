@@ -1055,6 +1055,10 @@ PACE_QUIET = (30.0, 2.0, 1.0)  # seconds without an agent call, a person's input
 PACE_TICK = 0.25  # how often the pace is checked
 LOOP_TICK, LOOP_HELD, LOOP_SAY_EVERY = 0.05, 0.3, 10.0  # seconds: see Daemon._watch_loop
 WATCH_TICK, BATTERY_EVERY = 15.0, 300.0  # seconds: the watchdog's look at the state, and at the battery (§24.5)
+# (2.1.2) seconds: the phone's device channel (its process list) counts as answering for the watchdog when it answered
+# within CHANNEL_FRESH (two watch ticks: a phone unplugged GRACE ago answered longer ago than that); else it is asked
+# once, CHANNEL_ASK at most
+CHANNEL_FRESH, CHANNEL_ASK = 2 * WATCH_TICK, 5.0
 WATCH_NOTES = 5  # the watchdog's messages an agent's next answer carries at most
 BACK_STILL_PAUSE, BACK_STILL_TRIES = 0.3, 6  # see Daemon._still_back
 SWIPE_UNCHANGED = "no_action: the screen didn't change after back's edge swipe (it moved and came back, or never moved)"
@@ -2519,7 +2523,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         self.state, self.detail = state, detail
         watch = getattr(self, "watchdog", None)
         if watch is not None:
-            watch.state(state, getattr(self.session.device, "via", None))
+            # (2.1.2: the device channel's newest answer, as watch_once takes it; no question from here)
+            watch.state(state, getattr(self.session.device, "via", None),
+                        answering=state not in watchlib.UP and self._channel_fresh())
         if state in ("live", "locked"):
             self._connected.set()
         else:
@@ -2960,7 +2966,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 self.log(f"watchdog: {e}")
 
     async def watch_once(self) -> None:
-        self.watchdog.state(self.state, getattr(self.session.device, "via", None))
+        answering = False
+        if self.state not in watchlib.UP and self.state not in watchlib.STUCK:
+            answering = await self._device_answers()
+        self.watchdog.state(self.state, getattr(self.session.device, "via", None), answering=answering)
         now = time.monotonic()
         if self.state in watchlib.UP and now - self._battery_at >= self.battery_every:
             self._battery_at = now
@@ -2971,6 +2980,27 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 except Exception:
                     percent, charging = None, None
                 self.watchdog.battery(percent, charging)
+
+    def _channel_fresh(self) -> bool:
+        """(2.1.2) Did the phone's device channel answer within CHANNEL_FRESH (Device.channel_at)?"""
+        at = getattr(getattr(self, "session", None) and self.session.device, "channel_at", None)
+        return isinstance(at, float) and time.monotonic() - at < CHANNEL_FRESH
+
+    async def _device_answers(self) -> bool:
+        """(2.1.2) While the daemon's state is down: does the phone's own device channel answer (its process list, which
+        answers while the runner is stuck behind a frozen app)? Its newest answer (Device.channel_at) within
+        CHANNEL_FRESH, else one question now (CHANNEL_ASK at most). False when it can't be asked."""
+        if self._channel_fresh():
+            return True
+        device = self.session.device
+        ask = getattr(device, "foreground_apps", None)
+        if getattr(device, "rsd", None) is None or not callable(ask):
+            return False
+        try:
+            await asyncio.wait_for(ask(), CHANNEL_ASK)
+        except Exception:
+            return False
+        return True
 
     def _watchdog_say(self, kind: str, text: str) -> None:
         """One watchdog message: the log, each host's dialog channel (a `notice`; the MCP server shows it in chat
