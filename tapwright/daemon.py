@@ -5787,8 +5787,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                         own = self._read_root[0] if self._read_root is not None else None
                         box["app"] = self._meant_app(view, own)
             box["mark"] = self._mark()  # where the stream stands as the gesture goes out
-            # (2.1.1) the touch's moment: no frame that came before it, and no frames after a stall since, make an answer
-            box["touch_mono"] = self._touch_mono = self.hub.mono()
+            # (2.1.1) the touch's moment: no frame that came before it, and no frames after a stall since, make an answer.
+            # (CodeRabbit, PR #33) Here only the action's start: each touch as it goes out sets it (touching, below), so a
+            # banner wait or a check before the touch never counts as after it. The daemon's own (_touch_mono) moves
+            # only when a touch went out or the handler ended (an open_app sends no touch); a dry run, or a call refused
+            # before any touch, never moves it
+            if not dry:
+                box["touch_mono"] = self.hub.mono()
             # (2.1.1) whether the keyboard was up as the touch went out: an answer that shows it gone starts its going here
             box["keys_up"], box["touch_at"] = bool(view.read_keyboard), time.monotonic()
             trace.baseline(box["mark"][1])
@@ -5837,6 +5842,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             try:
                 out = await (handler(view, use) if handler else call(s, use))
                 box["input"] = True  # (it ended: its answer says what it did)
+                if "touch_mono" in box and not box.get("touched"):
+                    self._touch_mono = box["touch_mono"]  # (an action with no touch of its own: from its start)
                 return out
             except Refused as e:
                 if touched_first and "nothing was touched" in str(e):
@@ -5895,6 +5902,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
 
             async def touching(ms: float) -> None:
                 box["input"] = True  # an input of this call is going out (the aimed app is kept then: act)
+                if not dry:  # (CodeRabbit, PR #33) the touch's moment is when it goes out, not when the action began
+                    box["touch_mono"] = self._touch_mono = self.hub.mono()
+                    box["touched"] = True
                 if grant_call is not None:
                     grant_call.touched = True  # (a grant's use is never given back once a touch went out: A-L1)
                 if by_read:
