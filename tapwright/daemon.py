@@ -306,6 +306,9 @@ TARGET_STILL_PAD = -2.0
 # and _alike_at's box takes one thumb pixel more at its far edges, so a box's edge mixes in what lies around it. An
 # element under 20 pt tall or wide has nothing left to look at: it is judged as before
 OWN_BOX_PAD = -10.0
+# (2.1.1 round 3, review M1) seconds before a touch in which a change of the screen elsewhere shows it was changing on its
+# own (a timer ticking once a second ticks within it): then the touched box alike after the touch is a miss (_moved_around)
+MOVED_BEFORE = 1.5
 KEYS_GONE_WAIT = 0.6  # (2.1.1) seconds from the keyboard's going a swipe or scroll may wait for it to have gone
 KEYS_GONE_STILL = 0.15  # (2.1.1) ... ending sooner once the stream shows the screen still this long
 # (2.0.4, the drivers: a selection's checkmark showed after the 1.5 s) an element touch that changed nothing has the
@@ -8428,7 +8431,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         own = self._own_box_changed(since, rect) if rect is not None else None
         if own is True:
             landed = True
-        elif own is False and name != "toggle":
+        elif own is False and name != "toggle" and (not done.still or self._moved_around(since)):
+            # (2.1.1 round 3, review M1) the box alike is a miss only on a screen whose change elsewhere can't be the
+            # touch's own: one already changing before the touch, or one that never stood still after it. A "+" with
+            # no press feedback (the count beside it changes) or a field (the keyboard comes up) changes the rest of a
+            # still screen once and stands: landed, as before 2.1.1
             landed = False
         elif done.changed and done.still:
             landed = True
@@ -8474,6 +8481,20 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 return True
             compared += 1
         return False if compared >= 2 else None
+
+    def _moved_around(self, since: Frame) -> bool:
+        """(2.1.1 round 3, review M1) Was the screen changing around a touch on its own: a kept frame of the last
+        MOVED_BEFORE seconds before `since` (the frame as the touch went out) unlike it (a ticking timer, a map), or the
+        last two frames after it unlike each other (it never stood still)? False when the frames say neither, or can't
+        say it (no history before the touch)."""
+        frames = self.hub.recent()
+        upto = next((t for t, f in frames if f.seq == since.seq), None)
+        if upto is not None:
+            before = [f for t, f in frames if f.seq < since.seq and t >= upto - MOVED_BEFORE]
+            if any(not self._alike(f, since) for f in reversed(before)):  # (newest first: a change ends the look)
+                return True
+        after = [f for _, f in frames if f.seq > since.seq]
+        return len(after) >= 2 and not self._alike(after[-2], after[-1])
 
     @staticmethod
     def _switch_doubt(items: "list[ui.Element]", switch: ui.Element) -> str | None:
