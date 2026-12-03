@@ -217,8 +217,9 @@ what it learns. No model runs inside Tapwright and no API key is asked for. Test
 (`--accounts FILE`): the agent says `tester2`, the tool types the password, and no answer, log or map holds it.
 `brief: true` (or `tapwright mcp --brief`) shortens answers; `tapwright call look` makes a call without an
 MCP connection, to the running `tapwright serve` (whole-phone control by default); and a
-person's OK can be given in your chat, through the host's dialog, as well as in the live view (`--no-dialog` turns
-that off).
+moment that needs a person (unlock the phone, the XCTest passcode prompt) can be answered in your chat, through the
+host's dialog, as well as in the live view (`--no-dialog` turns that off). No button word (Buy, Delete, Send, Post,
+Sign out) gates an agent's own touch: the agent decides, guided by its user (1.7.5).
 
 ## Live view
 

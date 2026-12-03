@@ -127,8 +127,9 @@ ones as the daemon's own settings.
   `~/.tapwright/maps`. Point it at a folder in your project and a team, CI and Tapline share what was learned.
 - **`--brief`**: answer every action in brief (the first line, at most 12 lines of changes, then `...N more:
   look`) unless the call says `brief: false`. `look` always answers whole.
-- **`--no-dialog`**: never ask the host's dialog (MCP elicitation) for a person's OK or a moment that needs a
-  person; only the live view answers. For a host that passes such a question to the model instead of showing it.
+- **`--no-dialog`**: never ask the host's dialog (MCP elicitation) for a moment that needs a person (unlock the
+  phone, the XCTest passcode prompt, an iOS sheet automation can't answer); only the live view answers. No word on a
+  button (Buy, Delete, Send, Post, Sign out) makes an agent's own touch wait for a person: since 1.7.5 none does. For a host that passes such a question to the model instead of showing it.
   Without it, a host that can show the dialog does, and the first answer, in chat or in the live view, wins.
 - **`tapwright serve`** starts the authenticated local daemon with whole-phone access.
 - **`tapwright call`** sends one JSON call to that running daemon without starting another server. Example: `tapwright call look` or `tapwright call tap '{"target":{"id":"save"}}'`. Use a persistent MCP connection for lower per-call overhead.
