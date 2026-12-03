@@ -1950,6 +1950,9 @@ class Session:
         node: dict = {"t": "Application", "r": [0, 0, self.screen[0], self.screen[1]]}
         if bundle is not None:
             node["b"] = bundle
+        # (last review 2.1.1 M2) a root made here naming no app: its snapshot asks the runner nothing (no front question
+        # behind a long read that got no answer); the app is then unknown, and the look is refused with nothing shown
+        self._nameless_made = bundle is None
         if pid is not None:
             node["pid"] = pid
         label = self.read_app[0] if isinstance(self.read_app, tuple) and self.read_app[1] == bundle else \
@@ -2292,6 +2295,13 @@ class Session:
         self.items, self.offscreen, self.behind = tree.items, tree.offscreen, tree.behind
         self.last_insets = (tree.top_inset, tree.bottom_inset)
         known = tree.app
+        made, self._nameless_made = getattr(self, "_nameless_made", False), False
+        if known is None and tree.tier != "full" and made:
+            self.app = self.read_app = None  # (last review 2.1.1 M2: a made root naming no app; the runner isn't asked)
+            self.last_alert, self.last_keyboard = tree.alert, tree.keyboard
+            self.last_tree = tree
+            self._seen_tree(tree)
+            return Snapshot(tree, None, self.scale)
         if known is None and tree.tier != "full" and self.tw_version >= FRONT_VERSION:
             # (2.0, worker H) a cut-short root that names no app: activeAppInfo reads the app (1.7-30 s on TikTok's feed);
             # route version 11 says which app is in front without reading it, and if it can't say, the app isn't known
