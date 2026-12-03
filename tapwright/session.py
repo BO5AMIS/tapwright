@@ -16,6 +16,7 @@ import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from dataclasses import field as dc_field
 from typing import Awaitable, Callable
 
 from . import device as device_module
@@ -275,6 +276,41 @@ OCR_LIMIT: contextvars.ContextVar[float | None] = contextvars.ContextVar("tapwri
 BUSY_WHY = "is not present in the current view anymore"
 # (2.0.4) WebDriverAgent's words for an element of an earlier question that the app has redrawn since
 STALE_WHY = "stale element reference"
+# (2.1.2) a stuck app (seen 2026-12-03, a shopping app for hours): the runner's words for a read the app's own
+# accessibility didn't answer (an XCTest snapshot timed out, or wasn't even started: the channel to the app still busy),
+# cut while it was busy redrawing, or a long read with no answer at all. STUCK_CUTS such cuts in a row of one app process,
+# of its long reads (8 s) and probes only (a cut 3 s read is 2.0.3's slow screen, which the 8 s try tells), mark it stuck
+# (Session.app_stuck): `look {"elements": "all"}` then first asks STUCK_PROBE_MS, and only an answer with elements sends
+# the 8 s read (an 8 s budget got the same kAXErrorIPCTimeout as a 1.5 s one); the look's answer, its picture answer, a
+# touch's banner check and the daemon's short reads follow it too. A whole read, or a new process of the app (close_app
+# then open_app: the one thing that helped on the phone), ends the mark
+STUCK_WORDS = ("kaxerroripctimeout", BUSY_WHY, "snapshot request was not made")
+STUCK_CUTS = 2
+STUCK_PROBE_MS = 1500
+STUCK_WHY = ("not read: {bundle}'s accessibility isn't answering ({cuts} reads in a row timed out since {since}); a short "
+             "read got no elements either, so the long one wasn't sent")
+ROOT_PID = re.compile(r'<XCUIElementTypeApplication[^>]*?\bprocessId="(\d+)"')
+
+
+def stuck_words(why: str | None) -> bool:
+    """(2.1.2) Do the runner's words for a cut read say the app's accessibility didn't answer (STUCK_WORDS)?"""
+    said = (why or "").lower()
+    return any(word in said for word in STUCK_WORDS)
+
+
+def _root_pid(source: object) -> int | None:
+    """(2.1.2) The process id the tree's root Application names (runner route version 9 sends it), or None."""
+    found = ROOT_PID.search(source[:2000]) if isinstance(source, str) else None
+    return int(found.group(1)) if found else None
+
+
+@dataclass
+class StuckMark:
+    """(2.1.2) An app process whose reads were cut while its accessibility didn't answer: `pid` (None: not known), the
+    cuts in a row, and since when (wall clock, for the answer's words)."""
+    pid: int | None
+    cuts: int = 0
+    since: float = dc_field(default_factory=time.time)
 
 
 def read_wait(budget_ms: int | None, long: bool = False) -> float:
@@ -1358,6 +1394,10 @@ class Session:
         # (2.1.2) when a question to the runner last got no answer (time.monotonic()); None: answered since, or never.
         # The next new session waits for the runner's heartbeat first (_free_before_session)
         self.unanswered_at: float | None = None
+        # (2.1.2) bundle id -> the stuck mark of its process (StuckMark: busy cuts in a row), and the newest pid seen of
+        # it (the front route, a read's root). Kept through reconnects: they are facts about the app's process
+        self.stuck_marks: dict[str, StuckMark] = {}
+        self.app_pids: dict[str, int] = {}
 
     async def ensure(self) -> None:
         """Connect, mount and start WebDriverAgent when needed. Once there is a session this is
@@ -1411,6 +1451,76 @@ class Session:
         self.settles.forget()
         self.budget_app = None
         self.sid = sid  # committed last: a failure above leaves no half-started session
+
+    # ---- (2.1.2) a stuck app process ----
+    def see_pid(self, bundle: str | None, pid: int | None) -> None:
+        """The app `bundle` runs as `pid` now (the front route, a read's root). Another pid than its stuck mark's is a new
+        process (a relaunch): the mark is dropped."""
+        if bundle is None or pid is None:
+            return
+        pids = self.__dict__.setdefault("app_pids", {})
+        pids[bundle] = pid
+        marks = self.__dict__.setdefault("stuck_marks", {})
+        mark = marks.get(bundle)
+        if mark is not None and mark.pid is not None and mark.pid != pid:
+            del marks[bundle]
+            getattr(self.device, "log", lambda *a: None)(
+                f"{bundle} runs as a new process ({pid}, was {mark.pid}): its reads are no longer taken as stuck")
+
+    def pid_of(self, bundle: str | None) -> int | None:
+        """The newest pid seen of `bundle` (None: none yet)."""
+        return self.__dict__.get("app_pids", {}).get(bundle) if bundle is not None else None
+
+    def _busy_cut(self, bundle: str | None, pid: int | None = None) -> None:
+        """A read of `bundle` was cut while its accessibility didn't answer (stuck_words), or a long one got no answer:
+        one more in its process's row."""
+        if bundle is None:
+            return
+        self.see_pid(bundle, pid)
+        marks = self.__dict__.setdefault("stuck_marks", {})
+        mark = marks.get(bundle)
+        if mark is None:
+            mark = marks[bundle] = StuckMark(pid if pid is not None else self.pid_of(bundle))
+        mark.cuts += 1
+        if mark.cuts == STUCK_CUTS:
+            getattr(self.device, "log", lambda *a: None)(
+                f"{bundle} is taken as stuck: {mark.cuts} long reads in a row cut while its accessibility didn't answer; "
+                "an elements:all look now asks a short read first")
+
+    def _read_whole(self, bundle: str | None, pid: int | None = None) -> None:
+        """A read of `bundle` came back whole: its process answers; no stuck mark."""
+        if bundle is None:
+            return
+        self.see_pid(bundle, pid)
+        self.__dict__.get("stuck_marks", {}).pop(bundle, None)
+
+    def app_stuck(self, bundle: str | None) -> StuckMark | None:
+        """(2.1.2) The stuck mark of `bundle`'s process when it has STUCK_CUTS busy cuts in a row, else None."""
+        mark = self.__dict__.get("stuck_marks", {}).get(bundle) if bundle is not None else None
+        return mark if mark is not None and mark.cuts >= STUCK_CUTS else None
+
+    def stuck_words_of(self, bundle: str | None) -> str | None:
+        """(2.1.2) How a stuck app is said in an answer (None: not stuck): the reads timed out, since when, and the way out
+        (on the phone only a relaunch brought its reads back; waiting never did)."""
+        mark = self.app_stuck(bundle)
+        if mark is None:
+            return None
+        since = time.strftime("%H:%M", time.localtime(mark.since))
+        return (f"this app's accessibility isn't answering ({mark.cuts} reads in a row timed out since {since}), so its "
+                "elements can't be read; waiting doesn't restore it. close_app it, then open_app it.")
+
+    async def _stuck_probe(self, timeout: float, bundle: str | None) -> tuple[str | None, bool]:
+        """(2.1.2) The short read a stuck app's long read asks first (STUCK_PROBE_MS, the direct way, asked once). (its
+        answer or None, whether the long read may follow: only an answer with elements). A whole answer is the read's."""
+        try:
+            source = await self._compact_tree(timeout, budget_ms=STUCK_PROBE_MS, budget_for=bundle,
+                                              read_path=tree_path(STUCK_PROBE_MS, self.budgets.normal_ms), once=True)
+        except Unanswered:
+            self._busy_cut(bundle)
+            return None, False
+        if source is None:
+            return None, False
+        return source, self.last_tier == "full" or _has_elements(source)
 
     async def _free_before_session(self) -> None:
         """(2.1.2) After a question to the runner got no answer (`unanswered_at`), the new session waits for the runner's
@@ -1800,6 +1910,24 @@ class Session:
             source = await self._unasked_root(bundle)
             if source is not None:
                 return source
+        if full_now and budget == long_ms and budget > normal and (stuck := self.app_stuck(bundle)) is not None:
+            # (2.1.2) `look {"elements": "all"}` of a stuck app process: the long read only after a short one answers
+            # with elements. On the phone an 8 s read got the same kAXErrorIPCTimeout as a 1.5 s one, for hours, each
+            # holding the runner 10 s; FULL_READ passes every block (2.1.1), so nothing else stopped them. (The planned
+            # read of a slow app and the long try keep 2.0.3's blocks, which already space a failing app's 8 s reads)
+            probe, go_on = await self._stuck_probe(timeout, bundle)
+            if not go_on or (probe is not None and self.last_tier == "full"):
+                if full_now and full is not None:
+                    full.append("whole" if probe is not None and self.last_tier == "full" else "stuck")
+                if probe is not None:
+                    self.budget_app = _root_bundle(probe) or bundle
+                    return probe
+                since = time.strftime("%H:%M", time.localtime(stuck.since))
+                return self._root_here(bundle, STUCK_WHY.format(bundle=bundle, cuts=stuck.cuts, since=since))
+            timeout = max(0.1, timeout - (time.monotonic() - began))
+            began = time.monotonic()
+            if timeout < long_wait:
+                budget = normal  # (no time left for the long read after the probe: read as a normal one)
         if budget == long_ms and budget > normal:
             # a slow but readable app, nothing playing on its screen: the long budget is this read's own
             known, sent_at = self.budgets.readable(bundle), self.budgets.clock()
@@ -1934,6 +2062,7 @@ class Session:
             getattr(self.device, "log", lambda *a: None)(
                 f"tree read with the long budget ({long_ms} ms) got no answer in its time: counted as cut ({e})")
             self.slow_told.discard(app)  # (brief Q fix 3) a long read of it was cut: the next whole one is news again
+            self._busy_cut(app)  # (2.1.2: 8 s of silence is the app's accessibility not answering)
             return None, True
         if source is None or self.last_tier != "full":
             self.slow_told.discard(app)
@@ -2062,11 +2191,14 @@ class Session:
             return None
         if FRONT_RECORDS.get():  # (CodeRabbit, PR #32: the short read's own question plans nothing)
             self.front_seen = (bundle, time.monotonic())  # (round G: the read after it is planned by this app)
-        return bundle, pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
+        pid = pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
+        self.see_pid(bundle, pid)  # (2.1.2: a new process of a stuck app ends its mark)
+        return bundle, pid
 
     async def _compact_tree(self, timeout: float, since: bool = True, budget_ms: int | None = None,
                             budget_for: str | None = None, remember: bool = True,
-                            read_path: str | None = None, budget_asked: int | None = None) -> str | None:
+                            read_path: str | None = None, budget_asked: int | None = None,
+                            once: bool = False) -> str | None:
         """The tree through the fork's compact read (TREE_PATH), as the XML /source would have sent; None when it
         can't be had that way (the caller reads /source). A dropped line or a frozen app is raised as from /source.
         `since`: send the last read's token, so an unchanged screen comes back as "unchanged" without the tree.
@@ -2075,7 +2207,8 @@ class Session:
         `budget_for`: the app the budget was chosen for, which the answer is kept under when its root names none.
         `remember` False: the answer feeds no budget memory (Notification Center's read). `read_path`: the runner's way
         of reading (`direct` or `xctest`, tree_path), sent with a budget. `budget_asked`: the budget the caller chose,
-        when this read is one asked again within it (QUICK_CUT) and has what is left of it."""
+        when this read is one asked again within it (QUICK_CUT) and has what is left of it. `once` (2.1.2): never asked
+        again, as a long read (a stuck app's probe: its silence is Unanswered, not a dropped line)."""
         last = self.last_compact if since else None
         # (route version 10) the direct read asking only for the attributes the list uses is the fastest way on every
         # screen measured (lead, phone, 2026-11-26: Settings > General 543 ms against 942 by xctest and 1269 by direct
@@ -2100,7 +2233,7 @@ class Session:
             # (re-check R203b N1: a QUICK_CUT retry inside a long read is the long read: `budget_asked`)
             long = budget_ms is not None and (budget_asked or budget_ms) > self.budgets.normal_ms
             value = (await self._call("GET", path, timeout=min(timeout, read_wait(budget_ms, long)),
-                                      **({"once": True} if long else {}))).get("value")
+                                      **({"once": True} if long or once else {}))).get("value")
         except (ConnectionLost, Unanswered):
             raise
         except DeviceError as e:
@@ -2126,10 +2259,12 @@ class Session:
                     self.last_tier, self.last_why = "full", ""
                     self.budgets.answered(named, False, budget_asked or budget_ms, (time.monotonic() - began) * 1000,
                                           sent_for=budget_for)
+                if remember and budget_ms is not None:
+                    self._read_whole(_root_bundle(last[1]) or budget_for)  # (2.1.2: unchanged is a whole read)
                 return last[1]  # (only a whole tree is kept as the token's: unchanged is a full read)
             # an "unchanged" this read can't use (it sent no such token): read the whole tree
             return await self._compact_tree(timeout, since=False, budget_ms=budget_ms, budget_for=budget_for,
-                                            remember=remember, read_path=read_path) if since else None
+                                            remember=remember, read_path=read_path, once=once) if since else None
         try:
             source = ui.xml_of_tree(value.get("tree"))
         except ValueError as e:
@@ -2158,7 +2293,7 @@ class Session:
                 await asyncio.sleep(RETRY_GAP)
                 return await self._compact_tree(timeout, since=False, budget_ms=left, budget_for=budget_for,
                                                 remember=remember, read_path=read_path,
-                                                budget_asked=budget_asked or budget_ms)
+                                                budget_asked=budget_asked or budget_ms, once=once)
             busy = tier != "full" and BUSY_WHY in self.last_why
             if remember:
                 asked_ms = budget_asked or budget_ms
@@ -2172,6 +2307,13 @@ class Session:
                                       took_ms, sent_for=budget_for if long else None,
                                       partial=tier == "shallow" and _has_elements(source), busy=long and busy,
                                       own_use=NO_LONG.get())
+                # (2.1.2) the app's process: whole, it answers; a long read (or a stuck app's probe) cut while its
+                # accessibility didn't answer, one more busy cut in its row. A cut for size, with elements, says neither;
+                # nor does a cut 3 s read: the 8 s try after it is what tells a slow screen from a stuck app (2.0.3)
+                if tier == "full":
+                    self._read_whole(_root_bundle(source) or budget_for, _root_pid(source))
+                elif (long or once) and stuck_words(self.last_why):
+                    self._busy_cut(_root_bundle(source) or budget_for, _root_pid(source))
             if tier != "full":
                 getattr(self.device, "log", lambda *a: None)(
                     f"tree read cut short ({tier}, budget {budget_ms} ms){': ' + self.last_why if self.last_why else ''}")

@@ -257,3 +257,145 @@ def test_wait_on_a_frozen_app_sleeps_first_and_answers_after_the_wait():
         assert said.startswith("Waited 3.0 s; the app in front still isn't answering: Lab (com.example.lab)"), said
         await finish(stop, task)
     run(go)
+
+
+# ---- 3: a stuck app's reads: a cheap probe first, the way out said, a relaunch starts afresh ----
+
+def _stuck_shop():
+    """A shopping app whose every read is cut with kAXErrorIPCTimeout (the phone's words): a look reads 3 s, then the
+    long try 8 s, both cut (one busy cut: a cut 3 s read is 2.0.3's slow screen and doesn't count); then
+    `look {"elements": "all"}` sends its 8 s read, cut too: two busy cuts of one process, the app taken as stuck."""
+    from test_211b import full_look
+    from test_long_block_screen_203 import PAGE, _on, _shop
+    from test_slow_readable_203 import SHOP, ShopRunner, Stream, look
+
+    async def made():
+        stream = Stream()
+        s, runner = _shop(stream, ShopRunner(stream, answers={}))
+        _on(stream, PAGE)
+        await look(s, stream)
+        assert runner.budgets() == [3000, 8000] and s.app_stuck(SHOP) is None
+        stream.now[0] += 10.0
+        _, said = await full_look(s, stream)
+        assert runner.budgets() == [3000, 8000, 8000] and said == ["cut"]
+        assert s.app_stuck(SHOP) is not None and s.app_stuck(SHOP).cuts == 2 and s.app_stuck(SHOP).pid == 7
+        return stream, s, runner
+    return made
+
+
+@pytest.mark.parametrize("probe", ["cut", "whole", "elements"])
+def test_a_stuck_apps_elements_all_asks_a_short_read_first(slow_state, probe):
+    """Phone 2026-12-03: every `look {"elements": "all"}` sent one 8 s read to an app whose accessibility had stalled,
+    each refused with kAXErrorIPCTimeout (10.2 s of runner held, 9 looks, about 95 s): 2.1.1's elements:all passes
+    every block. After 2 busy cuts of one process's long reads, the long read goes out only when a short read (STUCK_PROBE_MS) answers with elements."""
+    from test_211b import full_look
+    from test_slow_readable_203 import CUT, SHOP, WHOLE, _app
+
+    shallow = {"token": "s", "tier": "shallow", "truncated": True, "why": "full: budget (after 1400 ms)",
+               "tree": _app(SHOP, "Shop", [{"t": "Button", "n": f"b{n}", "l": f"Item {n}", "r": [16, 100 + 40 * n, 300, 30]}
+                                           for n in range(8)])}
+
+    async def go():
+        stream, s, runner = await _stuck_shop()()
+        stream.now[0] += 10.0
+        runner.answers = {1500: {"cut": CUT, "whole": WHOLE, "elements": shallow}[probe], 8000: WHOLE}
+        tree, said = await full_look(s, stream)
+        if probe == "cut":
+            assert runner.budgets()[3:] == [1500] and tree.tier == "root" and said == ["stuck"]
+            assert s.app_stuck(SHOP).cuts == 3
+        elif probe == "whole":
+            assert runner.budgets()[3:] == [1500] and tree.tier == "full" and said == ["whole"]
+            assert s.app_stuck(SHOP) is None  # (its process answers again)
+        else:
+            assert runner.budgets()[3:] == [1500, 8000] and tree.tier == "full" and said == ["whole"]
+    run(go)
+
+
+def test_a_new_process_of_the_app_ends_its_stuck_mark(slow_state):
+    """Only a relaunch brought the reads back on the phone: the app's new pid (the front route, a read's root) ends the
+    mark, and its long reads are sent again."""
+    from test_slow_readable_203 import SHOP
+
+    async def go():
+        stream, s, runner = await _stuck_shop()()
+        s.see_pid(SHOP, 7)
+        assert s.app_stuck(SHOP) is not None  # (the same process)
+        s.see_pid("com.example.other", 8)
+        assert s.app_stuck(SHOP) is not None  # (another app's)
+        s.see_pid(SHOP, 2821)
+        assert s.app_stuck(SHOP) is None
+    run(go)
+
+
+def test_the_look_of_a_stuck_app_says_to_close_and_reopen_it(quick):
+    from test_picture_first_210 import SHOP, PictureSession
+
+    real = Session(Recorder())
+    real._busy_cut(SHOP, 2353)
+    real._busy_cut(SHOP, 2353)
+
+    async def go():
+        s = PictureSession()
+        s.stuck_words_of = real.stuck_words_of
+        s.budget_app = SHOP
+        d = make(s)
+        stop, task = await started(d)
+        r = await d.run_tool("a", "look", {"screenshot": False})  # (a picture answer: its elements can't be read)
+        assert "Note: this app's accessibility isn't answering (2 reads in a row timed out since" in r["text"]
+        assert "close_app it, then open_app it." in r["text"] and "waits for its elements" not in r["text"]
+        s.tier = "root"
+        plain = s.look
+
+        async def stuck_look(screenshot=True):
+            said = session_module.FULL_READ.get()
+            if said is not None:
+                said.append("stuck")
+            return await plain(screenshot)
+        s.look = stuck_look
+        r = await d.run_tool("a", "look", {"screenshot": False, "elements": "all"})
+        assert "close_app it, then open_app it." in r["text"] and "Look again in a few seconds" not in r["text"]
+        await finish(stop, task)
+    run(go)
+
+
+def test_a_relaunched_apps_short_reads_start_afresh(quick):
+    """Phone 2026-12-03: the relaunched app's first short read (a fresh process, the one state in which reads worked all
+    day) got "none for 600 s" at once, the top of the old process's backoff. A new pid drops the stop."""
+    from test_picture_first_210 import SHOP, PictureSession, idle
+
+    async def go():
+        s = PictureSession()
+        s.bonus = session_module.BonusRead(None, 400.0, "cut short (root)")
+        pid = [2353]
+        s.pid_of = lambda bundle: pid[0] if bundle == SHOP else None
+        d = make(s)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        await idle(d, s, lambda: SHOP in d._bonus_off)
+        d._bonus_off[SHOP] = (10 ** 9, daemon_module.BONUS_OFF_MAX)  # (the old process's top of the backoff)
+        asks = len(s.bonus_asks)
+        await d.run_tool("a", "look", {"screenshot": False})
+        await idle(d, s)
+        assert len(s.bonus_asks) == asks  # (the same process: stopped)
+        pid[0] = 2821  # close_app, open_app: a new process
+        await d.run_tool("a", "look", {"screenshot": False})
+        await idle(d, s, lambda: len(s.bonus_asks) > asks)
+        await idle(d, s)
+        assert len(s.bonus_asks) == asks + 1 and d._bonus_off[SHOP][1] == daemon_module.BONUS_OFF
+        await finish(stop, task)
+    run(go)
+
+
+@pytest.fixture
+def slow_state(monkeypatch):
+    """test_slow_readable_203's `state`: the fake runner's long reads and the stream's stillness checks."""
+    from test_slow_readable_203 import daemon_module as d_module
+    monkeypatch.setattr(session_module.store, "load_state", lambda: {"runner_id": "runner"})
+    monkeypatch.setattr(session_module, "FAST_READ", "1")
+    monkeypatch.setattr(d_module, "STILL_AFTER_READ", 0.05, raising=False)
+    monkeypatch.setattr(d_module, "STREAM_WAIT", 0.05, raising=False)
+    monkeypatch.setattr(session_module, "LONG_PATH", "xctest", raising=False)
+    monkeypatch.setattr(session_module, "TREE_PATH_FORCED", "")
+    monkeypatch.setattr(session_module, "TREE_ATTRS", "lean")
+    monkeypatch.setattr(d_module, "STILL_BOX", 0.6, raising=False)
+

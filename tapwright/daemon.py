@@ -2225,6 +2225,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         self._bonus_task: "asyncio.Task | None" = None
         self._bonus_began = 0.0
         self._bonus_off: dict[str, tuple[float, float]] = {}
+        # (2.1.2) the app's pid each stop was earned by (None: not known): a new process of the app starts afresh
+        self._bonus_off_pid: dict[str, int | None] = {}
         self._late: LateTree | None = None
         self._touch_mono: float | None = None  # (2.1.1) the hub's monotonic time as the last touch went out
         # (2.1.1 round 3) the hub's monotonic time when an action's settle last ended on a still screen: a change before
@@ -5634,10 +5636,14 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # the agent sees what is in front now: typing without a target goes there (1.7.8, X item 4), and not into
             # another app that comes forward after the look (last Opus review, L); a cut-short look too (R200v M3)
             view.aimed_app = self.session.app if isinstance(self.session.app, tuple) else None
-            if full and full[0] in ("cut", "silent") and self._tier_now() != "full" and answer is not None:
+            if full and full[0] in ("cut", "silent", "stuck") and self._tier_now() != "full" and answer is not None:
                 budgets = getattr(self.session, "budgets", None)
                 long_ms = getattr(budgets, "long_ms", session_module.LONG_BUDGET_MS)
-                answer = {**answer, "text": answer["text"] + "\nNote: " + NOTE_FULL_CUT.format(seconds=long_ms / 1000)}
+                # (2.1.2) an app taken as stuck: said plainly that only a relaunch helps (on the phone, waiting never did;
+                # close_app then open_app brought its reads back 3 times out of 3)
+                stuck = self._stuck_words(getattr(self.session, "budget_app", None))
+                answer = {**answer, "text": answer["text"] + "\nNote: " + (
+                    stuck or NOTE_FULL_CUT.format(seconds=long_ms / 1000))}
             if (tier := self._tier_now()) != "full" and args.get("ocr") is not False:
                 # a screen that didn't answer the whole read: its text, read from the picture, comes without asking (and
                 # the picture with it in one request, judged first: PF2c, review PF2b finding 3)
@@ -15233,8 +15239,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         view.aimed_app = app
         refs = [dataclasses.replace(line, text=ui.shown(line.text)).line(ref) for ref, line in lines.items()]
         self._want_bonus(app[1])
+        # (2.1.2) an app taken as stuck: its elements can't be read at all, and a relaunch is the way back
         answer = _answer([*self._picture_head(app, len(lines), slow), *refs],
-                         [*self._veil_note(kept), *notes, NOTE_PICTURE])
+                         [*self._veil_note(kept), *notes, self._stuck_words(app[1]) or NOTE_PICTURE])
         return await self._add_shot(answer, view, shot, picture=seen.picture if shot is not None else None)
 
     def _picture_change(self, view, seen: "list[ocr.Seen]", listed: "list[ocr.Seen] | None" = None,
@@ -15378,7 +15385,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         read with a budget."""
         s = self.session
         held = getattr(s, "_held", None)
-        off = self._bonus_off.get(bundle)
+        off = self._bonus_off_now(bundle)
         if self._calls_now:
             return "a call is running"
         if self.unsettled:
@@ -15398,6 +15405,33 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if not callable(getattr(s, "bonus_tree", None)) or getattr(s, "tw_version", 0) < session_module.BOUNDED_VERSION:
             return "no budgeted read on this runner"
         return ""
+
+    def _stuck_words(self, bundle: "str | None") -> "str | None":
+        """(2.1.2) Session.stuck_words_of: how a stuck app is said in an answer (None: not stuck, or no such session)."""
+        said = getattr(self.session, "stuck_words_of", None)
+        words = said(bundle) if callable(said) and bundle else None
+        return words if isinstance(words, str) else None
+
+    def _app_pid(self, bundle: str) -> int | None:
+        """(2.1.2) The newest pid the session saw of `bundle` (the front route, a read's root); None: not known."""
+        pid_of = getattr(self.session, "pid_of", None)
+        pid = pid_of(bundle) if callable(pid_of) else None
+        return pid if isinstance(pid, int) else None
+
+    def _bonus_off_now(self, bundle: str) -> "tuple[float, float] | None":
+        """(2.1.2) The stop of `bundle`'s short reads, unless the app has run as a new process since it was earned (a
+        relaunch: the stop and its doubling are dropped; on the phone a relaunched app's first short read got the old
+        process's 600 s, and the fresh process, the one that read, was never read in the background)."""
+        off = self._bonus_off.get(bundle)
+        if off is None:
+            return None
+        earned_by, now_pid = self._bonus_off_pid.get(bundle), self._app_pid(bundle)
+        if earned_by is not None and now_pid is not None and now_pid != earned_by:
+            del self._bonus_off[bundle]
+            self._bonus_off_pid.pop(bundle, None)
+            self.log(f"short reads of {bundle}: a new process ({now_pid}, was {earned_by}), its stop dropped")
+            return None
+        return off
 
     async def _bonus_run(self) -> None:
         """The short read after a picture answer (BONUS_MS on the runner), once the runner is idle. Whole, of the app and
@@ -15431,9 +15465,12 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if got.source is None and got.took_ms == 0.0 and got.why.startswith(("another app in front", "front unknown")):
             return  # (PF1b, M8: nothing was read, another app is in front: says nothing of this app's speed)
         if got.source is None or got.took_ms > session_module.FAST_READ_MS:
-            # cut, silent, refused, or whole but slow: none for this app for a while (doubling)
-            span = min(BONUS_OFF_MAX, self._bonus_off[bundle][1] * 2) if bundle in self._bonus_off else BONUS_OFF
+            # cut, silent, refused, or whole but slow: none for this app for a while (doubling; 2.1.2: within one process
+            # of the app, a relaunched one starts at BONUS_OFF)
+            before = self._bonus_off_now(bundle)
+            span = min(BONUS_OFF_MAX, before[1] * 2) if before is not None else BONUS_OFF
             self._bonus_off[bundle] = (time.monotonic() + span, span)
+            self._bonus_off_pid[bundle] = self._app_pid(bundle)
             self.log(f"short read of {bundle}: {got.why or 'slow'} after {got.took_ms:.0f} ms; none for {span:.0f} s")
         else:
             self._bonus_off.pop(bundle, None)
