@@ -264,7 +264,9 @@ class FrameHub:
         self.latest = make(self._seq, self.now_ms() - round(ago * 1000))
         arrived = self._mono() - ago
         if self._arrivals and not self._opened and arrived - self._arrivals[-1] >= self._stall_gap():
-            self.stalled_at = arrived  # (2.1.1: frames after a silence may be late ones)
+            # (2.1.1: frames after a silence may be late ones) (CodeRabbit, PR #33) a backdated arrival (a picture
+            # published after it was decoded) never moves a newer stall back
+            self.stalled_at = arrived if self.stalled_at is None else max(self.stalled_at, arrived)
         self._opened = False
         # (CodeRabbit, PR #30 cycle 2) the frame keeps its monotonic arrival: after it leaves the kept history, when it
         # came is still known without the wall clock (a step back made a frame of an unlock look old enough to show)

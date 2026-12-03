@@ -74,3 +74,24 @@ def test_an_action_with_no_touch_of_its_own_still_sets_the_touch_moment():
         assert d._touch_mono is not None and d._touch_mono >= before
         await finish(stop, task)
     run(go)
+
+
+# ---- a late frame never moves the stream's stall back ----
+
+def test_a_backdated_frame_never_moves_a_newer_stall_back():
+    """CodeRabbit, PR #33: a picture published with an earlier arrival after the pump's stall moved `stalled_at` back,
+    so a stall after a touch was no longer seen once newer frames came."""
+    from tapwright import stream as stream_module
+
+    clock = [100.0]
+    hub = stream_module.FrameHub(mono=lambda: clock[0])
+    for _ in range(5):
+        hub.publish(b"A")
+        clock[0] += 0.04
+    last = clock[0] - 0.04
+    clock[0] += 5.0
+    hub.stalled()  # the pump's timeout
+    stall = clock[0]
+    clock[0] += 1.0
+    hub.publish_frame(object(), arrived=last + 1.5)  # (decoded during the silence, published now: a gap before it)
+    assert hub.stalled_at == stall, (hub.stalled_at, stall)
