@@ -30,6 +30,13 @@ FOCUS_POLL, FOCUS_WAIT = 0.1, 1.5  # seconds: how often, and for how long, typin
 AUDIT_TIMEOUT = 60.0  # seconds: XCTest's audit walks the whole screen, element by element
 LOCK_WAIT = 5.0  # seconds: /wda/locked answers in about 10 ms, since it doesn't read the app (measured)
 ALERT_WAIT = 5.0  # (2.1.1) seconds an alert route is waited for (it answers in well under one), asked once
+# (2.1.2) seconds each focus question (WebDriverAgent's stock element/active, the element's rect, its clear) is waited
+# for, asked once: those routes aren't bounded by twAXTimeout, and on a stuck app they took 12-30 s; silence there is no
+# answer (FocusUnanswered), never a lost line. Under 1 s on a well app (measured 0.3-0.7 s)
+FOCUS_ASK = 8.0
+# (2.1.2) seconds a new session waits at most for the runner's heartbeat (/wda/locked, about 10 ms) after a question got
+# no answer: POST /session would queue behind the stuck question on the runner (seen: 30 s of silence, then asked again)
+FREE_BEFORE_SESSION = 30.0
 FIRST_READ_WAIT = 10.0  # seconds: the window size, the first read of the app; past this the app is stuck
 BANNER_ZONE = 200.0  # points from the top: where a notification banner can lie (a touch lower down is never held)
 SPRINGBOARD = "com.apple.springboard"
@@ -1168,6 +1175,15 @@ class _FieldGone(Exception):
     caller says what happened so far (1.7.8, Opus review 8)."""
 
 
+class FocusUnanswered(Unanswered):
+    """(2.1.2) A focus question (which element has the keyboard's focus, its frame, its clear) got no answer in FOCUS_ASK:
+    the app is too busy to say. The line stays. `clearing`: the question was the clear (it may have been made)."""
+
+    def __init__(self, message: str, clearing: bool = False) -> None:
+        super().__init__(message)
+        self.clearing = clearing
+
+
 @dataclass(frozen=True)
 class FieldFocus:
     """(2.1.0 round PF3b) Session.focused_field's answer. `proven`: True, the field with the keyboard's focus is the one
@@ -1339,6 +1355,9 @@ class Session:
         # the app: then nothing asks /wda/screen for it, which reads the app (worker H: on TikTok's feed, the AX timeout)
         self.scale_by_runner = False
         self._made_root: str | None = None  # the newest root made here without asking for the tree (_unasked_root)
+        # (2.1.2) when a question to the runner last got no answer (time.monotonic()); None: answered since, or never.
+        # The next new session waits for the runner's heartbeat first (_free_before_session)
+        self.unanswered_at: float | None = None
 
     async def ensure(self) -> None:
         """Connect, mount and start WebDriverAgent when needed. Once there is a session this is
@@ -1352,6 +1371,7 @@ class Session:
         if not runner:
             raise NotSetUp("WebDriverAgent isn't set up on this phone yet: run `tapwright setup`")
         await self.device.start_wda(runner)
+        await self._free_before_session()
         # (2.0) the runner's route version, by the route that needs no session and reads nothing of the app. Version 9
         # bounds every accessibility read by twAXTimeout, which each POST /session resets: given as a capability it
         # bounds the session's own start too (RUNNER-V9-PROTOCOL §2), and the screen's size comes without reading the
@@ -1391,6 +1411,31 @@ class Session:
         self.settles.forget()
         self.budget_app = None
         self.sid = sid  # committed last: a failure above leaves no half-started session
+
+    async def _free_before_session(self) -> None:
+        """(2.1.2) After a question to the runner got no answer (`unanswered_at`), the new session waits for the runner's
+        heartbeat (the session-less /wda/locked, which reads nothing of the app) before anything else is asked: the stuck
+        question still holds the runner, and POST /session queued behind it got no answer for 30 s and was asked again
+        (seen 2026-12-03, a shopping app whose accessibility had stalled). Asked every LOCK_WAIT at most, for
+        FREE_BEFORE_SESSION; past that the app in front is named (as a first read that hangs is). A dead line raises."""
+        if getattr(self, "unanswered_at", None) is None:
+            return
+        log = getattr(self.device, "log", lambda *a: None)
+        until = time.monotonic() + FREE_BEFORE_SESSION
+        while True:
+            try:
+                await self.device.http("GET", "/wda/locked", timeout=LOCK_WAIT)
+            except ConnectionLost as e:
+                if "didn't answer" not in str(e):
+                    raise
+                if time.monotonic() >= until:
+                    raise await self._why_stuck(False, e) from e
+                log("the runner hasn't answered its heartbeat yet: the new session waits")
+                continue
+            except DeviceError:
+                pass  # (an error reply is an answer: the runner is free)
+            break
+        self.unanswered_at = None
 
     async def _probe_version(self) -> int | None:
         """The fork's route version by the session-less route (VERSION_PATH; the fork has answered it there and on the
@@ -1500,6 +1545,9 @@ class Session:
                     getattr(self.device, "log", lambda *a: None)(
                         f"trace {method} {path.split('?')[0]} {(time.monotonic() - began) * 1000:.0f} ms")
             except ConnectionLost as e:
+                if "didn't answer" in str(e):
+                    # (2.1.2) the runner may still be busy with it: a new session waits for its heartbeat first
+                    self.unanswered_at = time.monotonic()
                 # A question that got no answer is asked once more before the line counts as dead. Every request
                 # has its own connection, and over Wi-Fi one of them can stall while the phone, WebDriverAgent
                 # and the app are fine (seen 2026-11-10: `wda/locked`, which answers in 10 ms, got none in 30 s;
@@ -4058,9 +4106,14 @@ class Session:
         browser sheet takes the focus a moment after the tap, the app around it being idle at once, and the first
         question after the focusing tap came before it). None, so the wait for focus asks again."""
         try:
-            focused = (await self._call("GET", "/session/{sid}/element/active")).get("value") or {}
+            focused = (await self._call("GET", "/session/{sid}/element/active", timeout=FOCUS_ASK,
+                                        once=True)).get("value") or {}
         except ConnectionLost:
             raise
+        except Unanswered as e:
+            # (2.1.2) the stock route queries the app's whole tree with no time bound: on a stuck app it took 30 s, was
+            # asked again and the silence dropped the line. Asked once, FOCUS_ASK
+            raise FocusUnanswered(str(e)) from None
         except DeviceError as e:
             if "no such element" not in str(e).lower():
                 raise
@@ -4073,8 +4126,8 @@ class Session:
         never a read of the tree."""
         try:
             element = await self._active_element()
-        except ConnectionLost:
-            raise
+        except (ConnectionLost, FocusUnanswered):
+            raise  # (2.1.2: no answer in time is the app too busy, said as such by the caller)
         except DeviceError:
             return None
         return element or ""
@@ -4103,9 +4156,13 @@ class Session:
         if not clear:
             return FieldFocus(True, box)
         try:
-            await self._call("POST", f"/session/{{sid}}/element/{element}/clear", {})
+            await self._call("POST", f"/session/{{sid}}/element/{element}/clear", {}, timeout=FOCUS_ASK, once=True)
         except ConnectionLost:
             raise
+        except FocusUnanswered:
+            raise
+        except Unanswered as e:
+            raise FocusUnanswered(str(e), clearing=True) from None
         except DeviceError:
             return FieldFocus(True, box, cleared=False)
         return FieldFocus(True, box, cleared=True)
@@ -4198,9 +4255,12 @@ class Session:
         stale: the one WebDriverAgent named a moment ago is gone (the app redrew its view: X's composer opened its GIF
         picker, 2026-11-17). Was `internal` (1.7.8, bug 6); the caller words it."""
         try:
-            box = (await self._call("GET", f"/session/{{sid}}/element/{element}/rect")).get("value") or {}
+            box = (await self._call("GET", f"/session/{{sid}}/element/{element}/rect", timeout=FOCUS_ASK,
+                                    once=True)).get("value") or {}
         except ConnectionLost:
             raise
+        except Unanswered as e:
+            raise FocusUnanswered(str(e)) from None  # (2.1.2: asked once, FOCUS_ASK; see _active_element)
         except DeviceError as e:
             if "stale" in str(e).lower():
                 raise _FieldGone() from None

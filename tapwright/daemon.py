@@ -1303,6 +1303,9 @@ PICTURE_NOT_CLEARED = ("{where} couldn't be cleared first (replace, the default)
                        "keyboard's focus.{tap} Nothing was typed; look, then type again, or pass replace: false to add to "
                        "its text.")
 TAP_MADE = " The tap at {where} was made."  # (PF3c, review PF3b L11) said in a refusal that comes after the focusing tap
+# (2.1.2) a focus question got no answer in session.FOCUS_ASK (a stuck app's accessibility): said plainly, the line kept
+PICTURE_FOCUS_BUSY = ("no_action: the app is too busy to say which field has the keyboard's focus (it didn't answer in "
+                      "{ask:g} s).{tap}{cleared} Nothing was typed; try again in about 10 s.")
 # (PF3b, review PF3 finding 2) keys go only into a field proven to be the one aimed at
 PICTURE_FOCUS_UNPROVEN = ("the keyboard was already up (or the picture couldn't say whether it was), and the field with its "
                           "focus isn't the one at {where} (or the phone can't say). The tap at {where} was made. Nothing "
@@ -10071,7 +10074,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if down is True:
             # the keyboard came with this call's own tap: the field with its focus is the tapped one, wherever the
             # keyboard moved it. Asked to clear it, and for its frame (its typed text counts: PF3c decision 5)
-            focus = await self._focused_field(None, clear=clear)
+            focus = await self._focused_field(None, clear=clear, tap=tap_made)
             if clear and focus.proven is None:
                 raise Refused("not_actionable", "no_action: " + PICTURE_FOCUS_UNREAD.format(
                     where=f"The field at {where}", tap=tap_made))
@@ -10079,7 +10082,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 raise Refused("not_actionable", "no_action: " + PICTURE_NOT_CLEARED.format(
                     where=f"The field at {where}", tap=tap_made))
         else:
-            focus = await self._focused_field((x, y), clear=clear)
+            focus = await self._focused_field((x, y), clear=clear, tap=tap_made)
             if focus.proven is not True:
                 raise Refused("stale", PICTURE_FOCUS_UNPROVEN.format(where=where))
         if clear and not focus.cleared:
@@ -10156,18 +10159,34 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if keys_top is not None:
             return False
         ask = getattr(self.session, "focus_now", None)
-        focused = await ask() if callable(ask) else None
+        try:
+            focused = await ask() if callable(ask) else None
+        except session_module.FocusUnanswered as e:
+            raise self._focus_busy("", e) from None  # (2.1.2: before the tap; nothing touched)
         if focused is None:
             return None
         if focused:
             return False
         return True if before is not None else None
 
-    async def _focused_field(self, at: "tuple[float, float] | None", clear: bool) -> "session_module.FieldFocus":
-        """Session.focused_field as a FieldFocus (a session without the question: the phone can't say)."""
+    async def _focused_field(self, at: "tuple[float, float] | None", clear: bool,
+                             tap: str = "") -> "session_module.FieldFocus":
+        """Session.focused_field as a FieldFocus (a session without the question: the phone can't say). (2.1.2) A
+        question that got no answer in time is refused not_actionable (PICTURE_FOCUS_BUSY; `tap`: the TAP_MADE words
+        when the focusing tap was made), the line kept."""
         ask = getattr(self.session, "focused_field", None)
-        got = await ask(at, clear=clear) if callable(ask) else None
+        try:
+            got = await ask(at, clear=clear) if callable(ask) else None
+        except session_module.FocusUnanswered as e:
+            raise self._focus_busy(tap, e) from None
         return got if isinstance(got, session_module.FieldFocus) else session_module.FieldFocus(None)
+
+    @staticmethod
+    def _focus_busy(tap: str, e: "session_module.FocusUnanswered | None" = None) -> Refused:
+        """(2.1.2) The refusal of a picture typing whose focus question got no answer: nothing typed, try again soon."""
+        cleared = " The field may have been cleared." if e is not None and e.clearing else ""
+        return Refused("not_actionable", PICTURE_FOCUS_BUSY.format(ask=session_module.FOCUS_ASK, tap=tap,
+                                                                   cleared=cleared))
 
     def _typed_into(self, view, box: "tuple[float, float, float, float] | None", text: str, bundle: str,
                     appended: bool = False) -> None:
