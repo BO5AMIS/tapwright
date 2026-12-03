@@ -2182,6 +2182,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         self._bonus_began = 0.0
         self._bonus_off: dict[str, tuple[float, float]] = {}
         self._late: LateTree | None = None
+        self._touch_mono: float | None = None  # (2.1.1) the hub's monotonic time as the last touch went out
         # (PF2d) the late tree's elements, parsed once: (the LateTree, its (words, rect) pairs)
         self._late_words: "tuple[LateTree, tuple] | None" = None
         # (PF2d) seconds added to the sightings' clock (_own_now): tests stand for time passing with it; 0 in use
@@ -5737,6 +5738,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                         own = self._read_root[0] if self._read_root is not None else None
                         box["app"] = self._meant_app(view, own)
             box["mark"] = self._mark()  # where the stream stands as the gesture goes out
+            # (2.1.1) the touch's moment: no frame that came before it, and no frames after a stall since, make an answer
+            box["touch_mono"] = self._touch_mono = self.hub.mono()
             trace.baseline(box["mark"][1])
             trace.mark("resolved")
             # where the app is and what the move aims at, as the agent's list shows them, before the touch (§18.2)
@@ -6092,6 +6095,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 # (2.0.4, drivers' 3b) a change that showed after the wait (Settings > Language: the checkmark) is
                 # reported, never "No visible change": the answer reads the screen
                 done = done._replace(changed=True, still=False)
+            if not done.changed and "touch_mono" in box and self.hub.stalled_since(box["touch_mono"]):
+                # (2.1.1) the stream stalled since the touch: the frames alike the one before it may be late ones, captured
+                # before the touch took effect (phone 2026-12-03: a tap that opened search answered "No visible change").
+                # The settle's word is "can't tell": the answer reads the screen (the runner's own picture, or the tree)
+                trace.note("stream_stall", {"ago_ms": round((self.hub.mono() - (self.hub.stalled_at or 0.0)) * 1000)})
+                self.log(f"{name}: the stream stalled since the touch; the answer reads the screen, not the frames")
+                done = done._replace(changed=True, still=False)
         trace.settled()
         if session_module.TRACE:
             # (2.0.4 part 3) `still`: changed=True with still=False is the settle's "can't tell" (a stall, no frames, the
@@ -6112,19 +6122,17 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         # a toggle that changed nothing on the stream is not trusted: the tree says whether the switch flipped
         # Never on the AirPlay video's word alone: a mirror that stalls repeats its last picture, which looks exactly
         # like a still screen, so "No visible change" could be false. Then the tree read decides (0.16 s).
+        # (2.1.1) Nor on a picture answer's view: its "what changed" is read from the runner's own picture taken after
+        # the touch (_picture_after), never from stream frames alike the one before it (a stalled stream shows the old
+        # screen; phone 2026-12-03)
         if (not done.changed and name != "toggle" and not (full[0] or view.moved) and not view.shown_off
-                and not self._fed_by_video()
+                and not self._fed_by_video() and not isinstance(view.picture, PictureSeen)
                 and (mark[1] is view.read_mark[1] or self._alike(mark[1], view.read_mark[1]))):
             # no frame changed after the call returned, and the picture at its start is the one the agent's
             # list was read against (nothing changed silently before it): no tree read, the list stays.
             # Not when something lies off screen: the action's effect may be there, and only a read shows it
             view.read_at, view.read_mark = self.control.clock(), self._mark()
             view.unlooked = 0  # this block covers them: nothing changed since the list
-            if isinstance(view.picture, PictureSeen):
-                # (2.1.0) the picture answer's o refs stay: the frames show its screen unchanged
-                view.ocr = {ref: line.center for ref, line in view.picture.lines.items()}
-                view.ocr_text = {ref: line.text for ref, line in view.picture.lines.items()}
-                view.ocr_gen = view.picture.gen = self.control.generation
             if _health_sheet(view.items):  # iOS's own Health access sheet takes touches and changes nothing
                 notes = [*notes, NOTE_HEALTH]
             elif box.get("hint"):
@@ -12987,11 +12995,26 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         return int(width), bool(args.get("labels", False))
 
     async def _newest_frame(self) -> Frame | None:
-        """The newest stream frame if it's recent, else the next one if it comes soon, else None."""
+        """The newest stream frame if it's recent, else the next one if it comes soon, else None. (2.1.1) Never a frame
+        from before the last touch, nor any while the stream stalled since it (_after_touch): None, the phone's own."""
         latest = self.hub.latest
         if latest is not None and self.hub.now_ms() - latest.at <= self.shot_fresh * 1000:
-            return latest
-        return await self.hub.next_after(latest.seq if latest else 0, timeout=self.shot_wait)
+            return latest if self._after_touch(latest) else None
+        frame = await self.hub.next_after(latest.seq if latest else 0, timeout=self.shot_wait)
+        return frame if self._after_touch(frame) else None
+
+    def _after_touch(self, frame: Frame | None) -> bool:
+        """(2.1.1) May `frame` show the screen as it is after the last touch? Not when it came before the touch, nor when
+        the stream stalled since the touch (frames after a stall may be late ones). True with no touch yet."""
+        if frame is None:
+            return False
+        touched = self._touch_mono
+        if touched is None:
+            return True
+        arrived = getattr(frame, "arrived", None)
+        if isinstance(arrived, float) and arrived < touched:
+            return False
+        return not self.hub.stalled_since(touched)
 
     async def _add_shot(self, answer: dict, view, shot: tuple[int, bool] | None, at_read: bool = True,
                         picture: bytes | None = None) -> dict:
@@ -13021,6 +13044,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             veil = self._kept_veil(view)  # (PF2f, review PF2e finding 4: a layer kept across tree answers)
         try:
             frame = None if picture is not None else view.read_frame if at_read else await self._newest_frame()
+            if frame is not None and not self._after_touch(frame):
+                frame = None  # (2.1.1: a frame from before the last touch, or after a stall since: the phone's own)
             if self.frame_private(frame):  # (M1: an unlock ran when it was taken; a Note, the call itself is done)
                 raise Refused("busy", UNLOCK_BUSY)
             try:
