@@ -70,7 +70,8 @@ def test_still_screen_size_timing_and_playback(tmp_path):
     assert [e["video_ms"] for e in e1] == [0, still * 1000]
     with av.open(str(with_rep)) as c:
         st = c.streams.video[0]
-        frames = [(f.pts * f.time_base, f.to_ndarray(format="rgb24")[1000, 500].tolist()) for f in c.decode(st)]
+        # (PIL, not numpy: CI has no numpy)
+        frames = [(f.pts * f.time_base, list(f.to_image().getpixel((500, 1000)))) for f in c.decode(st)]
         dur = float(c.duration / 1e6) if c.duration else None
     print(f"decoded {len(frames)} frames, container duration {dur}, last at {float(frames[-1][0])}, "
           f"colors first {frames[0][1]} last {frames[-1][1]}")
