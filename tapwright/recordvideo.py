@@ -210,7 +210,7 @@ class Recorder:
         assert self.last_ms is not None
         return int(self.last_ms + self.gap + 0.999)
 
-    def tick(self, now_ms: int) -> None:
+    def tick(self, now_ms: int, idle: bool = True) -> None:
         """A waiting frame is written once its gap has passed. (CodeRabbit, PR #34) With none waiting, a screen that stood
         still STILL_REPEAT_MS since the last picture (or its last repeat) has that picture encoded again now
         (`writer.repeat`, when the writer has it): it closes the fragments a kill would else lose. It is no frame of the
@@ -221,7 +221,9 @@ class Recorder:
                 part, _, _ = self.pending
                 self.pending = None
                 self._write(part, part.at if part.at is not None else self.start_ms + due, due)
-        if self.pending is None and self.last_ms is not None:
+        # (last review 2.1.2 H1) only with no frame queued behind the encoder (`idle`): a backlog makes the newest
+        # frame look old while the screen moves, and a repeat then would push every queued frame after it
+        if idle and self.pending is None and self.last_ms is not None:
             now = now_ms - self.start_ms
             if now - max(self.last_ms, self.repeated_ms or 0) >= STILL_REPEAT_MS:
                 again = getattr(self.writer, "repeat", None)
@@ -1014,7 +1016,7 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
                     failure = item
                     break
                 recorder.add(item, clock())
-                recorder.tick(started + elapsed_ms())
+                recorder.tick(started + elapsed_ms(), idle=False)  # (H1: a frame just came; never a repeat here)
                 if recorder.hidden_seen and not told_hidden:
                     told_hidden = True
                     print("tapwright record-video: the live view is leaving frames out (Notification Center may be "
