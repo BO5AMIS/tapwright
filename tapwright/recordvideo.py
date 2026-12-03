@@ -532,6 +532,21 @@ def _video_facts(path: Path) -> tuple[int | None, tuple[int, int] | None]:
         return end, (stream.codec_context.width, stream.codec_context.height)
 
 
+def _holds_frames(frames: Path) -> bool:
+    """Does a killed run's frames `.part` hold anything to keep: a frame, or (unreadable but not empty) text that can't be
+    told? Empty, or a head with no frame (a run killed before its first picture): nothing."""
+    try:
+        text = frames.read_text("utf-8", errors="replace")
+    except OSError:
+        return True
+    if not text.strip():
+        return False
+    try:
+        return bool(read_frames(text).get("frames"))
+    except ValueError:
+        return True
+
+
 def recovered_name(path: Path) -> Path:
     """NAME.recovered.mp4, or NAME.recovered-2.mp4 and on when that (or its frame list) is taken."""
     n = 1
@@ -545,6 +560,12 @@ def recovered_name(path: Path) -> Path:
 def _save_leftover(path: Path, lo: Leftover, tell: Callable[[str], None]) -> bool | None:
     """One killed run's files as NAME.recovered.mp4 and its frame list. True saved, False left as they were, None when
     they held nothing to keep (they are removed)."""
+    if lo.video is None and lo.frames is not None and _holds_frames(lo.frames):
+        # (CodeRabbit, PR #34) frames with no video: the video was saved by an earlier recovery that couldn't write the
+        # frame list (it said where this is), or the run was killed between the two. The only list of those frames
+        tell(f"{lo.frames} is the frame list of a recording whose video isn't next to it (saved already as "
+             f"{path.stem}.recovered*.mp4, or never written): it is left as it is")
+        return False
     found = mp4_fragments(lo.video) if lo.video is not None else (0, 0)
     if found is None:
         tell(f"{lo.video} is from a recording that was ended before it finished, by Tapwright 2.1.1 or older: it has "
@@ -579,6 +600,13 @@ def _save_leftover(path: Path, lo: Leftover, tell: Callable[[str], None]) -> boo
     except Exception as e:  # noqa: BLE001 - the video is saved; only its length is unknown
         end, size = None, None
         tell(f"{target}: couldn't read its length ({_why(e)})")
+    if end is None and lo.frames is not None:
+        # (CodeRabbit, PR #34) the video was cut to its whole fragments, but where it ends can't be told (no PyAV, or it
+        # couldn't be read): a list made now could name frames it doesn't hold, so the frames file stays as it was
+        _unlink(sidecar_path(target))
+        tell(f"a recording to {path} was ended before it finished: what it had written is saved as {target}, but its "
+             f"length couldn't be read, so its frame list is left as it was in {lo.frames}")
+        return True
     try:
         data = read_frames(lo.frames.read_text("utf-8", errors="replace")) if lo.frames is not None else {}
     except (OSError, ValueError):
@@ -595,6 +623,7 @@ def _save_leftover(path: Path, lo: Leftover, tell: Callable[[str], None]) -> boo
     try:
         sidecar_path(target).write_text(json.dumps(side, indent=1) + "\n", "utf-8")
     except OSError as e:
+        _unlink(sidecar_path(target))  # (its reserved name, empty or cut: never taken for the list)
         tell(f"{target} is saved, but not its frame list ({_why(e)}); that is left in {lo.frames}")
         return True
     if lo.frames is not None:
