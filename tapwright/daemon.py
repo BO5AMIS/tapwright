@@ -100,6 +100,9 @@ FEW_ELEMENTS = 3  # a look with fewer elements than this says that ocr: true can
 NOTE_NO_OCR = "no OCR reading, so this look is the elements alone. " + ocr.INSTALL  # (1.9.0 round 2)
 NOTE_FEW = ("this screen has few elements (a game, a canvas or a web view?); look with ocr: true reads the text "
             "in its picture.")
+# (2.1.1, round 2) a `look {"elements": "all"}` whose one long read (session.FULL_READ) was cut too, or got no answer
+NOTE_FULL_CUT = ("this screen didn't answer even the longest read ({seconds:g} s) look gives: the app was busy. Look again "
+                 "in a few seconds; until then, work from the text read from its picture.")
 OCR_REF = re.compile(r"o[1-9][0-9]*")
 # (2.0.3 round N, N-F7) an o ref is touched only when its text is still within this many points of where the look read
 # it: the picture's text is read once more right before the touch (an o ref tapped 6 s after the look, on a list cut
@@ -5553,10 +5556,14 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # (2.1.0: the 8 s read only when asked for; PF1b, M11: and wherever no picture can answer, as in 2.0.4)
             long_reads = session_module.LONG_READS.set(all_elements or not pictures)
             capped = session_module.READ_CAP.set(PROBE_MS) if probe else None
+            # (2.1.1, round 2) an explicit elements:all: one read with the long budget, whatever the app's plan says
+            full: list[str] | None = [] if all_elements else None
+            full_token = session_module.FULL_READ.set(full)
             try:
                 answer = await self._look(view, shot, [], notes, paired=args.get("ocr") is not False, late=late,
                                           probe=probe, text_after=bool(args.get("ocr")))
             finally:
+                session_module.FULL_READ.reset(full_token)
                 if capped is not None:
                     session_module.READ_CAP.reset(capped)
                 session_module.LONG_READS.reset(long_reads)
@@ -5578,6 +5585,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # the agent sees what is in front now: typing without a target goes there (1.7.8, X item 4), and not into
             # another app that comes forward after the look (last Opus review, L); a cut-short look too (R200v M3)
             view.aimed_app = self.session.app if isinstance(self.session.app, tuple) else None
+            if full and full[0] in ("cut", "silent") and self._tier_now() != "full" and answer is not None:
+                budgets = getattr(self.session, "budgets", None)
+                long_ms = getattr(budgets, "long_ms", session_module.LONG_BUDGET_MS)
+                answer = {**answer, "text": answer["text"] + "\nNote: " + NOTE_FULL_CUT.format(seconds=long_ms / 1000)}
             if (tier := self._tier_now()) != "full" and args.get("ocr") is not False:
                 # a screen that didn't answer the whole read: its text, read from the picture, comes without asking (and
                 # the picture with it in one request, judged first: PF2c, review PF2b finding 3)

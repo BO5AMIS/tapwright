@@ -247,6 +247,12 @@ NO_LONG: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_no_lon
 # the 8 s read stays for audit, explore, wait_for and `look {"elements": "all"}`, whose callers wait for it knowingly.
 # Unlike NO_LONG, the read budgets learn from such a read as from any
 LONG_READS: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_long_reads", default=True)
+# (2.1.1, round 2) an explicit `look {"elements": "all"}`: its read gets the long budget once, from the start, whatever
+# the app's block after a cut long read, its short-budget memory (a read left unasked too) or what plays on its screen
+# (a shopping app's elements looks answered "Elements: none" and a second look 3-5 s later read whole). The daemon
+# sets an empty list; the read puts in it how that one long read went: "whole", "cut" (its answer, cut short even so),
+# "silent" (no answer in its time) or "unread" (refused or unreadable: then read as before). None: any other read.
+FULL_READ: contextvars.ContextVar[list[str] | None] = contextvars.ContextVar("tapwright_full_read", default=None)
 # (CodeRabbit, PR #32) does this front question record its app for the next read's plan (Session.front_seen)? The short
 # read after a picture answer asks with it False: an app forward for a moment then must not plan a call's read
 FRONT_RECORDS: contextvars.ContextVar[bool] = contextvars.ContextVar("tapwright_front_records", default=True)
@@ -1709,6 +1715,15 @@ class Session:
             budget, unasked = normal, False
         if cap is not None:
             budget, unasked = min(budget, cap), False
+        full = FULL_READ.get()
+        full_now = (full is not None and not full and cap is None and self.budgets.long_on and long_here
+                    and timeout - (time.monotonic() - began) >= long_wait)
+        if full_now:
+            # (2.1.1, round 2) `look {"elements": "all"}`: the long budget at once, once, past the block, the short
+            # budget's memory and what plays; a read left unasked would make "Elements: none" up with no read at all
+            budget, unasked = long_ms, False
+            if mark is None:
+                mark, _ = await self._still_mark(check=False)  # (the screen its block would hold for, if it is cut)
         if bundle_long and not slow and budget == normal and not unasked:
             mark, _ = await self._still_mark(check=False)
         if unasked and self.tw_version >= FRONT_VERSION and bundle is not None:
@@ -1718,6 +1733,9 @@ class Session:
         if budget == long_ms and budget > normal:
             # a slow but readable app, nothing playing on its screen: the long budget is this read's own
             source, silent = await self._long_read(timeout, bundle, normal, mark)
+            if full_now and full is not None:
+                full.append("silent" if silent else "unread" if source is None else
+                            "whole" if self.last_tier == "full" else "cut")
             if source is not None:
                 if _root_bundle(source) in (None, bundle):  # (not a banner's SpringBoard tree)
                     self._note_long(source, began, tell=False)  # (the agent was told when the try made the first answer)
