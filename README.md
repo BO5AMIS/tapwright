@@ -233,7 +233,7 @@ tapwright view      # opens the live view in your browser
 
 To keep real-time footage of the live view: `tapwright record-video --out demo.mp4 [--seconds N] [--fps N]` writes an
 H.264 MP4 (`pip install "tapwright[video]"`) and `demo.frames.json`, each frame's capture time on the action log's
-clock. A recording that is killed keeps all but about its last second (`--recover`). A recording shows whatever is on
+clock. A recording that is killed keeps all but about its last second, two on a still screen (`--recover`). A recording shows whatever is on
 the phone's screen, so record test data
 ([docs/setup.md](docs/setup.md#recording-the-live-view-as-a-video)).
 

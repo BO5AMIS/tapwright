@@ -346,10 +346,12 @@ It prints the file, its length and the number of frames. `tapwright serve` must 
 - Started from an agent's background shell or a CI step, it can be ended by that shell's time limit before
   `--seconds`: give the limit more than `--seconds`, or run it in a terminal of its own. If it is killed anyway (no
   chance to finish), nothing is lost but about the last second: while it records, the video is written as a fragmented
-  MP4 (a fragment about every second) and the frame list is valid JSON after every frame, both in
+  MP4 (a fragment about every second; on a screen that stands still its picture is written again each second, so a
+  kill there loses about two seconds at most) and the frame list is valid JSON after every frame, both in
   `demo.mp4.<id>.part` files. `tapwright record-video --out demo.mp4 --recover` (or the next recording to `demo.mp4`)
   saves them as `demo.recovered.mp4` and `demo.recovered.frames.json` (marked `"recovered": true`, listing only the
-  frames the saved video holds). The `.part` of a recording made by 2.1.1 or older has no index and can't be rebuilt;
+  frames the saved video holds; when its length can't be read, the frame list's `.part` is left as it was). A frame
+  list whose video isn't beside it is never removed. The `.part` of a recording made by 2.1.1 or older has no index and can't be rebuilt;
   it is left where it is, and the command says so. A recording killed in its first second has written nothing yet
   (empty `.part` files): they are removed, and the command says there was nothing to keep. The command says all this on stderr when it starts.
 - Without PyAV the command stops with `pip install "tapwright[video]"` and records nothing (there is no fallback file).

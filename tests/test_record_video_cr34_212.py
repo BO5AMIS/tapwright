@@ -4,7 +4,7 @@ import json
 import struct
 from pathlib import Path
 
-from test_record_video_212 import DEAD_PID, fake_part
+from test_record_video_212 import DEAD_PID, decoded_times, fake_part, needs_av, run_and_kill
 
 from tapwright import recordvideo
 
@@ -55,3 +55,74 @@ def test_a_video_whose_length_cant_be_read_keeps_its_frame_list_as_it_was(tmp_pa
     assert code == 0 and saved.exists() and not video_part.exists(), err
     assert not recordvideo.sidecar_path(saved).exists()  # no list that may name frames the video doesn't hold
     assert frames_part.exists() and str(frames_part) in err and "length" in err
+
+
+KILLED_STILL = r"""
+import io, os
+from pathlib import Path
+from PIL import Image
+from tapwright import recordvideo
+from tapwright.recordvideo import Part, Recorder
+
+w = recordvideo.Mp4Writer(Path("take.mp4"))
+r = Recorder(w, start_ms=0)
+for i in range(2):
+    out = io.BytesIO()
+    Image.new("RGB", (64, 96), (i * 120, 9, 9)).save(out, "JPEG")
+    r.add(Part(out.getvalue(), i, i * 100, "screen"), i * 100)
+for now in range(200, 3600, 100):  # the screen stands still: no picture comes, the loop ticks
+    r.tick(now)
+print(w.part.name, flush=True)
+os._exit(9)
+"""
+
+
+@needs_av
+def test_a_run_killed_on_a_still_screen_keeps_its_take(tmp_path):
+    """CodeRabbit 4788813309 (review L3): the newest packet is held until the next one comes, and a fragment closes only
+    when a later packet arrives, so a still screen wrote nothing more: a run killed 3.5 s after its last picture left a
+    .part with nothing to keep. A still screen's picture is now encoded again about every second."""
+    done = run_and_kill(KILLED_STILL, tmp_path)
+    assert done.returncode == 9, done.stderr
+    part = tmp_path / done.stdout.strip()
+    found = recordvideo.mp4_fragments(part)
+    assert found is not None and found[1] >= 1, (found, part.stat().st_size)
+    times = decoded_times(part)
+    assert times[:2] == [0, 100] and times == sorted(times)  # the screen's last picture is kept
+    end, _ = recordvideo._video_facts(part)
+    assert end is not None and end >= 3500 - 2100, (end, times)  # all but about the last two seconds of the stillness
+
+
+class Repeats:
+    """A writer that keeps what is written, and what is encoded again (`repeat`)."""
+    size = (64, 96)
+
+    def __init__(self) -> None:
+        self.written: list[int] = []
+        self.repeated: list[int] = []
+
+    def write(self, data: bytes, video_ms: int) -> bool:
+        self.written.append(video_ms)
+        return True
+
+    def repeat(self, video_ms: int) -> bool:
+        self.repeated.append(video_ms)
+        return True
+
+
+def test_a_still_screens_picture_is_encoded_again_every_second_and_a_live_one_never():
+    from tapwright.recordvideo import Part, Recorder
+
+    w = Repeats()
+    r = Recorder(w, start_ms=0)
+    for t in range(0, 3000, 100):  # a live screen: a picture every 100 ms, ticks between
+        r.add(Part(b"x", t, t, "screen"), t)
+        r.tick(t + 50)
+    assert w.repeated == [] and w.written == list(range(0, 3000, 100))  # (its times as they were)
+    for now in range(3000, 6000, 100):
+        r.tick(now)
+    assert w.repeated == [3900, 4900, 5900]  # a second after the last picture, then each second
+    r.add(Part(b"x", 99, 5850, "screen"), 6000)  # taken before the last repeat, come after it: placed after it
+    assert w.written[-1] == 5901 and r.count == 31  # (an encoded-again picture is no frame of the list)
+    r.finish(7000)
+    assert r.video_end == 5902

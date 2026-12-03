@@ -32,7 +32,9 @@ runner for 45 s. Runner 15 as before.
   index that no player could open. Now:
   - The video is written as a fragmented MP4 (a fragment about every second, each written to the disk as it closes,
     by an encoder that holds no frames back), so even a killed recording leaves a file that plays up to about its last
-    second. The finished file is a fragmented MP4 too; it plays in the usual players.
+    second. On a screen that stands still the last picture is written again each second, so a kill there loses about
+    two seconds at most, never the time since the screen last changed. The finished file is a fragmented MP4 too; it
+    plays in the usual players.
   - The frame list (`.frames.json`) is valid JSON after every frame. A finished one has the same form as before.
   - SIGTERM and SIGHUP (macOS, Linux), and Ctrl+Break and closing the console window (Windows), now finish the file
     as Ctrl+C does.
@@ -42,7 +44,9 @@ runner for 45 s. Runner 15 as before.
   - A recording to the same `--out` (or `tapwright record-video --out FILE --recover`, which records nothing) saves
     what a killed run left as `FILE.recovered.mp4` and `FILE.recovered.frames.json`, and frees the name. A `.part`
     from 2.1.1 or older has no index and can't be rebuilt; it is left in place, and the command says so. One killed in
-    its first second holds nothing yet: it is removed, and said (`--recover` exits 0).
+    its first second holds nothing yet: it is removed, and said (`--recover` exits 0). A frame list left without its
+    video (an earlier recovery saved the video but couldn't write the list) is kept and said, never removed. When the
+    saved video's length can't be read (no PyAV), its frame list is left as it was rather than rewritten.
 
 ## 2.1.1 (2026-12-03)
 

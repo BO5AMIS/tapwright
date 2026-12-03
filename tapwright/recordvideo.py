@@ -23,7 +23,8 @@ that was cut short by an error is finished with what it holds.
 
 A run that is killed (2.1.2: the shell that started it ended) can't finish anything, so what it leaves is already usable:
 the video is a fragmented MP4 (moov first, then a moof+mdat about every second, written out as each one closes, by an
-encoder that holds no frames back), so its `.part` plays up to the last whole fragment; the frames file is whole JSON
+encoder that holds no frames back; a still screen's picture is encoded again each second, so fragments keep closing),
+so its `.part` plays up to the last whole fragment; the frames file is whole JSON
 after every frame. The next run to the same --out (or `--recover`) finds the `.part` files of a run whose process is
 gone and saves them as NAME.recovered.mp4 and NAME.recovered.frames.json; a `.part` of 2.1.1 or older has no index and is
 left as it is, with a note. One killed before its first fragment closed (empty, or only its header) holds nothing to
@@ -82,6 +83,10 @@ FRAGMENT_US = 1_000_000  # a fragment of the MP4 about every second (and at each
 # disk as it closes, not when a buffer fills.
 MUX_OPTIONS = {"movflags": "frag_keyframe+delay_moov+default_base_moof", "frag_duration": str(FRAGMENT_US),
                "flush_packets": "1"}
+# (CodeRabbit, PR #34) ms a still screen's picture waits before it is encoded again: the newest packet is held until the
+# next one comes and a fragment closes only when a later packet arrives, so without new packets a kill lost everything
+# since the last picture. Encoded again each second, a kill on a still screen loses about two seconds at most.
+STILL_REPEAT_MS = 1000
 STOP_SIGNALS = ("SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP")  # each only asks the loop to stop
 CLOSE_GRACE = 4.5  # s: Windows ends a process 5 s after its console is closed; the file is finished before that
 CTRL_CLOSE_EVENTS = (2, 5, 6)  # CTRL_CLOSE_EVENT, CTRL_LOGOFF_EVENT, CTRL_SHUTDOWN_EVENT
@@ -169,6 +174,7 @@ class Recorder:
         self.dropped = 0  # frames left out by --fps
         self.unreadable = 0  # parts that were not a picture
         self.hidden_seen = False  # the daemon has said it left frames out
+        self.repeated_ms: int | None = None  # where the last picture was last encoded again (a still screen), if it was
 
     def _video_ms(self, part: Part, now_ms: int) -> int:
         """Where the part's picture goes in the video, before the zero clamp. With the daemon's monotonic arrival it is
@@ -186,6 +192,8 @@ class Recorder:
         if part.coverage not in (None, "screen"):
             return  # only the screen's own pictures
         vms = max(0, self._video_ms(part, now_ms))  # a picture that was already there when the recording began starts it
+        if self.repeated_ms is not None:
+            vms = max(vms, self.repeated_ms + 1)  # (after the still picture's last repeat, which is in the video)
         if self.last_ms is not None:
             vms = max(vms, self.last_ms + 1)  # times only go forward
             if self.gap and vms < self.last_ms + self.gap:
@@ -203,13 +211,22 @@ class Recorder:
         return int(self.last_ms + self.gap + 0.999)
 
     def tick(self, now_ms: int) -> None:
-        """A waiting frame is written once its gap has passed."""
+        """A waiting frame is written once its gap has passed. (CodeRabbit, PR #34) With none waiting, a screen that stood
+        still STILL_REPEAT_MS since the last picture (or its last repeat) has that picture encoded again now
+        (`writer.repeat`, when the writer has it): it closes the fragments a kill would else lose. It is no frame of the
+        list, and a live screen never waits that long, so its times are as they were."""
         if self.pending is not None and self.last_ms is not None:
             due = self._due()
             if now_ms - self.start_ms >= due:
                 part, _, _ = self.pending
                 self.pending = None
                 self._write(part, part.at if part.at is not None else self.start_ms + due, due)
+        if self.pending is None and self.last_ms is not None:
+            now = now_ms - self.start_ms
+            if now - max(self.last_ms, self.repeated_ms or 0) >= STILL_REPEAT_MS:
+                again = getattr(self.writer, "repeat", None)
+                if again is not None and again(now):
+                    self.repeated_ms = now
 
     def finish(self, end_ms: int | None = None) -> None:
         """The waiting frame is written at its time, or at the end of the recording when that comes first, so it lasts
@@ -220,8 +237,13 @@ class Recorder:
             at = self._due()
             if end_ms is not None:
                 at = min(at, end_ms)
-            at = max(self.last_ms + 1, at)
+            at = max(self.last_ms + 1, (self.repeated_ms or 0) + 1, at)
             self._write(part, part.at if part.at is not None else self.start_ms + at, at)
+
+    @property
+    def video_end(self) -> int:
+        """Just past the video's newest picture: a frame's, or its repeat's (ms on the video's clock)."""
+        return max(self.last_ms or 0, self.repeated_ms or 0) + 1
 
     def _write(self, part: Part, at: int, vms: int) -> None:
         if not self.writer.write(part.jpeg, vms):
@@ -270,6 +292,7 @@ class Mp4Writer:
         self.last_pts: int | None = None
         self.encoder: str | None = None
         self._held = None  # the newest packet: its duration is known only when the next one (or the end) comes
+        self._picture: Image.Image | None = None  # the newest picture, at the video's size (repeat encodes it again)
 
     def _open_with(self, name: str, size: tuple[int, int]) -> None:
         """One encoder, opened here with the file's own options. Raises when it can't be used for a file."""
@@ -300,7 +323,6 @@ class Mp4Writer:
         raise RuntimeError("no H.264 encoder works for a file: " + "; ".join(errors))
 
     def write(self, jpeg: bytes, video_ms: int) -> bool:
-        import av
         try:
             image = Image.open(io.BytesIO(jpeg))
             image.load()
@@ -311,11 +333,26 @@ class Mp4Writer:
             self._open((max(2, image.width // 2 * 2), max(2, image.height // 2 * 2)))
         assert self.size is not None and self.stream is not None and self.container is not None
         picture = _fit(image, self.size)
+        self._encode(picture, video_ms)
+        self._picture = picture
+        return True
+
+    def repeat(self, video_ms: int) -> bool:
+        """(CodeRabbit, PR #34) The newest picture encoded again at `video_ms` (a still screen, Recorder.tick): the packet
+        held before it is muxed, so the fragments up to now close and reach the disk. False when there is none yet, or
+        `video_ms` isn't past the newest."""
+        if self.container is None or self._picture is None or (self.last_pts is not None and video_ms <= self.last_pts):
+            return False
+        self._encode(self._picture, video_ms)
+        return True
+
+    def _encode(self, picture: Image.Image, video_ms: int) -> None:
+        import av
+        assert self.stream is not None
         frame = av.VideoFrame.from_image(picture)
         frame.pts, frame.time_base = video_ms, TIME_BASE
         self._mux(self.stream.encode(frame))
         self.last_pts = video_ms
-        return True
 
     def _mux(self, packets) -> None:
         for packet in packets:
@@ -944,7 +981,7 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
         tell(stop_words(os.getpid(), bool(seconds), sys.platform == "win32")
              + ". A background shell with a time limit (an agent's "
              "command, a CI step) may end it first: give that limit more than --seconds, or run it in a terminal of its "
-             f"own. If it is ended anyway, what it recorded up to about the last second stays in {path.name}.<id>.part: "
+             f"own. If it is ended anyway, what it recorded up to about the last second (two on a still screen) stays in {path.name}.<id>.part: "
              f"`tapwright record-video --out {path} --recover` (or the next recording to {path.name}) saves it as "
              f"{recovered_name(path).name}.")
         first_note = mono() + NO_FRAME_NOTE
@@ -1003,7 +1040,7 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
                       + (f" ({_why(failure)})" if failure is not None else " (no picture came from the live view)"),
                       file=sys.stderr)
                 return 1
-            end_ms = max(end_ms, (recorder.last_ms or 0) + 1)
+            end_ms = max(end_ms, recorder.video_end)
             writer.close(end_ms)
             sidecar.close(ended, end_ms, writer.size, source.dropped)
             writer.commit()
