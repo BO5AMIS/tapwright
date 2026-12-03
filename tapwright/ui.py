@@ -788,6 +788,12 @@ def state_words(text: str, row: bool = False) -> bool | None:
     return said
 
 
+def _switch_checked(role: str, value: str) -> bool | None:
+    """(2.1.1) A switch's checked state from its value ("1", "On", "Checked": state_words), the same on screen and in
+    the off-screen list (CodeRabbit, PR #33: the off-screen list took only "1"); None for any other role."""
+    return (state_words(value) is True) if role == "switch" else None
+
+
 class _NoTrait(NamedTuple):
     role: str
     label: str
@@ -1141,7 +1147,7 @@ def read(source: str, screen: tuple[float, float] | None = None, keyboard: bool 
             enabled = node.get("enabled", "true") != "false" and "NotEnabled" not in traits
             # (2.1.1) a switch's value in words too ("On", "Checked"): only "1" was on, so a switch whose value said
             # "Checked" read checked=false
-            checked = loose.checked if loose else (state_words(value) is True) if role == "switch" else None
+            checked = loose.checked if loose else _switch_checked(role, value)
             candidate = Element("", role, label, identifier, value, rect, enabled,
                                 "Selected" in traits, checked, ("tap",) if loose else ROLE_ACTIONS.get(role, ()), kind,
                                 in_alert, _has_focus(node, role), name, kind == "SecureTextField",
@@ -1422,7 +1428,7 @@ def _plain(node: ET.Element) -> Element | None:
     enabled = node.get("enabled", "true") != "false" and "NotEnabled" not in traits
     placed, raw = _placed(node)
     return Element("", role, label, identifier, value, rect, enabled, "Selected" in traits,
-                   loose.checked if loose else (value == "1") if role == "switch" else None,
+                   loose.checked if loose else _switch_checked(role, value),
                    ("tap",) if loose else ROLE_ACTIONS.get(role, ()), kind, False, _has_focus(node, role), name,
                    kind == "SecureTextField", placeholder=_text(node.get("placeholderValue")),
                    no_trait=loose is not None, placed=placed, raw_rect=raw,  # (a hosted one keeps its mark: CodeRabbit, PR #18)

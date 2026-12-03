@@ -95,3 +95,19 @@ def test_a_backdated_frame_never_moves_a_newer_stall_back():
     clock[0] += 1.0
     hub.publish_frame(object(), arrived=last + 1.5)  # (decoded during the silence, published now: a gap before it)
     assert hub.stalled_at == stall, (hub.stalled_at, stall)
+
+
+# ---- an off-screen switch reads its state as an on-screen one does ----
+
+def test_an_off_screen_switch_whose_value_says_its_state_in_words_reads_so():
+    """CodeRabbit, PR #33: the off-screen list still took only "1" as on, so a switch whose value said "Checked" read
+    checked=true on screen and checked=false once scrolled away."""
+    from tapwright import ui
+    xml = ('<AppiumAUT><XCUIElementTypeApplication type="XCUIElementTypeApplication" name="A" label="A" '
+           'bundleId="com.example.a" x="0" y="0" width="400" height="800" visible="true">'
+           '<XCUIElementTypeSwitch type="XCUIElementTypeSwitch" name="ai" label="Label" value="{v}" enabled="true" '
+           'visible="false" x="300" y="1500" width="60" height="30"/></XCUIElementTypeApplication></AppiumAUT>')
+    for value, state in (("1", True), ("0", False), ("Checked", True), ("On", True), ("Off", False), ("", False)):
+        tree = ui.read(xml.format(v=value), (400.0, 800.0))
+        switch = next(e for e in tree.offscreen if e.role == "switch")
+        assert switch.checked is state, value
