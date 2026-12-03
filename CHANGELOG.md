@@ -9,7 +9,8 @@ Fixes from real use of 2.1.0. Runner 15 as before.
   change": the pictures after the tap were old ones. Now a stall is noticed (a silence in the stream, or the stream
   reopened), and then "nothing changed" isn't believed: the answer reads the screen. On an app answered from its
   picture, a touch that showed no change in the stream is answered from the phone's own picture taken after it. The
-  picture an answer sends is never one from before the touch. The trace notes `stream_stall`.
+  picture an answer sends is never one from before the touch: the touch's moment is when it goes out, after any wait
+  for a banner, and a dry run or a call refused before its touch doesn't move it. The trace notes `stream_stall`.
 - A tab bar's item is touched at its icon. Two apps ignored taps at the middle of a bottom tab (its label, low in the
   home indicator's strip) and took them at its icon. A touch on a tab-bar item, or on any element up to 100 pt tall that
   reaches into the bottom 34 pt, now goes a quarter of the way down its frame (at most 20 pt below its top). A point
@@ -26,9 +27,11 @@ Fixes from real use of 2.1.0. Runner 15 as before.
   alarm's), `alert` answers `not_found` at once, saying what is there, and asks nothing else (a dry run answers the
   same). The alert routes are waited
   for 5 s at most and asked once: their silence is a `timeout`, not a dropped line.
-- `toggle` checks its verdict. A switch whose value says its state in words (`On`, `Checked`) reads so. When its label or
-  its row says the other state (`Checked`), or the picture shows it green while its value says off, the answer says both
-  and asks you to look, never "still checked=false".
+- `toggle` checks its verdict. A switch whose value says its state in words (`On`, `Checked`) reads so, on screen and in
+  the list of what lies off screen. When its label or its row says the other state (`Checked`), or the picture shows it
+  green while its value says off, the answer says both and asks you to look, never "still checked=false". Green counts
+  only once the knob has finished sliding (a picture from at least 0.4 s after the touch with the switch at rest,
+  waited for up to 0.8 s and only when the first picture shows green).
 - `tap {"text": ...}` and the other target keys at the top level are refused with where they go: `tap takes text inside
   target, not beside it: write {"target": {"text": …}}`.
 - A swipe or scroll right after the keyboard went down (Hide keyboard, a Done) waits for it to finish going: until the
@@ -40,7 +43,7 @@ Fixes from real use of 2.1.0. Runner 15 as before.
   `Elements: none` and a second look a few seconds later read the whole screen: after a long read on the same screen
   had been cut, or a read had just been cut, or while the picture moved, it got 3 s, 1.5 s or no read at all. Now it
   gets the 8 s read once, from the start. When even that read is cut, a note says so: the app was busy; look again in
-  a few seconds.
+  a few seconds. When it gets no answer at all, no other read is sent behind it, also before any app is known.
 - `type_text` into a field on a busy app no longer says "didn't take focus" too soon. Its tap had gone out, but the
   phone took 3.4 s to say which field had the focus, and that one late answer ended the wait. Now the wait ends only on
   a question asked after the field had its whole time to take the focus.
