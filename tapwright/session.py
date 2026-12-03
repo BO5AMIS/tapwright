@@ -1464,14 +1464,17 @@ class Session:
     # ---- (2.1.2) a stuck app process ----
     def see_pid(self, bundle: str | None, pid: int | None) -> None:
         """The app `bundle` runs as `pid` now (the front route, a read's root). Another pid than its stuck mark's is a new
-        process (a relaunch): the mark is dropped."""
+        process (a relaunch): the mark is dropped. (CodeRabbit, PR #34) A mark made while no pid of the app was known is
+        the process seen first after it: bound to that pid, so a later relaunch ends it too."""
         if bundle is None or pid is None:
             return
         pids = self.__dict__.setdefault("app_pids", {})
         pids[bundle] = pid
         marks = self.__dict__.setdefault("stuck_marks", {})
         mark = marks.get(bundle)
-        if mark is not None and mark.pid is not None and mark.pid != pid:
+        if mark is not None and mark.pid is None:
+            mark.pid = pid
+        elif mark is not None and mark.pid != pid:
             del marks[bundle]
             getattr(self.device, "log", lambda *a: None)(
                 f"{bundle} runs as a new process ({pid}, was {mark.pid}): its reads are no longer taken as stuck")
@@ -2346,6 +2349,10 @@ class Session:
                     self._read_whole(_root_bundle(source) or budget_for, _root_pid(source))
                 elif (long or once) and stuck_words(self.last_why):
                     self._busy_cut(_root_bundle(source) or budget_for, _root_pid(source))
+                else:
+                    # (CodeRabbit, PR #34) any other read whose root names the app still says its process: kept, so a
+                    # mark made later has a pid to end with
+                    self.see_pid(_root_bundle(source), _root_pid(source))
             if tier != "full":
                 getattr(self.device, "log", lambda *a: None)(
                     f"tree read cut short ({tier}, budget {budget_ms} ms){': ' + self.last_why if self.last_why else ''}")
