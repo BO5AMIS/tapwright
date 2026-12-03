@@ -1754,11 +1754,12 @@ class Session:
                     self._note_long(source, began, tell=False)  # (the agent was told when the try made the first answer)
                 self.budget_app = _root_bundle(source) or bundle
                 return source
-            if silent and bundle is not None:
+            if silent:
                 # (CodeRabbit, PR #30) no answer in its time: the runner may still be reading it ("a request that timed
                 # out keeps running"), and a read sent now would queue behind it, get no answer either, be asked again
-                # and drop the line. Answered here as a cut read, the runner asked nothing more
-                return self._root_here(bundle, LONG_SILENT_WHY.format(bundle=bundle))
+                # and drop the line. Answered here as a cut read, the runner asked nothing more. (CodeRabbit, PR #33)
+                # Also with no app known (elements:all before any read): the root then names none, as the runner's may
+                return self._root_here(bundle, LONG_SILENT_WHY.format(bundle=bundle or "the app in front"))
             budget = normal  # (refused or unreadable: counted as cut, and read as in 2.0.2)
             mark = None
             timeout = max(0.1, timeout - (time.monotonic() - began))  # (re-check R203b L-b: what is left of it)
@@ -1937,10 +1938,13 @@ class Session:
         age = self.budgets.tried_ago(bundle) or 0.0
         return self._root_here(bundle, UNASKED_WHY.format(bundle=bundle, age=age), front[1])
 
-    def _root_here(self, bundle: str, why: str, pid: int | None = None) -> str:
+    def _root_here(self, bundle: str | None, why: str, pid: int | None = None) -> str:
         """The `root` answer a read of `bundle` would get, made here (the application node, the screen in points), with
-        `why` as the read's reason: for a read left unasked, or a long read that got no answer (2.0.3)."""
-        node: dict = {"t": "Application", "r": [0, 0, self.screen[0], self.screen[1]], "b": bundle}
+        `why` as the read's reason: for a read left unasked, or a long read that got no answer (2.0.3). With no app
+        known (`bundle` None) the node names none, as a runner's root it can't name an app for (`b` left out)."""
+        node: dict = {"t": "Application", "r": [0, 0, self.screen[0], self.screen[1]]}
+        if bundle is not None:
+            node["b"] = bundle
         if pid is not None:
             node["pid"] = pid
         label = self.read_app[0] if isinstance(self.read_app, tuple) and self.read_app[1] == bundle else \

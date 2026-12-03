@@ -2,8 +2,11 @@
 import asyncio
 
 from test_daemon import finish, make, started
+import test_slow_readable_203
 
 from tapwright.control import Refused
+
+state = test_slow_readable_203.state  # (the fixture the read tests share)
 
 
 def run(go):
@@ -111,3 +114,23 @@ def test_an_off_screen_switch_whose_value_says_its_state_in_words_reads_so():
         tree = ui.read(xml.format(v=value), (400.0, 800.0))
         switch = next(e for e in tree.offscreen if e.role == "switch")
         assert switch.checked is state, value
+
+
+# ---- elements:all's silent long read with no known app: the cut answer, no read queued behind it ----
+
+def test_a_silent_full_read_of_an_unknown_app_answers_cut_and_sends_no_read_behind_it(state):
+    """CodeRabbit, PR #33: with no app known (no read yet), elements:all's long read that got no answer fell through
+    to a normal read, sent behind the one the runner may still be making (it would get no answer either)."""
+    from test_211b import full_look
+    from test_slow_readable_203 import ShopRunner, Stream, shop
+    from tapwright.device import ConnectionLost
+
+    async def go():
+        stream = Stream()
+        s, runner = shop(stream, ShopRunner(stream, answers={}), app=None)
+        runner.raise_for[8000] = ConnectionLost("WebDriverAgent didn't answer GET /wda/tw/tree within 13 s")
+        tree, said = await full_look(s, stream)
+        assert runner.budgets() == [8000] and said == ["silent"], (runner.budgets(), said)
+        assert tree.tier == "root" and "long budget got no answer" in s.last_why, s.last_why
+        assert "None" not in s.last_why
+    run(go)
