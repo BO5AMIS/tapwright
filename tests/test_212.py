@@ -399,3 +399,54 @@ def slow_state(monkeypatch):
     monkeypatch.setattr(session_module, "TREE_ATTRS", "lean")
     monkeypatch.setattr(d_module, "STILL_BOX", 0.6, raising=False)
 
+
+# ---- 5: a stuck app's banner check asks no hit question at the app's own point ----
+
+@pytest.mark.parametrize("picture, hands, verdict", [
+    (False, True, "clear"),   # SpringBoard's status bar answered at once, and the picture shows no banner's plate
+    (True, True, "over"),     # a banner's plate in the picture: waited out, as any banner (privacy holds)
+    (None, True, "slow"),     # no fresh picture: it can't be told, refused as a slow check was
+    (False, False, "slow"),   # the runner's own touch would go through XCTest into the stalled app
+])
+def test_a_stuck_apps_banner_check_asks_only_the_clock(picture, hands, verdict):
+    """Phone 2026-12-03: a tap at (180, 73) on the stuck app: the banner gate asked the clock (27 ms), then the app's own
+    point; that question went into the stalled app and held the runner 44.6 s (given up at 12 s, not_answering). On an
+    app taken as stuck, only the clock is asked; the picture says whether a banner is there."""
+    import time
+
+    from test_round_k_203 import status_bar
+    from test_round_m_203 import NOTHING, _session
+
+    shop = "com.example.shop"
+    pictures = []
+
+    async def layer():
+        pictures.append(1)
+        return picture
+
+    async def go():
+        s = _session(lambda n, path, dev: (0.02, status_bar()) if "x=66.00" in path else (0.31, NOTHING))
+        s.tw_version = 16
+        s._busy_cut(shop, 2353)
+        s._busy_cut(shop, 2353)
+        s.picture_layer = layer
+        said = await s.banner_at((180.0, 73.0), shop, hands=hands)
+        assert said == {"clear": session_module.BANNER_CLEAR, "over": session_module.BANNER_OVER,
+                        "slow": session_module.BANNER_SLOW}[verdict]
+        assert len(s.device.asked) == 1  # the clock alone: nothing asked at the app's own point
+        assert getattr(s, "_held_until", 0.0) <= time.monotonic()  # (the runner isn't held by it)
+        assert pictures == ([1] if hands else [])
+    run(go)
+
+
+def test_a_well_apps_banner_check_still_asks_its_point():
+    from test_round_k_203 import status_bar
+    from test_round_m_203 import NOTHING, _session
+
+    async def go():
+        s = _session(lambda n, path, dev: (0.02, status_bar()) if "x=66.00" in path else (0.31, NOTHING))
+        s.tw_version = 16
+        s._busy_cut("com.example.shop", 2353)  # (one busy cut: not stuck)
+        await s.banner_at((180.0, 73.0), "com.example.shop", hands=True)
+        assert len(s.device.asked) >= 2
+    run(go)

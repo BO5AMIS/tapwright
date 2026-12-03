@@ -2371,6 +2371,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             self.session.still_mark = self._still_mark  # (2.0.3: stillness across a read, for the long budget)
             self.session.still_across = self._still_across
             self.session.other_screen = self._other_screen  # (round G2: a long read's block holds on its screen only)
+            self.session.picture_layer = self._picture_layer  # (2.1.2: a stuck app's banner check, by the picture)
         except AttributeError:
             pass
         # the passcode unlock (§18.6, §11.5; unlock.py): its rules and counts, and the lock screen it types on
@@ -13441,6 +13442,16 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return None
         reach = max(veillib.band(self.session.screen), layer.reach, layer.held)
         return veillib.Veil(None, "kept", whole=layer.whole, reach=reach, held=layer.held)
+
+    async def _picture_layer(self) -> "bool | None":
+        """(2.1.2) For a touch's banner check on an app taken as stuck (Session._banner_at), where the hit test at the app's
+        own point would put one more request into the stalled app: does the stream's newest frame, fresh, show a banner's
+        plate where a banner starts (veil.plate, as a picture answer cuts one)? None: no fresh frame, it can't be told."""
+        frame = self.hub.latest
+        if frame is None or not self._frame_fresh():
+            return None
+        found = veillib.plate(self._veil_image(frame.jpeg), self.session.screen)
+        return found is not None and found.at_banner
 
     def _plate_veil(self, picture: bytes) -> "veillib.Veil | None":
         """(PF2e, review PF2d L12) A banner's plate where a banner starts in a picture no text was judged for: the layer

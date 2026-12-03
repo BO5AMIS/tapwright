@@ -1398,6 +1398,9 @@ class Session:
         # it (the front route, a read's root). Kept through reconnects: they are facts about the app's process
         self.stuck_marks: dict[str, StuckMark] = {}
         self.app_pids: dict[str, int] = {}
+        # (2.1.2) set by the daemon: does the stream's newest fresh frame show a banner's plate (None: can't tell)? A
+        # stuck app's banner check decides by it instead of a hit question at the app's own point
+        self.picture_layer: Callable[[], Awaitable[bool | None]] | None = None
 
     async def ensure(self) -> None:
         """Connect, mount and start WebDriverAgent when needed. Once there is a session this is
@@ -2959,6 +2962,13 @@ class Session:
                     self._banner_real = True
                     return BANNER_OVER
                 holds = frame if said == "holds" else None
+                stuck = getattr(self, "app_stuck", None)  # (a stand-in session that borrows this method may lack it)
+                if holds is not None and callable(stuck) and stuck(app) is not None:
+                    # (2.1.2) an app taken as stuck: the point's question would go into its stalled accessibility and
+                    # hold the runner (phone 2026-12-03: 44.6 s after one such question, given up at 12 s). Decided by
+                    # the clock's prompt answer (SpringBoard's status bar: nothing reaches over it) and the picture (an
+                    # ordinary banner below the status bar: its plate); anything else that can't be told is slow
+                    return await self._banner_stuck(where, holds, t_w, hands)
             kind, value, took = await self._hit_once(point, deadline, where)
             if kind in ("silent", "quiet"):
                 return BANNER_SLOW
@@ -3061,6 +3071,29 @@ class Session:
             if said == BANNER_OVER:
                 self._banner_real = True
             return said
+
+    async def _banner_stuck(self, where: dict, holds: list, t_w: float, hands: bool) -> str:
+        """(2.1.2) _banner_at for an app taken as stuck, once SpringBoard's status bar answered at the clock: no question at
+        the app's own point. Over when the picture shows a banner's plate (waited out, as any banner); clear only by the
+        hands, with the clock's answer prompt and a fresh picture showing none; else slow (refused, as a slow point was:
+        the runner's own touch goes through XCTest into the stalled app, and nothing proves the top free)."""
+        if t_w >= HIT_WITNESS_PROMPT or not hands:
+            trace.note("banner_slow", {**where, "stuck": True, "hands": hands, "ms": round(t_w * 1000)})
+            return BANNER_SLOW
+        look = getattr(self, "picture_layer", None)
+        try:
+            layer = await look() if callable(look) else None
+        except Exception:  # noqa: BLE001 - a picture that can't be judged proves nothing
+            layer = None
+        if layer is True:
+            trace.note("banner_plate", {**where, "stuck": True})
+            self._banner_real = True
+            return BANNER_OVER
+        if layer is None:
+            trace.note("banner_slow", {**where, "stuck": True, "picture": None})
+            return BANNER_SLOW
+        trace.note("banner_witness", {**where, "frame": holds, "stuck": True, "ms": round(t_w * 1000)})
+        return BANNER_CLEAR
 
     async def _hit_once(self, xy: tuple[float, float], deadline: float, where: dict,
                         wait: float | None = None, sets_quiet: bool = True) -> "tuple[str, object, float]":
