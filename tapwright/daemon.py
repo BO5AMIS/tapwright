@@ -48,8 +48,8 @@ from .device import (AppNotAnswering, ConnectionLost, CrashTooBig, DeviceError, 
                      NotUnlockedSinceRestart, PasscodeNeeded, PhoneLocked, Proc, Unanswered, PhoneNotFound, PASSCODE_WORDS)
 from .session import Snapshot
 from .tapline import AgentTouches
-from .stream import (ALIKE_TOLERANCE, NO_IDLE_WAIT, PRESETS, Frame, FrameHub, PictureFeeder, PictureGone, StreamPump,
-                     alike, jpeg_of, turn_jpeg)
+from .stream import (ALIKE_TOLERANCE, NO_IDLE_WAIT, PRESETS, STALL_GAP, Frame, FrameHub, PictureFeeder, PictureGone,
+                     StreamPump, alike, jpeg_of, turn_jpeg)
 
 PROTOCOL = 1
 ACCEPTS = ["tap", "longPress", "drag", "scroll", "text", "enter", "backspace", "home", "volume", "quality"]
@@ -8472,7 +8472,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         checked=false while its row's label said "Checked" and the screenshot showed it on."""
         state = bool(switch.checked)
         cx, cy = switch.center
-        said = ui.state_words(switch.label)
+        said = ui.state_words(switch.label, row=True)
         if said is not None and said != state:
             return f"its label says {'on' if said else 'off'}"
         for e in items:
@@ -8483,7 +8483,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if not (holds or beside):
                 continue
             for text in (e.value, e.label):
-                said = ui.state_words(text)
+                said = ui.state_words(text, row=True)
                 if said is not None and said != state:
                     return f"its row says {'on' if said else 'off'}"
         return None
@@ -13177,16 +13177,20 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
 
     def _after_touch(self, frame: Frame | None) -> bool:
         """(2.1.1) May `frame` show the screen as it is after the last touch? Not when it came before the touch, nor when
-        the stream stalled since the touch (frames after a stall may be late ones). True with no touch yet."""
+        the stream stalled since the touch and the frame came within STALL_GAP after the stall (frames right after a
+        stall may be late ones; the stream's own pace after that is live again). True with no touch yet."""
         if frame is None:
             return False
         touched = self._touch_mono
         if touched is None:
             return True
         arrived = getattr(frame, "arrived", None)
-        if isinstance(arrived, float) and arrived < touched:
+        if not isinstance(arrived, float):
+            return not self.hub.stalled_since(touched)
+        if arrived < touched:
             return False
-        return not self.hub.stalled_since(touched)
+        stalled = self.hub.stalled_at
+        return stalled is None or stalled < touched or arrived >= stalled + STALL_GAP
 
     async def _add_shot(self, answer: dict, view, shot: tuple[int, bool] | None, at_read: bool = True,
                         picture: bytes | None = None) -> dict:

@@ -770,14 +770,20 @@ SWITCH_ON = {"1", "on", "true", "checked", "selected"}
 SWITCH_OFF = {"0", "off", "false", "unchecked", "not checked", "unselected", "not selected"}
 
 
-def state_words(text: str) -> bool | None:
+ROW_ON, ROW_OFF = {"on", "checked"}, {"off", "unchecked", "not checked"}  # (a row's words: never a count's "1")
+
+
+def state_words(text: str, row: bool = False) -> bool | None:
     """(2.1.1) The on/off state a value or a label says in words ("1", "On", "Checked", "Made with AI, Checked": a part
-    between commas that is one of SWITCH_ON or SWITCH_OFF, the last such part deciding), else None."""
+    between commas that is one of SWITCH_ON or SWITCH_OFF, the last such part deciding), else None. `row`: the words of
+    another element on the switch's row, ROW_ON or ROW_OFF only (a badge's "1" or a list's "Selected" says nothing of
+    the switch)."""
+    on, off = (ROW_ON, ROW_OFF) if row else (SWITCH_ON, SWITCH_OFF)
     said = None
     for part in (p.strip().casefold() for p in (text or "").split(",")):
-        if part in SWITCH_ON:
+        if part in on:
             said = True
-        elif part in SWITCH_OFF:
+        elif part in off:
             said = False
     return said
 

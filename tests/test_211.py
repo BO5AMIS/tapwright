@@ -118,6 +118,10 @@ def test_an_answers_picture_is_never_a_frame_from_before_the_touch():
         d.hub.stalled()
         assert not d._after_touch(d.hub.latest)  # (frames after a stall since the touch: the phone's own picture)
         assert await d._newest_frame() is None
+        d._touch_mono = d.hub.mono() - 3.0
+        d.hub.stalled(at=d.hub.mono() - 2.0)  # (a stall since the touch, its late frames long past)
+        await asyncio.sleep(0.03)
+        assert d._after_touch(d.hub.latest)  # (the stream's own pace after it is live again)
         await feeder.stop()
         await finish(stop, task)
     run(go)
@@ -340,6 +344,8 @@ def test_a_toggle_whose_row_says_checked_while_its_value_says_off_says_so_instea
         assert "still checked=false" not in first and "its row says on" in first and "Look to check it." in first
         r = await d.run_tool("a", "toggle", {"target": {"ref": "e1"}, "value": True})  # (not refused: the row says on)
         assert "its row says on" in r["text"].splitlines()[0]
+        badge = ui.Element("e3", "other", "1", value="1", rect=(250, 105, 20, 20), type="StaticText")  # (a count)
+        assert daemon_module.Daemon._switch_doubt([badge, off], off) is None
         await finish(stop, task)
     run(go)
 
