@@ -50,3 +50,50 @@ def test_a_cut_read_that_names_its_process_records_the_pid():
     source = asyncio.run(s._compact_tree(5.0, since=False, budget_ms=3000, budget_for=SHOP))
     assert source is not None and s.last_tier == "shallow" and s.app_stuck(SHOP) is None
     assert s.pid_of(SHOP) == 7  # the root's process, kept
+
+
+def test_a_whole_short_read_after_a_picture_answer_ends_the_stuck_mark():
+    """CodeRabbit 4788813375: bonus_tree's whole read of the app proves its process answers, yet only a call's read
+    cleared the mark: the app's top-zone touches stayed refused. A cut one leaves the mark."""
+    from test_slow_readable_203 import ITEM, _app
+    from test_vision_200 import V9Runner
+
+    runner = V9Runner()
+    s = Session(runner)
+    s.sid, s.tw_version = "S", 11
+
+    async def front_app():
+        return (SHOP, 7)
+    s.front_app = front_app
+    s._busy_cut(SHOP, 7)
+    s._busy_cut(SHOP, 7)
+    runner.trees = [{"token": "t", "tree": _app(SHOP, "Shop"), "tier": "root", "truncated": True}]
+    assert asyncio.run(s.bonus_tree(SHOP, 500, 1.0)).source is None
+    assert s.app_stuck(SHOP) is not None  # (cut: says nothing new)
+    runner.trees = [{"token": "t", "tree": _app(SHOP, "Shop", [ITEM]), "tier": "full", "truncated": False}]
+    assert asyncio.run(s.bonus_tree(SHOP, 500, 1.0)).source is not None
+    assert s.app_stuck(SHOP) is None and s.stuck_marks.get(SHOP) is None
+
+
+def test_close_app_on_a_frozen_app_ends_its_stuck_mark():
+    """CodeRabbit 4788813295: the close of an app the reconnect found frozen (_close_stuck) killed it but left its stuck
+    mark (and its launch conditions); a mark with no pid then outlived the relaunch its words advise."""
+    from fakes import FakeSession
+    from test_daemon import finish, make, started, until_stuck
+
+    from tapwright.device import AppNotAnswering
+
+    async def go():
+        s = FakeSession()
+        s.stuck = AppNotAnswering("com.example.lab", "Lab")
+        ended: list[str] = []
+        s.app_ended = ended.append
+        d = make(s, ready_wait=2.0)
+        d._launched_with["com.example.lab"] = {"arguments": ["-x"]}
+        stop, task = await started(d, until=())
+        await until_stuck(d)
+        r = await d.run_tool("a", "close_app", {"app": "lab"})
+        assert r["text"] == "Closed Lab (com.example.lab), which wasn't answering."
+        assert ended == ["com.example.lab"] and "com.example.lab" not in d._launched_with
+        await finish(stop, task)
+    run(go)

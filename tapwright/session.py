@@ -2372,7 +2372,8 @@ class Session:
         """(2.1.0) One short tree read of `bundle` after a picture answer: `budget_ms` on the runner (the direct way, the
         lean set, as a short-budget read goes), waited for `grace` seconds past it, never asked again. It changes nothing
         a call's read keeps (the newest tier, the "unchanged" token, the read budgets, the app read), so a call that
-        starts while it is out reads as if it never was; only AppSpeed learns from it. Never starts a session (a line
+        starts while it is out reads as if it never was; only AppSpeed learns from it, and (2.1.2) a whole one ends the
+        app's stuck mark (its process answers). Never starts a session (a line
         that is down is the heartbeat's to find). A dropped line is raised."""
         if self.sid is None or self.tw_version < BOUNDED_VERSION:
             return BonusRead(None, 0.0, "no session")
@@ -2422,6 +2423,8 @@ class Session:
         self._note_speed(bundle, tier == "full", took, budget_ms=budget_ms)
         if tier != "full":
             return BonusRead(None, took, f"cut short ({tier})")
+        # (CodeRabbit, PR #34) the app's process answered whole: no longer taken as stuck, as after a call's whole read
+        self._read_whole(bundle, _root_pid(source))
         return BonusRead(source, took)
 
     async def read_center(self, timeout: float = READ_CUT) -> str:
