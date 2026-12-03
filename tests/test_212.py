@@ -150,6 +150,93 @@ def test_typing_by_the_picture_on_a_stuck_app_answers_too_busy_not_a_dropped_lin
     run(go)
 
 
+def _counting(s):
+    """The real Session's stuck marks on a stand-in session (review M2: the focus refusals counted per app process)."""
+    import types
+    for name in ("focus_unanswered", "app_stuck", "app_ended", "pid_of", "see_pid", "_busy_cut", "stuck_words_of"):
+        setattr(s, name, types.MethodType(getattr(Session, name), s))
+
+
+@pytest.mark.parametrize("where", ["no target", "after the tap", "before the tap"])
+def test_a_second_unanswered_focus_question_says_the_app_is_stuck_and_how_out(quick, where):
+    """Review M2: on the phone every retry 10 s later took 12.5-25 s, so each was refused again, and "try again in about
+    10 s" kept an agent looping. From the second refusal of one app process the app is taken as stuck and the refusal
+    says the way out (close_app, then open_app), not a retry; close_app ends the count."""
+    from test_picture_first_210 import SHOP
+
+    async def go():
+        s = ActSession()
+        _counting(s)
+        if where == "no target":
+            s.runner_text = [*LINES, *KEYS]
+
+        async def busy(*a, **kw):
+            raise session_module.FocusUnanswered("WebDriverAgent didn't answer GET element/active within 8 s")
+        if where == "before the tap":
+            s.runner_text = [*LINES]
+            s.focus_now = busy
+        else:
+            s.focused_field = busy
+        d = make(s)
+        stop, task = await started(d)
+        await picture_view(s, d)
+        args = {"text": "milk", "screenshot": False, **({} if where == "no target" else {"target": {"x": 195, "y": 128}})}
+        code, said = await call(d, "type_text", args)
+        assert code == "not_actionable" and "try again in about 10 s" in said, said
+        assert s.app_stuck(SHOP) is None
+        for n in (2, 3):
+            code, said = await call(d, "type_text", args)
+            assert code == "not_actionable", said
+            assert "this app's accessibility isn't answering" in said and "close_app it, then open_app it" in said
+            assert f"{n} of its focus questions got no answer" in said
+            assert "try again" not in said and "Nothing was typed" in said and s.typed == []
+            assert s.app_stuck(SHOP) is not None
+        assert d.state == "live"
+        code, said = await call(d, "close_app", {"app": SHOP})
+        assert code == "ok", said
+        assert s.app_stuck(SHOP) is None and s.stuck_marks.get(SHOP) is None
+        await finish(stop, task)
+    run(go)
+
+
+def test_an_unanswered_focus_question_on_an_app_already_stuck_says_so_at_once(quick):
+    from test_picture_first_210 import SHOP
+
+    async def go():
+        s = ActSession()
+        _counting(s)
+
+        async def busy(*a, **kw):
+            raise session_module.FocusUnanswered("WebDriverAgent didn't answer GET element/active within 8 s")
+        s.focused_field = busy
+        d = make(s)
+        stop, task = await started(d)
+        await picture_view(s, d)
+        s._busy_cut(SHOP, 2353)
+        s._busy_cut(SHOP, 2353)
+        code, said = await call(d, "type_text", {"text": "milk", "screenshot": False, "target": {"x": 195, "y": 128}})
+        assert code == "not_actionable" and "close_app it, then open_app it" in said, said
+        assert "2 of its reads in a row timed out too" in said and "try again" not in said
+        await finish(stop, task)
+    run(go)
+
+
+def test_focus_refusals_are_counted_per_app_process():
+    """A new process of the app (a relaunch the front route saw) starts its count afresh; the words of a focus-stuck app
+    say what wasn't answered."""
+    s = object.__new__(Session)
+    s.device = Recorder()
+    _counting(s)
+    s.see_pid("com.example.shop", 10)
+    assert s.focus_unanswered("com.example.shop") is None
+    assert s.focus_unanswered("com.example.shop") is not None
+    assert "2 questions about the keyboard's focus got no answer" in s.stuck_words_of("com.example.shop")
+    s.see_pid("com.example.shop", 11)
+    assert s.app_stuck("com.example.shop") is None
+    assert s.focus_unanswered("com.example.shop") is None
+    assert s.focus_unanswered("com.example.other") is None  # (another app's count is its own)
+
+
 # ---- 2: the watchdog never says "gone" while the phone answers ----
 
 def test_the_watchdog_says_the_app_isnt_answering_while_the_phone_answers_over_usb():

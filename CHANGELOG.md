@@ -10,12 +10,15 @@ runner for 45 s. Runner 15 as before.
 - Typing no longer drops the connection. The questions about which field has the keyboard's focus are asked once and
   for 8 s at most (before: 30 s, then asked again, and the silence counted as a lost line). When the app doesn't answer,
   `type_text` says the app is too busy to say which field has the focus, that nothing was typed, and to try again in
-  about 10 s. After a question went unanswered, a new session waits for the runner to answer its heartbeat first.
+  about 10 s. From the second such refusal for the same app process, or when the app is already taken as stuck (see
+  below), it says instead that the app's accessibility isn't answering and to close it and open it again (`close_app`,
+  then `open_app`), and the app is taken as stuck: on the phone, retries 10 s later never answered in time either.
+  After a question went unanswered, a new session waits for the runner to answer its heartbeat first.
 - A stuck app is recognised: after 2 long (8 s) reads in a row of the same app process time out because its
   accessibility doesn't answer, `look {"elements": "all"}` first tries a 1.5 s read, and spends 8 s only when that one
   gives elements (other reads keep the existing limits on repeated 8 s reads). The look says plainly that the app's accessibility isn't answering and to close it and open
-  it again (`close_app`, then `open_app`), since waiting never helped. A new process of the app (after it is reopened)
-  starts afresh, and so do the background reads after a picture answer (they kept the old process's 10-minute stop).
+  it again (`close_app`, then `open_app`), since waiting never helped. Closing the app, or a new process of it (after it
+  is reopened), starts afresh, and so do the background reads after a picture answer (they kept the old process's 10-minute stop).
 - A touch near the top of a stuck app no longer asks the app's own point what is there (that question held the runner
   for 45 s). Only the status bar's clock is asked: a banner it sees is waited out as before, and otherwise the touch is
   refused (`covered`), since nothing else can prove that no notification is there. The refusal says the app isn't

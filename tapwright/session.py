@@ -286,6 +286,9 @@ STALE_WHY = "stale element reference"
 # then open_app: the one thing that helped on the phone), ends the mark
 STUCK_WORDS = ("kaxerroripctimeout", BUSY_WHY, "snapshot request was not made")
 STUCK_CUTS = 2
+# (review M2) a picture typing's focus question (FOCUS_ASK) that got no answer: from the second of one app process, the
+# app is taken as stuck too (on the phone every retry 10 s later took 12.5-25 s: none would ever answer in time)
+FOCUS_STUCK = 2
 STUCK_PROBE_MS = 1500
 STUCK_WHY = ("not read: {bundle}'s accessibility isn't answering ({cuts} reads in a row timed out since {since}); a short "
              "read got no elements either, so the long one wasn't sent")
@@ -311,6 +314,7 @@ class StuckMark:
     pid: int | None
     cuts: int = 0
     since: float = dc_field(default_factory=time.time)
+    focus: int = 0  # (review M2) focus questions of this process that got no answer in FOCUS_ASK
 
 
 def read_wait(budget_ms: int | None, long: bool = False) -> float:
@@ -1499,10 +1503,31 @@ class Session:
         self.see_pid(bundle, pid)
         self.__dict__.get("stuck_marks", {}).pop(bundle, None)
 
+    def app_ended(self, bundle: str | None) -> None:
+        """(2.1.2, review M2) `bundle` was closed: its process is gone, and its stuck mark with it."""
+        if bundle is not None and self.__dict__.get("stuck_marks", {}).pop(bundle, None) is not None:
+            getattr(self.device, "log", lambda *a: None)(f"{bundle} was closed: no longer taken as stuck")
+
     def app_stuck(self, bundle: str | None) -> StuckMark | None:
-        """(2.1.2) The stuck mark of `bundle`'s process when it has STUCK_CUTS busy cuts in a row, else None."""
+        """(2.1.2) The stuck mark of `bundle`'s process when it has STUCK_CUTS busy cuts in a row, or (review M2)
+        FOCUS_STUCK focus questions with no answer, else None."""
         mark = self.__dict__.get("stuck_marks", {}).get(bundle) if bundle is not None else None
-        return mark if mark is not None and mark.cuts >= STUCK_CUTS else None
+        return mark if mark is not None and (mark.cuts >= STUCK_CUTS or mark.focus >= FOCUS_STUCK) else None
+
+    def focus_unanswered(self, bundle: str | None) -> StuckMark | None:
+        """(2.1.2, review M2) A focus question about `bundle` (FocusUnanswered) got no answer: one more in its process's
+        count. From the FOCUS_STUCK-th the app is taken as stuck. Its stuck mark (None: not stuck)."""
+        if bundle is None:
+            return None
+        marks = self.__dict__.setdefault("stuck_marks", {})
+        mark = marks.get(bundle)
+        if mark is None:
+            mark = marks[bundle] = StuckMark(self.pid_of(bundle))
+        mark.focus += 1
+        if mark.focus == FOCUS_STUCK and mark.cuts < STUCK_CUTS:
+            getattr(self.device, "log", lambda *a: None)(
+                f"{bundle} is taken as stuck: {mark.focus} questions about the keyboard's focus got no answer")
+        return self.app_stuck(bundle)
 
     def stuck_words_of(self, bundle: str | None) -> str | None:
         """(2.1.2) How a stuck app is said in an answer (None: not stuck): the reads timed out, since when, and the way out
@@ -1511,7 +1536,9 @@ class Session:
         if mark is None:
             return None
         since = time.strftime("%H:%M", time.localtime(mark.since))
-        return (f"this app's accessibility isn't answering ({mark.cuts} reads in a row timed out since {since}), so its "
+        what = (f"{mark.cuts} reads in a row timed out" if mark.cuts >= STUCK_CUTS
+                else f"{mark.focus} questions about the keyboard's focus got no answer")
+        return (f"this app's accessibility isn't answering ({what} since {since}), so its "
                 "elements can't be read; waiting doesn't restore it. close_app it, then open_app it.")
 
     async def _stuck_probe(self, timeout: float, bundle: str | None) -> tuple[str | None, bool]:

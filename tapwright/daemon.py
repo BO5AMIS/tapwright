@@ -1310,6 +1310,11 @@ TAP_MADE = " The tap at {where} was made."  # (PF3c, review PF3b L11) said in a 
 # (2.1.2) a focus question got no answer in session.FOCUS_ASK (a stuck app's accessibility): said plainly, the line kept
 PICTURE_FOCUS_BUSY = ("no_action: the app is too busy to say which field has the keyboard's focus (it didn't answer in "
                       "{ask:g} s).{tap}{cleared} Nothing was typed; try again in about 10 s.")
+# (2.1.2, review M2) the second such refusal of one app process, or one on an app already taken as stuck
+# (Session.focus_unanswered): a retry won't help (on the phone each one 10 s later took 12.5-25 s), only a relaunch did
+PICTURE_FOCUS_STUCK = ("no_action: this app's accessibility isn't answering: it didn't say which field has the keyboard's "
+                       "focus in {ask:g} s ({what}).{tap}{cleared} Nothing was typed; waiting doesn't restore it. close_app "
+                       "it, then open_app it.")
 # (PF3b, review PF3 finding 2) keys go only into a field proven to be the one aimed at
 PICTURE_FOCUS_UNPROVEN = ("the keyboard was already up (or the picture couldn't say whether it was), and the field with its "
                           "focus isn't the one at {where} (or the phone can't say). The tap at {where} was made. Nothing "
@@ -7565,9 +7570,17 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         # closed (iOS ended it, or WebDriverAgent's terminate did): the process is gone, and its launch conditions with
         # it. A close that failed leaves the app running as it was launched, so they are kept (Codex, PR #8).
         self._launched_with.pop(bundle_id, None)
+        self._app_ended(bundle_id)
         self._closed_on_purpose = (bundle_id, view)  # its leaving the front is no news to this client's next call
         self.log(f"closed {bundle_id} through {way} in {time.monotonic() - began:.1f} s")
         return f"Closed {shown}."
+
+    def _app_ended(self, bundle_id: str) -> None:
+        """(2.1.2, review M2) The app was closed: its process is gone, and its stuck mark with it (one whose process id
+        wasn't known, as a focus question's may be, would else outlive the relaunch its words advise)."""
+        ended = getattr(self.session, "app_ended", None)
+        if callable(ended):
+            ended(bundle_id)
 
     async def _end_app(self, bundle_id: str) -> tuple[str, int]:
         """Ask iOS's process control to end the app: (the way it went, for the log; how many processes it ended).
@@ -7797,6 +7810,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if bundle_id == stuck.bundle_id:
             self.session._hit_quiet_until = 0.0  # (the app that kept a question is gone: the clock may be asked)
         self._launched_with.pop(bundle_id, None)
+        self._app_ended(bundle_id)
         self._closed_on_purpose = (bundle_id, view)
         self.log(f"closed {bundle_id} through iOS process control while the runner was held ({found} processes)")
         self._announce("agent", "close_app", label=_bare_name(shown, bundle_id))
@@ -10070,7 +10084,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                                        "Nothing was typed; look, then pass a target.")
             await self._last_checks("type_text", a, None, hit=False, police=False)
             self._dry(a, f"Would type {count} into the field with the keyboard's focus (read from the picture).")
-            focus = await self._focused_field(None, clear=clear)
+            focus = await self._focused_field(None, clear=clear, bundle=pictured)
             if focus.proven is not True:
                 raise Refused("not_actionable", PICTURE_NO_FOCUS.format(
                     why="no field has its focus" if focus.proven is False else "the phone can't say which field has its focus"))
@@ -10098,7 +10112,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # phone blanks) witnesses nothing: the keyboard isn't known down by it
             before = None
         keys_top = keys_top_in_text(before, s.screen) if before is not None else None
-        down = await self._keys_before(before, keys_top)
+        down = await self._keys_before(before, keys_top, bundle=pictured)
         if handed and down is False and keys_top is None:
             # (PF3c, review PF3b L6) a field has the focus and the lines the o ref's check read show no keys: they may be
             # from before the keyboard came (a step before brought it). Read again
@@ -10116,7 +10130,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if y >= keys_top - KEYS_BAR:
                 # (PF3c decision 5) the field with the keyboard's focus: a point inside its frame is the field's, and its
                 # own lines are no suggestion bar
-                field_box = (await self._focused_field(None, clear=False)).rect
+                field_box = (await self._focused_field(None, clear=False, bundle=pictured)).rect
             # (PF3d, the lead's decision 1) only the part of its frame above the keyboard: never a key, nor the bar
             above = self._field_over_keys(field_box, before)
             if y >= self._keys_cover(before, field_box) and not (above is not None and ui._holds(above, (x, y))):
@@ -10141,7 +10155,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if down is True:
             # the keyboard came with this call's own tap: the field with its focus is the tapped one, wherever the
             # keyboard moved it. Asked to clear it, and for its frame (its typed text counts: PF3c decision 5)
-            focus = await self._focused_field(None, clear=clear, tap=tap_made)
+            focus = await self._focused_field(None, clear=clear, tap=tap_made, bundle=pictured)
             if clear and focus.proven is None:
                 raise Refused("not_actionable", "no_action: " + PICTURE_FOCUS_UNREAD.format(
                     where=f"The field at {where}", tap=tap_made))
@@ -10149,7 +10163,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 raise Refused("not_actionable", "no_action: " + PICTURE_NOT_CLEARED.format(
                     where=f"The field at {where}", tap=tap_made))
         else:
-            focus = await self._focused_field((x, y), clear=clear, tap=tap_made)
+            focus = await self._focused_field((x, y), clear=clear, tap=tap_made, bundle=pictured)
             if focus.proven is not True:
                 raise Refused("stale", PICTURE_FOCUS_UNPROVEN.format(where=where))
         if clear and not focus.cleared:
@@ -10218,7 +10232,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return None
         return list(kept[1])
 
-    async def _keys_before(self, before: "list[ocr.Seen] | None", keys_top: float | None) -> bool | None:
+    async def _keys_before(self, before: "list[ocr.Seen] | None", keys_top: float | None,
+                           bundle: str | None = None) -> bool | None:
         """(PF3b, review PF3 finding 2; PF3c, the lead's decision 1) The keyboard before a picture-aimed focusing tap: True
         known down only with both witnesses (the picture read, and no keys in it; and WebDriverAgent says no field has
         the keyboard's focus), False known up (keys in the picture, or a field has the focus), None not known (the
@@ -10229,7 +10244,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         try:
             focused = await ask() if callable(ask) else None
         except session_module.FocusUnanswered as e:
-            raise self._focus_busy("", e) from None  # (2.1.2: before the tap; nothing touched)
+            raise self._focus_busy("", e, bundle) from None  # (2.1.2: before the tap; nothing touched)
         if focused is None:
             return None
         if focused:
@@ -10237,21 +10252,30 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         return True if before is not None else None
 
     async def _focused_field(self, at: "tuple[float, float] | None", clear: bool,
-                             tap: str = "") -> "session_module.FieldFocus":
+                             tap: str = "", bundle: str | None = None) -> "session_module.FieldFocus":
         """Session.focused_field as a FieldFocus (a session without the question: the phone can't say). (2.1.2) A
         question that got no answer in time is refused not_actionable (PICTURE_FOCUS_BUSY; `tap`: the TAP_MADE words
-        when the focusing tap was made), the line kept."""
+        when the focusing tap was made), the line kept; counted against `bundle`'s process (review M2)."""
         ask = getattr(self.session, "focused_field", None)
         try:
             got = await ask(at, clear=clear) if callable(ask) else None
         except session_module.FocusUnanswered as e:
-            raise self._focus_busy(tap, e) from None
+            raise self._focus_busy(tap, e, bundle) from None
         return got if isinstance(got, session_module.FieldFocus) else session_module.FieldFocus(None)
 
-    @staticmethod
-    def _focus_busy(tap: str, e: "session_module.FocusUnanswered | None" = None) -> Refused:
-        """(2.1.2) The refusal of a picture typing whose focus question got no answer: nothing typed, try again soon."""
+    def _focus_busy(self, tap: str, e: "session_module.FocusUnanswered | None" = None,
+                    bundle: str | None = None) -> Refused:
+        """(2.1.2) The refusal of a picture typing whose focus question got no answer: nothing typed, try again soon.
+        (Review M2) Counted against `bundle`'s process (Session.focus_unanswered): from the second, or on an app already
+        taken as stuck, the app is said stuck and the way out given (PICTURE_FOCUS_STUCK), not a retry."""
         cleared = " The field may have been cleared." if e is not None and e.clearing else ""
+        count = getattr(self.session, "focus_unanswered", None)
+        mark = count(bundle) if callable(count) and bundle is not None else None
+        if mark is not None:
+            what = (f"{mark.focus} of its focus questions got no answer" if mark.focus >= session_module.FOCUS_STUCK
+                    else f"{mark.cuts} of its reads in a row timed out too")
+            return Refused("not_actionable", PICTURE_FOCUS_STUCK.format(ask=session_module.FOCUS_ASK, what=what, tap=tap,
+                                                                        cleared=cleared))
         return Refused("not_actionable", PICTURE_FOCUS_BUSY.format(ask=session_module.FOCUS_ASK, tap=tap,
                                                                    cleared=cleared))
 
