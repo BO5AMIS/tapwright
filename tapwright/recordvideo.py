@@ -16,7 +16,8 @@ daemon that does not say it does. The token is read from the daemon's address fi
 it holds it (client._prove), and is never printed, logged, passed on a command line or written to the sidecar.
 
 Safety: Ctrl+C only asks the loop to stop (the signal never lands inside the encoder), and so do SIGTERM, SIGBREAK,
-SIGHUP and (Windows) the console closing; the frames still queued are encoded, and the video and the sidecar are written
+SIGHUP and (Windows) the console closing (on Windows a SIGINT or SIGTERM another program sends ends the process at
+once: only Ctrl+Break to its process group stops it cleanly from outside, which is all its start note offers there); the frames still queued are encoded, and the video and the sidecar are written
 under temporary names and renamed together at the end. A file that can't be finished is deleted, with the reason; one
 that was cut short by an error is finished with what it holds.
 
@@ -25,7 +26,8 @@ the video is a fragmented MP4 (moov first, then a moof+mdat about every second, 
 encoder that holds no frames back), so its `.part` plays up to the last whole fragment; the frames file is whole JSON
 after every frame. The next run to the same --out (or `--recover`) finds the `.part` files of a run whose process is
 gone and saves them as NAME.recovered.mp4 and NAME.recovered.frames.json; a `.part` of 2.1.1 or older has no index and is
-left as it is, with a note.
+left as it is, with a note. One killed before its first fragment closed (empty, or only its header) holds nothing to
+keep: it is removed, and said.
 
 Exit codes: 0 saved, 1 nothing was saved (no daemon, no frames, an error), 2 a mistake in the command or PyAV missing."""
 from __future__ import annotations
@@ -486,7 +488,9 @@ def leftovers(path: Path) -> tuple[list[Leftover], int]:
 
 def mp4_fragments(part: Path) -> tuple[int, int] | None:
     """A killed run's MP4: (the bytes up to the end of its last whole fragment, how many whole fragments), or None when it
-    has no moov before its media (a file of 2.1.1 or older, or not one of ours). Only the boxes' heads are read."""
+    has media (an mdat) with no moov before it (a file of 2.1.1 or older, or not one of ours). (0, 0) when nothing was
+    written yet (review L1): empty, or only the ftyp and a cut moov (ffmpeg's delay_moov holds the ftyp back too until
+    the first fragment closes, so a run killed in its first second leaves 0 bytes). Only the boxes' heads are read."""
     size = part.stat().st_size
     boxes: list[tuple[bytes, int]] = []  # (type, where it ends)
     with open(part, "rb") as f:
@@ -507,7 +511,7 @@ def mp4_fragments(part: Path) -> tuple[int, int] | None:
             boxes.append((kind, at))
     kinds = [k for k, _ in boxes]
     if kinds[:2] != [b"ftyp", b"moov"]:
-        return None
+        return None if b"mdat" in kinds else (0, 0)
     keep, count, i = boxes[1][1], 0, 2
     while i + 1 < len(boxes) and kinds[i] == b"moof" and kinds[i + 1] == b"mdat":
         keep, count, i = boxes[i + 1][1], count + 1, i + 2
@@ -552,7 +556,8 @@ def _save_leftover(path: Path, lo: Leftover, tell: Callable[[str], None]) -> boo
         for p in (lo.video, lo.frames):
             if p is not None:
                 _unlink(p)
-        tell(f"a recording to {path} was ended before its first second was written: nothing to keep")
+        tell(f"a recording to {path} was ended before its first second was written: nothing to keep, so its unfinished "
+             "files are removed")
         return None
     target = recovered_name(path)
     try:
@@ -599,15 +604,17 @@ def _save_leftover(path: Path, lo: Leftover, tell: Callable[[str], None]) -> boo
     return True
 
 
-def recover_leftovers(path: Path, tell: Callable[[str], None]) -> tuple[int, int, int]:
+def recover_leftovers(path: Path, tell: Callable[[str], None]) -> tuple[int, int, int, int]:
     """Save the killed runs' files next to `path` (_save_leftover). Their empty placeholders, `path` and its frame list,
-    go too, unless a run to `path` is still going. Returns (saved, left as they were, runs still going)."""
+    go too, unless a run to `path` is still going. Returns (saved, left as they were, removed with nothing to keep, runs
+    still going)."""
     dead, live = leftovers(path)
-    saved = left = 0
+    saved = left = emptied = 0
     for lo in dead:
         done = _save_leftover(path, lo, tell)
         saved += done is True
         left += done is False
+        emptied += done is None
     if dead and not live:
         for p in (path, sidecar_path(path)):
             try:
@@ -615,10 +622,21 @@ def recover_leftovers(path: Path, tell: Callable[[str], None]) -> tuple[int, int
                     p.unlink()
             except OSError:
                 pass
-    return saved, left, live
+    return saved, left, emptied, live
 
 
 # ---- stopping ----
+def stop_words(pid: int, timed: bool, windows: bool) -> str:
+    """(2.1.2) The start note's first part: only the ways that stop a recording cleanly here. (Review L4) On Windows a
+    SIGINT or SIGTERM another program sends (os.kill) ends the process at once, as taskkill /F does, so neither is
+    offered there: Ctrl+C or Ctrl+Break in its console, or Ctrl+Break sent to its process group (one of its own)."""
+    seconds = " (or let --seconds end it)" if timed else ""
+    if windows:
+        return (f"to stop it and keep the file, press Ctrl+C or Ctrl+Break here{seconds}; from another program, send "
+                f"Ctrl+Break to its process group (process {pid}, started in a process group of its own)")
+    return f"to stop it and keep the file, press Ctrl+C here, or send SIGINT or SIGTERM to process {pid}{seconds}"
+
+
 def close_handler(stop: threading.Event, finished: threading.Event,
                   grace: float = CLOSE_GRACE) -> Callable[[int], bool]:
     """Windows' console handler: the console closing (or a log-off, a shut-down) asks the loop to stop and waits until
@@ -840,9 +858,9 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
         tell(first)
         return 2
     # a killed run's take is saved first: it would be lost, and its empty files would keep the name taken
-    saved, left, live = recover_leftovers(Path(out).expanduser(), tell)
+    saved, left, emptied, live = recover_leftovers(Path(out).expanduser(), tell)
     if recover:
-        if not saved and not left:
+        if not saved and not left and not emptied:
             tell(f"nothing to recover next to {Path(out).expanduser()}"
                  + (" (a recording to it is still going)" if live else ""))
             return 1
@@ -894,10 +912,7 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
         source.start()
         say("Recording the live view" + (f" for {seconds:g} s" if seconds else "") + ". Press Ctrl+C to stop. "
             "It shows whatever is on the phone's screen, so use test data.")
-        tell(f"to stop it and keep the file, press Ctrl+C here, or send SIGINT or SIGTERM to process {os.getpid()}"
-             + (" (or let --seconds end it)" if seconds else "")
-             + ("; on Windows another program stops it cleanly only with Ctrl+Break to its process group (SIGTERM and "
-                "taskkill /F end it at once)" if sys.platform == "win32" else "")
+        tell(stop_words(os.getpid(), bool(seconds), sys.platform == "win32")
              + ". A background shell with a time limit (an agent's "
              "command, a CI step) may end it first: give that limit more than --seconds, or run it in a terminal of its "
              f"own. If it is ended anyway, what it recorded up to about the last second stays in {path.name}.<id>.part: "

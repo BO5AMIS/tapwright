@@ -34,12 +34,15 @@ runner for 45 s. Runner 15 as before.
     by an encoder that holds no frames back), so even a killed recording leaves a file that plays up to about its last
     second. The finished file is a fragmented MP4 too; it plays in the usual players.
   - The frame list (`.frames.json`) is valid JSON after every frame. A finished one has the same form as before.
-  - SIGTERM, SIGHUP, Ctrl+Break and closing the console window on Windows now finish the file as Ctrl+C does.
-  - When it starts it says on stderr how to stop it and keep the file, and that a background shell with a time limit
-    may end it first.
+  - SIGTERM and SIGHUP (macOS, Linux), and Ctrl+Break and closing the console window (Windows), now finish the file
+    as Ctrl+C does.
+  - When it starts it says on stderr how to stop it and keep the file (on Windows: Ctrl+C or Ctrl+Break, or Ctrl+Break
+    sent to its process group, since a SIGINT or SIGTERM from another program ends it at once there), and that a
+    background shell with a time limit may end it first.
   - A recording to the same `--out` (or `tapwright record-video --out FILE --recover`, which records nothing) saves
     what a killed run left as `FILE.recovered.mp4` and `FILE.recovered.frames.json`, and frees the name. A `.part`
-    from 2.1.1 or older has no index and can't be rebuilt; it is left in place, and the command says so.
+    from 2.1.1 or older has no index and can't be rebuilt; it is left in place, and the command says so. One killed in
+    its first second holds nothing yet: it is removed, and said (`--recover` exits 0).
 
 ## 2.1.1 (2026-12-03)
 

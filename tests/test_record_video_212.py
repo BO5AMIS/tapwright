@@ -320,5 +320,66 @@ def test_the_start_says_how_to_stop_cleanly(tmp_path, monkeypatch, capsys):
     w.write = lambda data, video_ms: True
     assert recordvideo.run(str(tmp_path / "s.mp4"), connect_fn=lambda: OneShot(1), writer_factory=lambda p: w) == 0
     err = capsys.readouterr().err
-    assert "Ctrl+C" in err and "SIGTERM" in err and str(os.getpid()) in err
+    assert "Ctrl+C" in err and str(os.getpid()) in err
+    # (round 3, review L4) SIGINT/SIGTERM only where they stop it cleanly: on Windows another program's ends it at once
+    assert ("SIGTERM" in err) is (sys.platform != "win32") and ("Ctrl+Break" in err) is (sys.platform == "win32")
     assert "background" in err and "time limit" in err and "--recover" in err
+
+
+def test_the_windows_start_note_offers_only_clean_stops():
+    """Review L4: the Windows note said "send SIGINT or SIGTERM to process N", then that only Ctrl+Break stops it cleanly
+    there (os.kill's SIGINT or SIGTERM from another program ends it at once)."""
+    win = recordvideo.stop_words(4242, True, windows=True)
+    assert "SIGINT" not in win and "SIGTERM" not in win and "taskkill" not in win
+    assert "Ctrl+C" in win and "Ctrl+Break to its process group (process 4242" in win and "--seconds" in win
+    other = recordvideo.stop_words(4242, False, windows=False)
+    assert "send SIGINT or SIGTERM to process 4242" in other and "Ctrl+Break" not in other and "--seconds" not in other
+
+
+# ---- (round 3, review L1) a run killed before its first fragment closed: nothing to keep ----
+
+@pytest.mark.parametrize("data", [
+    b"",  # (delay_moov: ffmpeg holds the ftyp back too until the first fragment closes)
+    struct.pack(">I4s", 16, b"ftyp") + b"isom\0\0\2\0",
+    struct.pack(">I4s", 16, b"ftyp") + b"isom\0\0\2\0" + struct.pack(">I4s", 900, b"moov") + b"\0" * 40,  # (cut)
+], ids=["empty", "ftyp", "ftyp+cut moov"])
+def test_a_part_with_nothing_written_yet_is_removed_and_recover_exits_0(tmp_path, capsys, data):
+    """Fails on e25f8ac: a 0-byte or header-only .part was called a 2.1.1 file ("no index ... left as it is"), kept
+    forever, and --recover exited 1."""
+    video_part, frames_part = fake_part(tmp_path, DEAD_PID, data)
+    assert recordvideo.mp4_fragments(video_part) == (0, 0)
+    code = recordvideo.run(str(tmp_path / "take.mp4"), recover=True)
+    err = capsys.readouterr().err
+    assert code == 0, err
+    assert "nothing to keep" in err and "2.1.1" not in err and "no index" not in err
+    assert not video_part.exists() and not frames_part.exists()
+    assert not (tmp_path / "take.mp4").exists() and not (tmp_path / "take.frames.json").exists()
+    assert not (tmp_path / "take.recovered.mp4").exists()
+
+
+KILLED_AT_ONCE = r"""
+import io, os
+from pathlib import Path
+from PIL import Image
+from tapwright import recordvideo
+w = recordvideo.Mp4Writer(Path("take.mp4"))
+for i in range(3):
+    out = io.BytesIO()
+    Image.new("RGB", (64, 96), (i * 60, 9, 9)).save(out, "JPEG")
+    assert w.write(out.getvalue(), i * 100)
+print(w.part.name, flush=True)
+os._exit(9)
+"""
+
+
+@needs_av
+def test_a_writer_killed_in_its_first_second_leaves_nothing_to_recover(tmp_path, capsys):
+    """The review's proof, as a test: a writer killed after 3 frames at 100 ms leaves its .part with nothing to keep;
+    --recover removes it and exits 0."""
+    done = run_and_kill(KILLED_AT_ONCE, tmp_path)
+    assert done.returncode == 9, done.stderr
+    part = tmp_path / done.stdout.strip()
+    assert part.exists() and recordvideo.mp4_fragments(part) == (0, 0), part.stat().st_size
+    (tmp_path / "take.mp4").write_bytes(b"")
+    assert recordvideo.run(str(tmp_path / "take.mp4"), recover=True) == 0, capsys.readouterr().err
+    assert not part.exists() and not (tmp_path / "take.mp4").exists()
