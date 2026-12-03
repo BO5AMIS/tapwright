@@ -5,16 +5,20 @@ import pytest
 
 from test_daemon import finish, make, started
 from test_long_block_screen_203 import PAGE, _on, _shop
-from test_picture_first_210 import PictureSession, quick_bonus  # noqa: F401
-from test_slow_readable_203 import CUT, SHOP, WHOLE, ShopRunner, Stream, look, state  # noqa: F401
-
-from test_session import phone  # noqa: F401
+import test_picture_first_210
+import test_session
+import test_slow_readable_203
+from test_picture_first_210 import PictureSession
+from test_slow_readable_203 import CUT, SHOP, WHOLE, ShopRunner, Stream, look
 
 from tapwright import session as session_module
 from tapwright import ui as ui_module
 from tapwright.control import Refused
 from tapwright.device import DeviceError
 from tapwright.session import Session
+
+# (the fixtures the tests below use, from the files whose harnesses they share)
+quick_bonus, state, phone = test_picture_first_210.quick_bonus, test_slow_readable_203.state, test_session.phone
 
 
 def run(go):
@@ -103,7 +107,7 @@ def test_elements_all_with_too_little_time_for_a_long_read_reads_as_before(state
     run(go)
 
 
-def test_the_look_says_plainly_when_even_the_full_read_was_cut(quick_bonus):  # noqa: F811
+def test_the_look_says_plainly_when_even_the_full_read_was_cut(quick_bonus):
     async def go():
         s = PictureSession()
         s.tier = "root"
@@ -125,7 +129,7 @@ def test_the_look_says_plainly_when_even_the_full_read_was_cut(quick_bonus):  # 
     run(go)
 
 
-def test_a_plain_look_has_no_full_read_and_no_such_note(quick_bonus):  # noqa: F811
+def test_a_plain_look_has_no_full_read_and_no_such_note(quick_bonus):
     async def go():
         s = PictureSession()
         s.tier = "root"
