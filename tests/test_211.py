@@ -397,3 +397,74 @@ def test_a_targets_key_at_the_top_level_is_refused_with_where_it_goes(monkeypatc
     assert params.misplaced("type_text", {"text": "hello", "target": {"ref": "e1"}}) is None  # (its own text)
     assert "label inside target" in params.misplaced("type_text", {"text": "hi", "label": "Name"})
     assert params.misplaced("swipe", {"x": 1}) is None and params.misplaced("wait_for", {"text": "Done"}) is None
+
+
+# ---- 7: a swipe right after the keyboard went down ----
+
+def test_a_swipe_right_after_an_action_took_the_keyboard_down_waits_for_it_to_go():
+    """JLD lead 2026-11-30: a swipe right after "Hide keyboard" landed on a row while the list moved down, and opened it."""
+    import time
+    from fakes import button
+    from test_daemon import looked
+
+    async def go():
+        d = make()
+        stop, task = await started(d)
+        s = d.session
+        s.last_keyboard = True
+        await looked(d, [button("e1", "Hide keyboard", "hide")])
+        assert d.control.client("a").read_keyboard
+        tap = s.tap
+
+        async def hides(*a, **k):
+            said = await tap(*a, **k)
+            s.last_keyboard = False  # (the keyboard goes down with this tap)
+            return said
+        s.tap = hides
+        await d.run_tool("a", "tap", {"target": {"ref": "e1"}, "screenshot": False})
+        assert d._keys_gone_at is not None
+        feeder = FrameFeeder(d.hub).start(churn=True)  # (the list still moves as the keyboard goes)
+        sent = []
+        swipe = s.swipe
+
+        async def swiped(*a, **k):
+            sent.append(time.monotonic())
+            return await swipe(*a, **k)
+        s.swipe = swiped
+        gone = d._keys_gone_at
+        await d.run_tool("a", "swipe", {"x0": 300, "y0": 400, "x1": 60, "y1": 400, "screenshot": False})
+        assert sent and sent[0] - gone >= daemon_module.KEYS_GONE_WAIT - 0.05 and d._keys_gone_at is None
+        await feeder.stop()
+        await finish(stop, task)
+    run(go)
+
+
+def test_the_wait_for_the_keyboard_to_go_is_bounded_and_ends_once_the_screen_stands():
+    import time
+
+    async def go():
+        d = make()
+        stop, task = await started(d)
+        began = time.monotonic()
+        await d._keys_gone_wait()
+        assert time.monotonic() - began < 0.05  # (nothing went down: no wait)
+        feeder = FrameFeeder(d.hub).start(churn=True)
+        d._keys_gone_at = time.monotonic()
+        began = time.monotonic()
+        await d._keys_gone_wait()
+        took = time.monotonic() - began
+        assert daemon_module.KEYS_GONE_WAIT - 0.05 <= took <= daemon_module.KEYS_GONE_WAIT + 0.3, took  # (bounded)
+        await feeder.stop()
+        feeder = FrameFeeder(d.hub).start(then=b"A")
+        await asyncio.sleep(0.02)
+        d._keys_gone_at = time.monotonic()
+        began = time.monotonic()
+        await d._keys_gone_wait()
+        assert time.monotonic() - began < daemon_module.KEYS_GONE_WAIT - 0.2  # (the screen stood: sooner)
+        d._keys_gone_at = time.monotonic() - 1.0
+        began = time.monotonic()
+        await d._keys_gone_wait()
+        assert time.monotonic() - began < 0.05  # (long gone)
+        await feeder.stop()
+        await finish(stop, task)
+    run(go)

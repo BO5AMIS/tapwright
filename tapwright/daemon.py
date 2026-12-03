@@ -303,6 +303,8 @@ TARGET_STILL_PAD = -2.0
 # and _alike_at's box takes one thumb pixel more at its far edges, so a box's edge mixes in what lies around it. An
 # element under 20 pt tall or wide has nothing left to look at: it is judged as before
 OWN_BOX_PAD = -10.0
+KEYS_GONE_WAIT = 0.6  # (2.1.1) seconds from the keyboard's going a swipe or scroll may wait for it to have gone
+KEYS_GONE_STILL = 0.15  # (2.1.1) ... ending sooner once the stream shows the screen still this long
 # (2.0.4, the drivers: a selection's checkmark showed after the 1.5 s) an element touch that changed nothing has the
 # picture compared once more as its answer is made: the next frame, waited for at most this long
 LATE_CHANGE_LOOK = 0.25
@@ -2196,6 +2198,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         self._bonus_off: dict[str, tuple[float, float]] = {}
         self._late: LateTree | None = None
         self._touch_mono: float | None = None  # (2.1.1) the hub's monotonic time as the last touch went out
+        self._keys_gone_at: float | None = None  # (2.1.1) time.monotonic() when the keyboard began to go (_keys_gone_wait)
         # (PF2d) the late tree's elements, parsed once: (the LateTree, its (words, rect) pairs)
         self._late_words: "tuple[LateTree, tuple] | None" = None
         # (PF2d) seconds added to the sightings' clock (_own_now): tests stand for time passing with it; 0 in use
@@ -5758,6 +5761,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             box["mark"] = self._mark()  # where the stream stands as the gesture goes out
             # (2.1.1) the touch's moment: no frame that came before it, and no frames after a stall since, make an answer
             box["touch_mono"] = self._touch_mono = self.hub.mono()
+            # (2.1.1) whether the keyboard was up as the touch went out: an answer that shows it gone starts its going here
+            box["keys_up"], box["touch_at"] = bool(view.read_keyboard), time.monotonic()
             trace.baseline(box["mark"][1])
             trace.mark("resolved")
             # where the app is and what the move aims at, as the agent's list shows them, before the touch (§18.2)
@@ -6184,6 +6189,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             view.typed_check = None
         if closed_first == NOTE_KEYBOARD and view.read_keyboard:  # the tap focused another input: the keyboard is up again
             answer["text"] = answer["text"].replace(f"\nNote: {closed_first}", "", 1)
+        if (box.get("keys_up") and view.read_keyboard is False and name not in ("swipe", "scroll")
+                and not isinstance(view.picture, PictureSeen)):
+            # (2.1.1) this action took the keyboard down (Hide keyboard, a Done): a swipe or scroll right after waits for
+            # it to have finished going (_keys_gone_wait), counted from this touch
+            self._keys_gone_at = box["touch_at"]
         if isinstance(result, Toggled):
             # say only what the new list shows; if the switch can't be found again, claim nothing
             old = result.before
@@ -10230,6 +10240,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         meanwhile, so "no change at all" would never come), at most MAX_SCROLL_SWIPES times or SCROLL_CAP seconds."""
         s = self.session
         target, to = a.get("target"), a.get("to")
+        if not a.get("dry_run"):
+            await self._keys_gone_wait()  # (2.1.1: the keyboard that just went down has finished going)
         # (2.1.0 round PF3) a slow app's picture view: no element is known, and the last read's list of what lies past the
         # edges is of an older screen. A drag goes through the screen (at the agent's point, if it gave one); `to: end/start`
         # stops when a drag leaves the picture as it was; `to: target` looks for its text in the picture after each drag
@@ -10781,7 +10793,37 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 self.control.touched()
                 raise Refused("stale", "closing the keyboard opened another screen; nothing else was touched: look "
                                        "again.")
+        if tried and not view.read_keyboard:
+            self._keys_gone_at = time.monotonic()  # (2.1.1: a swipe or scroll right after waits for it to finish going)
         return NOTE_KEYBOARD_STAYED if view.read_keyboard else NOTE_KEYBOARD
+
+    async def _keys_gone_wait(self) -> None:
+        """(2.1.1) Right after the keyboard went down (an action whose answer showed it gone, a Hide keyboard or a Done,
+        or Tapwright's own closing): a swipe or a scroll waits for it to have finished going, at most KEYS_GONE_WAIT from
+        when it began to go: until the stream shows the screen still for KEYS_GONE_STILL (no stream: the whole time).
+        JLD lead 2026-11-30: a swipe right after "Hide keyboard" landed on a row while the list moved down, and opened
+        it."""
+        at, self._keys_gone_at = self._keys_gone_at, None
+        if at is None:
+            return
+        left = KEYS_GONE_WAIT - (time.monotonic() - at)
+        if left <= 0:
+            return
+        began = time.monotonic()
+        deadline = began + left
+        seq = self.hub.latest.seq if self.hub.latest is not None else 0
+        first, since = None, began  # (each frame is compared with the first of its run: a slow slide is no stillness)
+        while (rest := deadline - time.monotonic()) > 0:
+            frame = await self.hub.next_after(seq, timeout=rest)
+            if frame is None:
+                break  # (no frame by the deadline: the whole wait was spent)
+            seq, now = frame.seq, time.monotonic()
+            if first is not None and self._alike(frame, first):
+                if now - since >= KEYS_GONE_STILL:
+                    break
+            else:
+                first, since = frame, now
+        trace.note("keys_gone_wait_ms", round((time.monotonic() - began) * 1000))
 
     async def _reflex_took_screen(self, before: list[tuple[str, str, str]], after: list[ui.Element], was_whole: bool,
                                   frame: "Frame | None", keys_top: float | None) -> bool:
@@ -11759,6 +11801,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         elif (row := full_row_swipe(items, x0, y0, x1, y1)) is not None:
             said = await self._full_swipe_ok(a, row)
         self._dry(a, f"Would swipe from ({x0:g}, {y0:g}) to ({x1:g}, {y1:g}).{said}")
+        await self._keys_gone_wait()  # (2.1.1)
         return await ACTIONS["swipe"][0](self.session, a)
 
     async def _full_swipe_ok(self, a: dict, row: ui.Element) -> str:
