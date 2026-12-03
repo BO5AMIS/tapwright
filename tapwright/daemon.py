@@ -5548,11 +5548,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         view = self.control.client(client_id)
         # an agent that hasn't looked yet has no "last look": its first list is whole anyway
         notes = [NOTE_PERSON] if 0 <= view.seen < self.control.person_generation else []
-        if name == "wait" and (isinstance(self.stuck, AppNotAnswering)
-                               or (self.stuck is None and self.state == "reconnecting")):
+        if self._waits_first(name):
             # (2.1.2) `wait` waits first, then looks once: on a stuck app it answered not_answering in 0.3 s, never
             # sleeping, and the agent needed a shell sleep to wait
-            return await self._wait_out(view, args, notes, shot)
+            return await self._wait_out(client_id, view, args, notes, shot)
         if isinstance(self.stuck, session_module.RunnerHeld):
             return await self._held_call(view, name, args, notes)
         if name == "close_app" and isinstance(self.stuck, AppNotAnswering):
@@ -6354,8 +6353,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         """At an agent's call: the check _recheck_later left for it. Done before personal mode's own check of the
         app in front, so the agent hears that a banner took its touch rather than `not_allowed`. An action is
         refused `stale` (its refs are for the app, back in front now); a look carries the note. `apps` reads
-        nothing of the screen and leaves the check for the next call; open_app makes it moot."""
-        if name == "apps" or (pending := self._recheck.pop(client_id, None)) is None or name == "open_app":
+        nothing of the screen and leaves the check for the next call; open_app makes it moot. (CodeRabbit, PR #34) A
+        `wait` that waits first (_waits_first) makes it after its sleep (_wait_out): made now, it would refuse at once."""
+        if name == "apps" or self._waits_first(name) or (pending := self._recheck.pop(client_id, None)) is None \
+                or name == "open_app":
             return
         if isinstance(self.stuck, session_module.RunnerHeld):
             return  # (round N: only a way out gets here then; nothing of the screen can be read)
@@ -8081,10 +8082,17 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         return _answer(["Pressed home: Notification Center was open (iOS reports the phone as locked while it is); "
                         "look before acting."], notes)
 
-    async def _wait_out(self, view, args: dict, notes: list, shot) -> dict:
+    def _waits_first(self, name: str) -> bool:
+        """(2.1.2) A `wait` while the app in front isn't answering or the line is coming back: it sleeps before anything
+        is checked (_wait_out)."""
+        return name == "wait" and (isinstance(self.stuck, AppNotAnswering)
+                                   or (self.stuck is None and self.state == "reconnecting"))
+
+    async def _wait_out(self, client_id: str, view, args: dict, notes: list, shot) -> dict:
         """(2.1.2) `wait` while the app in front isn't answering (or the given-up hold, RunnerHeld) or the line is coming
         back: the sleep first, then one check. A given-up hold asks the clock once (as a way out does); the line live
-        again answers as `wait` does; else the refusal, said after the wait."""
+        again answers as `wait` does, with the check a top touch left for this call (_check_again, CodeRabbit PR #34);
+        else the refusal, said after the wait."""
         seconds = args["seconds"]
         await self.control.sleep(seconds)
         if isinstance(self.stuck, session_module.RunnerHeld):
@@ -8096,6 +8104,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if answered:
                 self._end_held("after a wait")
         if self.stuck is None and self._connected.is_set():
+            await self._check_again(client_id, "wait")
+            if (taken := self._taken_notes.pop(client_id, None)) is not None:
+                notes = [*notes, taken]
             return await self._wait(view, args, notes, shot, slept=True)
         refusal = self._not_connected()
         if refusal.code == "not_answering":

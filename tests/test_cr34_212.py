@@ -126,3 +126,34 @@ def test_a_session_asked_again_after_an_unanswered_start_waits_for_the_heartbeat
     assert s.sid == "S"
     beat = order.index(("GET", "/wda/locked"))
     assert beat < order.index(("POST", "/session"))  # the heartbeat first
+
+
+def test_wait_on_a_frozen_app_sleeps_first_with_a_touch_check_pending():
+    """CodeRabbit 4788813283: the check a top touch leaves for the next call (_recheck) ran before `wait`'s sleep-first
+    path, and its wait_connected refused at once on the frozen app: `wait` answered not_answering without waiting."""
+    import time
+
+    from fakes import FakeSession
+    from test_daemon import finish, make, started, until_stuck
+
+    from tapwright.control import Refused
+    from tapwright.device import AppNotAnswering
+
+    async def go():
+        s = FakeSession()
+        s.stuck = AppNotAnswering("com.example.lab", "Lab")
+        d = make(s, ready_wait=2.0)
+        stop, task = await started(d, until=())
+        await until_stuck(d)
+        d._recheck["a"] = (("Lab", "com.example.lab"), time.monotonic(), d.control.person_generation)
+        clock = d.control.clock
+        began = clock()
+        try:
+            await d.run_tool("a", "wait", {"seconds": 3.0, "screenshot": False})
+            code, said = "ok", ""
+        except Refused as e:
+            code, said = e.code, str(e)
+        assert clock() - began >= 3.0 and code == "not_answering", (clock() - began, said)
+        assert said.startswith("Waited 3.0 s; the app in front still isn't answering"), said
+        await finish(stop, task)
+    run(go)
