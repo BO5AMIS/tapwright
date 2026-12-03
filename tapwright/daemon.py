@@ -1435,10 +1435,21 @@ def dots_grew(text: str, before: "list[ocr.Seen]", after: "list[ocr.Seen]",
 
 def _secure_dots(seen: "list[ocr.Seen]", field: "tuple[float, float, float, float]") -> int:
     """(CodeRabbit, PR #32) The dots of the lines that are only dots (a secure field's, bullets or Vision's full stops),
-    whose centre lies inside `field` (4 pt of slack: a field's frame and the read's box differ that much)."""
+    whose centre lies inside `field` (4 pt of slack: a field's frame and the read's box differ that much). (2.1.1, last
+    review L3) And of a line that holds its label too ("Password ••••••", read as one line): its longest run of bullets,
+    two or more (never full stops there: "Saving..." is no password)."""
     x, y, w, h = field
-    return sum(len(bare) for line in seen
-               if (bare := line.text.replace(" ", "")) and all(c in _SECURE_DOTS for c in bare)
+
+    def dots(bare: str) -> int:
+        if all(c in _SECURE_DOTS for c in bare):
+            return len(bare)
+        longest = run = 0
+        for c in bare:
+            run = run + 1 if c in _BULLETS else 0
+            longest = max(longest, run)
+        return longest if longest >= 2 else 0
+    return sum(dots(bare) for line in seen
+               if (bare := line.text.replace(" ", ""))
                and x - 4 <= line.center[0] <= x + w + 4 and y - 4 <= line.center[1] <= y + h + 4)
 
 

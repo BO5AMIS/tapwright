@@ -468,3 +468,19 @@ def test_the_wait_for_the_keyboard_to_go_is_bounded_and_ends_once_the_screen_sta
         await feeder.stop()
         await finish(stop, task)
     run(go)
+
+
+# ---- 8: the 2.1.0 last review's L3 ----
+
+def test_a_passwords_dots_read_on_one_line_with_its_label_count():
+    """(last review L3) Vision can read an inline-labelled secure field as one line ("Password ••••••"): its dots count
+    for the unverified answer's words; a status line's full stops never do."""
+    field = (20.0, 300.0, 340.0, 44.0)
+    before = [ocr.Seen("Password", (24.0, 310.0, 90.0, 20.0), 1.0)]
+    after = [ocr.Seen("Password ••••••", (24.0, 310.0, 200.0, 20.0), 1.0)]
+    assert daemon_module._secure_dots(after, field) == 6
+    assert daemon_module.dots_grew("secret", before, after, field)
+    saving = [ocr.Seen("Saving...", (24.0, 310.0, 90.0, 20.0), 1.0)]
+    assert daemon_module._secure_dots(saving, field) == 0
+    assert daemon_module._secure_dots([ocr.Seen("....", (24.0, 310.0, 40.0, 20.0), 1.0)], field) == 4  # (as before)
+    assert daemon_module._secure_dots([ocr.Seen("a•b", (24.0, 310.0, 40.0, 20.0), 1.0)], field) == 0
