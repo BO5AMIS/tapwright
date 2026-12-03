@@ -16,6 +16,7 @@ import time
 import urllib.parse
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
+from dataclasses import field as dc_field
 from typing import Awaitable, Callable
 
 from . import device as device_module
@@ -30,6 +31,13 @@ FOCUS_POLL, FOCUS_WAIT = 0.1, 1.5  # seconds: how often, and for how long, typin
 AUDIT_TIMEOUT = 60.0  # seconds: XCTest's audit walks the whole screen, element by element
 LOCK_WAIT = 5.0  # seconds: /wda/locked answers in about 10 ms, since it doesn't read the app (measured)
 ALERT_WAIT = 5.0  # (2.1.1) seconds an alert route is waited for (it answers in well under one), asked once
+# (2.1.2) seconds each focus question (WebDriverAgent's stock element/active, the element's rect, its clear) is waited
+# for, asked once: those routes aren't bounded by twAXTimeout, and on a stuck app they took 12-30 s; silence there is no
+# answer (FocusUnanswered), never a lost line. Under 1 s on a well app (measured 0.3-0.7 s)
+FOCUS_ASK = 8.0
+# (2.1.2) seconds a new session waits at most for the runner's heartbeat (/wda/locked, about 10 ms) after a question got
+# no answer: POST /session would queue behind the stuck question on the runner (seen: 30 s of silence, then asked again)
+FREE_BEFORE_SESSION = 30.0
 FIRST_READ_WAIT = 10.0  # seconds: the window size, the first read of the app; past this the app is stuck
 BANNER_ZONE = 200.0  # points from the top: where a notification banner can lie (a touch lower down is never held)
 SPRINGBOARD = "com.apple.springboard"
@@ -268,6 +276,45 @@ OCR_LIMIT: contextvars.ContextVar[float | None] = contextvars.ContextVar("tapwri
 BUSY_WHY = "is not present in the current view anymore"
 # (2.0.4) WebDriverAgent's words for an element of an earlier question that the app has redrawn since
 STALE_WHY = "stale element reference"
+# (2.1.2) a stuck app (seen 2026-12-03, a shopping app for hours): the runner's words for a read the app's own
+# accessibility didn't answer (an XCTest snapshot timed out, or wasn't even started: the channel to the app still busy),
+# cut while it was busy redrawing, or a long read with no answer at all. STUCK_CUTS such cuts in a row of one app process,
+# of its long reads (8 s) and probes only (a cut 3 s read is 2.0.3's slow screen, which the 8 s try tells), mark it stuck
+# (Session.app_stuck): `look {"elements": "all"}` then first asks STUCK_PROBE_MS, and only an answer with elements sends
+# the 8 s read (an 8 s budget got the same kAXErrorIPCTimeout as a 1.5 s one); the look's answer, its picture answer, a
+# touch's banner check and the daemon's short reads follow it too. A whole read, or a new process of the app (close_app
+# then open_app: the one thing that helped on the phone), ends the mark
+STUCK_WORDS = ("kaxerroripctimeout", BUSY_WHY, "snapshot request was not made")
+STUCK_CUTS = 2
+# (review M2) a picture typing's focus question (FOCUS_ASK) that got no answer: from the second of one app process, the
+# app is taken as stuck too (on the phone every retry 10 s later took 12.5-25 s: none would ever answer in time)
+FOCUS_STUCK = 2
+STUCK_PROBE_MS = 1500
+STUCK_WHY = ("not read: {bundle}'s accessibility isn't answering ({cuts} reads in a row timed out since {since}); a short "
+             "read got no elements either, so the long one wasn't sent")
+ROOT_PID = re.compile(r'<XCUIElementTypeApplication[^>]*?\bprocessId="(\d+)"')
+
+
+def stuck_words(why: str | None) -> bool:
+    """(2.1.2) Do the runner's words for a cut read say the app's accessibility didn't answer (STUCK_WORDS)?"""
+    said = (why or "").lower()
+    return any(word in said for word in STUCK_WORDS)
+
+
+def _root_pid(source: object) -> int | None:
+    """(2.1.2) The process id the tree's root Application names (runner route version 9 sends it), or None."""
+    found = ROOT_PID.search(source[:2000]) if isinstance(source, str) else None
+    return int(found.group(1)) if found else None
+
+
+@dataclass
+class StuckMark:
+    """(2.1.2) An app process whose reads were cut while its accessibility didn't answer: `pid` (None: not known), the
+    cuts in a row, and since when (wall clock, for the answer's words)."""
+    pid: int | None
+    cuts: int = 0
+    since: float = dc_field(default_factory=time.time)
+    focus: int = 0  # (review M2) focus questions of this process that got no answer in FOCUS_ASK
 
 
 def read_wait(budget_ms: int | None, long: bool = False) -> float:
@@ -1026,6 +1073,11 @@ COVERED_SLOW = ("covered: what is at the top of the screen can't be told right n
                 "answer, so nothing was touched; try again in a moment, or aim lower. If a notification is there and "
                 "stays, a quick swipe from it up off the top edge sends it away (swipe {x0: 215, y0: 70, x1: 215, "
                 "y1: 2}).")
+# (2.1.2, the lead on review M1: option a) the app in front is taken as stuck (Session.app_stuck): a touch in the top
+# zone is refused, no question asked at its point (one held the runner 45 s) and no picture taken as proof
+COVERED_STUCK = ("covered: what is at the top of the screen can't be told, because the app in front isn't answering (its "
+                 "accessibility is stuck), so nothing was touched; waiting doesn't restore it. close_app it, then "
+                 "open_app it, or aim lower.")
 # (round G) the hit test couldn't say what is at the top of the screen, though the route names the app
 COVERED_UNSURE = ("covered: can't tell whether a notification is over the top of the screen (the phone's runner didn't "
                   "answer what is there), so nothing was touched; aim at an element (by ref, id or label), or lower.")
@@ -1166,6 +1218,15 @@ def _sole_input(field: ui.Element, before: list[ui.Element], after: list[ui.Elem
 class _FieldGone(Exception):
     """The element WebDriverAgent named a moment ago went stale while it was checked (the app redrew its view). The
     caller says what happened so far (1.7.8, Opus review 8)."""
+
+
+class FocusUnanswered(Unanswered):
+    """(2.1.2) A focus question (which element has the keyboard's focus, its frame, its clear) got no answer in FOCUS_ASK:
+    the app is too busy to say. The line stays. `clearing`: the question was the clear (it may have been made)."""
+
+    def __init__(self, message: str, clearing: bool = False) -> None:
+        super().__init__(message)
+        self.clearing = clearing
 
 
 @dataclass(frozen=True)
@@ -1339,6 +1400,13 @@ class Session:
         # the app: then nothing asks /wda/screen for it, which reads the app (worker H: on TikTok's feed, the AX timeout)
         self.scale_by_runner = False
         self._made_root: str | None = None  # the newest root made here without asking for the tree (_unasked_root)
+        # (2.1.2) when a question to the runner last got no answer (time.monotonic()); None: answered since, or never.
+        # The next new session waits for the runner's heartbeat first (_free_before_session)
+        self.unanswered_at: float | None = None
+        # (2.1.2) bundle id -> the stuck mark of its process (StuckMark: busy cuts in a row), and the newest pid seen of
+        # it (the front route, a read's root). Kept through reconnects: they are facts about the app's process
+        self.stuck_marks: dict[str, StuckMark] = {}
+        self.app_pids: dict[str, int] = {}
 
     async def ensure(self) -> None:
         """Connect, mount and start WebDriverAgent when needed. Once there is a session this is
@@ -1352,6 +1420,7 @@ class Session:
         if not runner:
             raise NotSetUp("WebDriverAgent isn't set up on this phone yet: run `tapwright setup`")
         await self.device.start_wda(runner)
+        await self._free_before_session()
         # (2.0) the runner's route version, by the route that needs no session and reads nothing of the app. Version 9
         # bounds every accessibility read by twAXTimeout, which each POST /session resets: given as a capability it
         # bounds the session's own start too (RUNNER-V9-PROTOCOL §2), and the screen's size comes without reading the
@@ -1359,9 +1428,16 @@ class Session:
         version = await self._probe_version()
         bounded = version is not None and version >= BOUNDED_VERSION
         wanted = {"twAXTimeout": AX_TIMEOUT} if bounded else {}
-        sid = (await self.device.http("POST", "/session", {"capabilities": {"alwaysMatch": wanted}}))["sessionId"]
-        # Asked before anything reads the app: once a read hangs behind a frozen app, nothing else gets an answer.
-        locked = (await self.device.http("GET", f"/session/{sid}/wda/locked", timeout=LOCK_WAIT)).get("value")
+        try:
+            sid = (await self.device.http("POST", "/session", {"capabilities": {"alwaysMatch": wanted}}))["sessionId"]
+            # Asked before anything reads the app: once a read hangs behind a frozen app, nothing else gets an answer.
+            locked = (await self.device.http("GET", f"/session/{sid}/wda/locked", timeout=LOCK_WAIT)).get("value")
+        except ConnectionLost as e:
+            if "didn't answer" in str(e):
+                # (CodeRabbit, PR #34) the runner may still be busy with it, as with _call's: a session asked again on
+                # the same runner waits for its heartbeat first (_free_before_session), not queued behind this one
+                self.unanswered_at = time.monotonic()
+            raise
         self.scale_by_runner = False
         try:
             screen = await self._screen_of_runner() if bounded else None
@@ -1391,6 +1467,127 @@ class Session:
         self.settles.forget()
         self.budget_app = None
         self.sid = sid  # committed last: a failure above leaves no half-started session
+
+    # ---- (2.1.2) a stuck app process ----
+    def see_pid(self, bundle: str | None, pid: int | None) -> None:
+        """The app `bundle` runs as `pid` now (the front route, a read's root). Another pid than its stuck mark's is a new
+        process (a relaunch): the mark is dropped. (CodeRabbit, PR #34) A mark made while no pid of the app was known is
+        the process seen first after it: bound to that pid, so a later relaunch ends it too."""
+        if bundle is None or pid is None:
+            return
+        pids = self.__dict__.setdefault("app_pids", {})
+        pids[bundle] = pid
+        marks = self.__dict__.setdefault("stuck_marks", {})
+        mark = marks.get(bundle)
+        if mark is not None and mark.pid is None:
+            mark.pid = pid
+        elif mark is not None and mark.pid != pid:
+            del marks[bundle]
+            getattr(self.device, "log", lambda *a: None)(
+                f"{bundle} runs as a new process ({pid}, was {mark.pid}): its reads are no longer taken as stuck")
+
+    def pid_of(self, bundle: str | None) -> int | None:
+        """The newest pid seen of `bundle` (None: none yet)."""
+        return self.__dict__.get("app_pids", {}).get(bundle) if bundle is not None else None
+
+    def _busy_cut(self, bundle: str | None, pid: int | None = None) -> None:
+        """A read of `bundle` was cut while its accessibility didn't answer (stuck_words), or a long one got no answer:
+        one more in its process's row."""
+        if bundle is None:
+            return
+        self.see_pid(bundle, pid)
+        marks = self.__dict__.setdefault("stuck_marks", {})
+        mark = marks.get(bundle)
+        if mark is None:
+            mark = marks[bundle] = StuckMark(pid if pid is not None else self.pid_of(bundle))
+        mark.cuts += 1
+        if mark.cuts == STUCK_CUTS:
+            getattr(self.device, "log", lambda *a: None)(
+                f"{bundle} is taken as stuck: {mark.cuts} long reads in a row cut while its accessibility didn't answer; "
+                "an elements:all look now asks a short read first")
+
+    def _read_whole(self, bundle: str | None, pid: int | None = None) -> None:
+        """A read of `bundle` came back whole: its process answers; no stuck mark."""
+        if bundle is None:
+            return
+        self.see_pid(bundle, pid)
+        self.__dict__.get("stuck_marks", {}).pop(bundle, None)
+
+    def app_ended(self, bundle: str | None) -> None:
+        """(2.1.2, review M2) `bundle` was closed: its process is gone, and its stuck mark with it."""
+        if bundle is not None and self.__dict__.get("stuck_marks", {}).pop(bundle, None) is not None:
+            getattr(self.device, "log", lambda *a: None)(f"{bundle} was closed: no longer taken as stuck")
+
+    def app_stuck(self, bundle: str | None) -> StuckMark | None:
+        """(2.1.2) The stuck mark of `bundle`'s process when it has STUCK_CUTS busy cuts in a row, or (review M2)
+        FOCUS_STUCK focus questions with no answer, else None."""
+        mark = self.__dict__.get("stuck_marks", {}).get(bundle) if bundle is not None else None
+        return mark if mark is not None and (mark.cuts >= STUCK_CUTS or mark.focus >= FOCUS_STUCK) else None
+
+    def focus_unanswered(self, bundle: str | None) -> StuckMark | None:
+        """(2.1.2, review M2) A focus question about `bundle` (FocusUnanswered) got no answer: one more in its process's
+        count. From the FOCUS_STUCK-th the app is taken as stuck. Its stuck mark (None: not stuck)."""
+        if bundle is None:
+            return None
+        marks = self.__dict__.setdefault("stuck_marks", {})
+        mark = marks.get(bundle)
+        if mark is None:
+            mark = marks[bundle] = StuckMark(self.pid_of(bundle))
+        mark.focus += 1
+        if mark.focus == FOCUS_STUCK and mark.cuts < STUCK_CUTS:
+            getattr(self.device, "log", lambda *a: None)(
+                f"{bundle} is taken as stuck: {mark.focus} questions about the keyboard's focus got no answer")
+        return self.app_stuck(bundle)
+
+    def stuck_words_of(self, bundle: str | None) -> str | None:
+        """(2.1.2) How a stuck app is said in an answer (None: not stuck): the reads timed out, since when, and the way out
+        (on the phone only a relaunch brought its reads back; waiting never did)."""
+        mark = self.app_stuck(bundle)
+        if mark is None:
+            return None
+        since = time.strftime("%H:%M", time.localtime(mark.since))
+        what = (f"{mark.cuts} reads in a row timed out" if mark.cuts >= STUCK_CUTS
+                else f"{mark.focus} questions about the keyboard's focus got no answer")
+        return (f"this app's accessibility isn't answering ({what} since {since}), so its "
+                "elements can't be read; waiting doesn't restore it. close_app it, then open_app it.")
+
+    async def _stuck_probe(self, timeout: float, bundle: str | None) -> tuple[str | None, bool]:
+        """(2.1.2) The short read a stuck app's long read asks first (STUCK_PROBE_MS, the direct way, asked once). (its
+        answer or None, whether the long read may follow: only an answer with elements). A whole answer is the read's."""
+        try:
+            source = await self._compact_tree(timeout, budget_ms=STUCK_PROBE_MS, budget_for=bundle,
+                                              read_path=tree_path(STUCK_PROBE_MS, self.budgets.normal_ms), once=True)
+        except Unanswered:
+            self._busy_cut(bundle)
+            return None, False
+        if source is None:
+            return None, False
+        return source, self.last_tier == "full" or _has_elements(source)
+
+    async def _free_before_session(self) -> None:
+        """(2.1.2) After a question to the runner got no answer (`unanswered_at`), the new session waits for the runner's
+        heartbeat (the session-less /wda/locked, which reads nothing of the app) before anything else is asked: the stuck
+        question still holds the runner, and POST /session queued behind it got no answer for 30 s and was asked again
+        (seen 2026-12-03, a shopping app whose accessibility had stalled). Asked every LOCK_WAIT at most, for
+        FREE_BEFORE_SESSION; past that the app in front is named (as a first read that hangs is). A dead line raises."""
+        if getattr(self, "unanswered_at", None) is None:
+            return
+        log = getattr(self.device, "log", lambda *a: None)
+        until = time.monotonic() + FREE_BEFORE_SESSION
+        while True:
+            try:
+                await self.device.http("GET", "/wda/locked", timeout=LOCK_WAIT)
+            except ConnectionLost as e:
+                if "didn't answer" not in str(e):
+                    raise
+                if time.monotonic() >= until:
+                    raise await self._why_stuck(False, e) from e
+                log("the runner hasn't answered its heartbeat yet: the new session waits")
+                continue
+            except DeviceError:
+                pass  # (an error reply is an answer: the runner is free)
+            break
+        self.unanswered_at = None
 
     async def _probe_version(self) -> int | None:
         """The fork's route version by the session-less route (VERSION_PATH; the fork has answered it there and on the
@@ -1500,6 +1697,9 @@ class Session:
                     getattr(self.device, "log", lambda *a: None)(
                         f"trace {method} {path.split('?')[0]} {(time.monotonic() - began) * 1000:.0f} ms")
             except ConnectionLost as e:
+                if "didn't answer" in str(e):
+                    # (2.1.2) the runner may still be busy with it: a new session waits for its heartbeat first
+                    self.unanswered_at = time.monotonic()
                 # A question that got no answer is asked once more before the line counts as dead. Every request
                 # has its own connection, and over Wi-Fi one of them can stall while the phone, WebDriverAgent
                 # and the app are fine (seen 2026-11-10: `wda/locked`, which answers in 10 ms, got none in 30 s;
@@ -1752,6 +1952,24 @@ class Session:
             source = await self._unasked_root(bundle)
             if source is not None:
                 return source
+        if full_now and budget == long_ms and budget > normal and (stuck := self.app_stuck(bundle)) is not None:
+            # (2.1.2) `look {"elements": "all"}` of a stuck app process: the long read only after a short one answers
+            # with elements. On the phone an 8 s read got the same kAXErrorIPCTimeout as a 1.5 s one, for hours, each
+            # holding the runner 10 s; FULL_READ passes every block (2.1.1), so nothing else stopped them. (The planned
+            # read of a slow app and the long try keep 2.0.3's blocks, which already space a failing app's 8 s reads)
+            probe, go_on = await self._stuck_probe(timeout, bundle)
+            if not go_on or (probe is not None and self.last_tier == "full"):
+                if full_now and full is not None:
+                    full.append("whole" if probe is not None and self.last_tier == "full" else "stuck")
+                if probe is not None:
+                    self.budget_app = _root_bundle(probe) or bundle
+                    return probe
+                since = time.strftime("%H:%M", time.localtime(stuck.since))
+                return self._root_here(bundle, STUCK_WHY.format(bundle=bundle, cuts=stuck.cuts, since=since))
+            timeout = max(0.1, timeout - (time.monotonic() - began))
+            began = time.monotonic()
+            if timeout < long_wait:
+                budget = normal  # (no time left for the long read after the probe: read as a normal one)
         if budget == long_ms and budget > normal:
             # a slow but readable app, nothing playing on its screen: the long budget is this read's own
             known, sent_at = self.budgets.readable(bundle), self.budgets.clock()
@@ -1886,6 +2104,7 @@ class Session:
             getattr(self.device, "log", lambda *a: None)(
                 f"tree read with the long budget ({long_ms} ms) got no answer in its time: counted as cut ({e})")
             self.slow_told.discard(app)  # (brief Q fix 3) a long read of it was cut: the next whole one is news again
+            self._busy_cut(app)  # (2.1.2: 8 s of silence is the app's accessibility not answering)
             return None, True
         if source is None or self.last_tier != "full":
             self.slow_told.discard(app)
@@ -2014,11 +2233,14 @@ class Session:
             return None
         if FRONT_RECORDS.get():  # (CodeRabbit, PR #32: the short read's own question plans nothing)
             self.front_seen = (bundle, time.monotonic())  # (round G: the read after it is planned by this app)
-        return bundle, pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
+        pid = pid if isinstance(pid, int) and not isinstance(pid, bool) and pid > 0 else None
+        self.see_pid(bundle, pid)  # (2.1.2: a new process of a stuck app ends its mark)
+        return bundle, pid
 
     async def _compact_tree(self, timeout: float, since: bool = True, budget_ms: int | None = None,
                             budget_for: str | None = None, remember: bool = True,
-                            read_path: str | None = None, budget_asked: int | None = None) -> str | None:
+                            read_path: str | None = None, budget_asked: int | None = None,
+                            once: bool = False) -> str | None:
         """The tree through the fork's compact read (TREE_PATH), as the XML /source would have sent; None when it
         can't be had that way (the caller reads /source). A dropped line or a frozen app is raised as from /source.
         `since`: send the last read's token, so an unchanged screen comes back as "unchanged" without the tree.
@@ -2027,7 +2249,8 @@ class Session:
         `budget_for`: the app the budget was chosen for, which the answer is kept under when its root names none.
         `remember` False: the answer feeds no budget memory (Notification Center's read). `read_path`: the runner's way
         of reading (`direct` or `xctest`, tree_path), sent with a budget. `budget_asked`: the budget the caller chose,
-        when this read is one asked again within it (QUICK_CUT) and has what is left of it."""
+        when this read is one asked again within it (QUICK_CUT) and has what is left of it. `once` (2.1.2): never asked
+        again, as a long read (a stuck app's probe: its silence is Unanswered, not a dropped line)."""
         last = self.last_compact if since else None
         # (route version 10) the direct read asking only for the attributes the list uses is the fastest way on every
         # screen measured (lead, phone, 2026-11-26: Settings > General 543 ms against 942 by xctest and 1269 by direct
@@ -2052,7 +2275,7 @@ class Session:
             # (re-check R203b N1: a QUICK_CUT retry inside a long read is the long read: `budget_asked`)
             long = budget_ms is not None and (budget_asked or budget_ms) > self.budgets.normal_ms
             value = (await self._call("GET", path, timeout=min(timeout, read_wait(budget_ms, long)),
-                                      **({"once": True} if long else {}))).get("value")
+                                      **({"once": True} if long or once else {}))).get("value")
         except (ConnectionLost, Unanswered):
             raise
         except DeviceError as e:
@@ -2078,10 +2301,12 @@ class Session:
                     self.last_tier, self.last_why = "full", ""
                     self.budgets.answered(named, False, budget_asked or budget_ms, (time.monotonic() - began) * 1000,
                                           sent_for=budget_for)
+                if remember and budget_ms is not None:
+                    self._read_whole(_root_bundle(last[1]) or budget_for)  # (2.1.2: unchanged is a whole read)
                 return last[1]  # (only a whole tree is kept as the token's: unchanged is a full read)
             # an "unchanged" this read can't use (it sent no such token): read the whole tree
             return await self._compact_tree(timeout, since=False, budget_ms=budget_ms, budget_for=budget_for,
-                                            remember=remember, read_path=read_path) if since else None
+                                            remember=remember, read_path=read_path, once=once) if since else None
         try:
             source = ui.xml_of_tree(value.get("tree"))
         except ValueError as e:
@@ -2110,7 +2335,7 @@ class Session:
                 await asyncio.sleep(RETRY_GAP)
                 return await self._compact_tree(timeout, since=False, budget_ms=left, budget_for=budget_for,
                                                 remember=remember, read_path=read_path,
-                                                budget_asked=budget_asked or budget_ms)
+                                                budget_asked=budget_asked or budget_ms, once=once)
             busy = tier != "full" and BUSY_WHY in self.last_why
             if remember:
                 asked_ms = budget_asked or budget_ms
@@ -2124,6 +2349,17 @@ class Session:
                                       took_ms, sent_for=budget_for if long else None,
                                       partial=tier == "shallow" and _has_elements(source), busy=long and busy,
                                       own_use=NO_LONG.get())
+                # (2.1.2) the app's process: whole, it answers; a long read (or a stuck app's probe) cut while its
+                # accessibility didn't answer, one more busy cut in its row. A cut for size, with elements, says neither;
+                # nor does a cut 3 s read: the 8 s try after it is what tells a slow screen from a stuck app (2.0.3)
+                if tier == "full":
+                    self._read_whole(_root_bundle(source) or budget_for, _root_pid(source))
+                elif (long or once) and stuck_words(self.last_why):
+                    self._busy_cut(_root_bundle(source) or budget_for, _root_pid(source))
+                else:
+                    # (CodeRabbit, PR #34) any other read whose root names the app still says its process: kept, so a
+                    # mark made later has a pid to end with
+                    self.see_pid(_root_bundle(source), _root_pid(source))
             if tier != "full":
                 getattr(self.device, "log", lambda *a: None)(
                     f"tree read cut short ({tier}, budget {budget_ms} ms){': ' + self.last_why if self.last_why else ''}")
@@ -2143,7 +2379,8 @@ class Session:
         """(2.1.0) One short tree read of `bundle` after a picture answer: `budget_ms` on the runner (the direct way, the
         lean set, as a short-budget read goes), waited for `grace` seconds past it, never asked again. It changes nothing
         a call's read keeps (the newest tier, the "unchanged" token, the read budgets, the app read), so a call that
-        starts while it is out reads as if it never was; only AppSpeed learns from it. Never starts a session (a line
+        starts while it is out reads as if it never was; only AppSpeed learns from it, and (2.1.2) a whole one ends the
+        app's stuck mark (its process answers). Never starts a session (a line
         that is down is the heartbeat's to find). A dropped line is raised."""
         if self.sid is None or self.tw_version < BOUNDED_VERSION:
             return BonusRead(None, 0.0, "no session")
@@ -2193,6 +2430,8 @@ class Session:
         self._note_speed(bundle, tier == "full", took, budget_ms=budget_ms)
         if tier != "full":
             return BonusRead(None, took, f"cut short ({tier})")
+        # (CodeRabbit, PR #34) the app's process answered whole: no longer taken as stuck, as after a call's whole read
+        self._read_whole(bundle, _root_pid(source))
         return BonusRead(source, took)
 
     async def read_center(self, timeout: float = READ_CUT) -> str:
@@ -2730,6 +2969,7 @@ class Session:
         and would land late (M2): no clear then, slow."""
         self.sheet_over = None  # (round N: another app's sheet over the screen, as this check found it; round O, RN-L1)
         self.sheet_frame = None  # (2.0.4 part 3, H1: that sheet's frame as the hit test answered it)
+        self.banner_stuck = None  # (2.1.2: slow because the app is taken as stuck: COVERED_STUCK, the way out said)
         if HIT_CHECK == "0" or self.tw_version < 6:
             return BANNER_UNASKED
         point = self._portrait_point(at)
@@ -2769,6 +3009,16 @@ class Session:
                     self._banner_real = True
                     return BANNER_OVER
                 holds = frame if said == "holds" else None
+            stuck = getattr(self, "app_stuck", None)  # (a stand-in session that borrows this method may lack it)
+            if app is not None and callable(stuck) and stuck(app) is not None:
+                # (2.1.2, the lead on review M1: option a) an app taken as stuck: the point's question would go into its
+                # stalled accessibility and hold the runner (phone 2026-12-03: 44.6 s after one such question, given up
+                # at 12 s), and nothing else proves an ordinary banner below the status bar absent (the clock can't see
+                # one; a picture's plate was only ever an added cut). Slow, as when the point couldn't answer before
+                # 2.1.2: refused, with the way out (COVERED_STUCK)
+                trace.note("banner_slow", {**where, "stuck": True})
+                self.banner_stuck = app
+                return BANNER_SLOW
             kind, value, took = await self._hit_once(point, deadline, where)
             if kind in ("silent", "quiet"):
                 return BANNER_SLOW
@@ -3346,7 +3596,9 @@ class Session:
                         now = await hold()
                         continue
                     elif said == BANNER_SLOW:
-                        raise Refused("not_actionable", COVERED_SLOW)  # (round I: an element too, review RH M2)
+                        # (round I: an element too, review RH M2; 2.1.2, review M1: a stuck app's, with the way out)
+                        raise Refused("not_actionable", COVERED_STUCK if getattr(self, "banner_stuck", None)
+                                      else COVERED_SLOW)
                     elif said == BANNER_UNSURE and (not rules.element or (
                             (sheet := getattr(self, "sheet_over", None))
                             and not (sheet == rules.sheet_read and self._sheets_own(rules)))):
@@ -4058,9 +4310,14 @@ class Session:
         browser sheet takes the focus a moment after the tap, the app around it being idle at once, and the first
         question after the focusing tap came before it). None, so the wait for focus asks again."""
         try:
-            focused = (await self._call("GET", "/session/{sid}/element/active")).get("value") or {}
+            focused = (await self._call("GET", "/session/{sid}/element/active", timeout=FOCUS_ASK,
+                                        once=True)).get("value") or {}
         except ConnectionLost:
             raise
+        except Unanswered as e:
+            # (2.1.2) the stock route queries the app's whole tree with no time bound: on a stuck app it took 30 s, was
+            # asked again and the silence dropped the line. Asked once, FOCUS_ASK
+            raise FocusUnanswered(str(e)) from None
         except DeviceError as e:
             if "no such element" not in str(e).lower():
                 raise
@@ -4073,8 +4330,8 @@ class Session:
         never a read of the tree."""
         try:
             element = await self._active_element()
-        except ConnectionLost:
-            raise
+        except (ConnectionLost, FocusUnanswered):
+            raise  # (2.1.2: no answer in time is the app too busy, said as such by the caller)
         except DeviceError:
             return None
         return element or ""
@@ -4103,9 +4360,13 @@ class Session:
         if not clear:
             return FieldFocus(True, box)
         try:
-            await self._call("POST", f"/session/{{sid}}/element/{element}/clear", {})
+            await self._call("POST", f"/session/{{sid}}/element/{element}/clear", {}, timeout=FOCUS_ASK, once=True)
         except ConnectionLost:
             raise
+        except FocusUnanswered:
+            raise
+        except Unanswered as e:
+            raise FocusUnanswered(str(e), clearing=True) from None
         except DeviceError:
             return FieldFocus(True, box, cleared=False)
         return FieldFocus(True, box, cleared=True)
@@ -4198,9 +4459,12 @@ class Session:
         stale: the one WebDriverAgent named a moment ago is gone (the app redrew its view: X's composer opened its GIF
         picker, 2026-11-17). Was `internal` (1.7.8, bug 6); the caller words it."""
         try:
-            box = (await self._call("GET", f"/session/{{sid}}/element/{element}/rect")).get("value") or {}
+            box = (await self._call("GET", f"/session/{{sid}}/element/{element}/rect", timeout=FOCUS_ASK,
+                                    once=True)).get("value") or {}
         except ConnectionLost:
             raise
+        except Unanswered as e:
+            raise FocusUnanswered(str(e)) from None  # (2.1.2: asked once, FOCUS_ASK; see _active_element)
         except DeviceError as e:
             if "stale" in str(e).lower():
                 raise _FieldGone() from None

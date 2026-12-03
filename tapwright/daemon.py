@@ -1055,6 +1055,10 @@ PACE_QUIET = (30.0, 2.0, 1.0)  # seconds without an agent call, a person's input
 PACE_TICK = 0.25  # how often the pace is checked
 LOOP_TICK, LOOP_HELD, LOOP_SAY_EVERY = 0.05, 0.3, 10.0  # seconds: see Daemon._watch_loop
 WATCH_TICK, BATTERY_EVERY = 15.0, 300.0  # seconds: the watchdog's look at the state, and at the battery (§24.5)
+# (2.1.2) seconds: the phone's device channel (its process list) counts as answering for the watchdog when it answered
+# within CHANNEL_FRESH (two watch ticks: a phone unplugged GRACE ago answered longer ago than that); else it is asked
+# once, CHANNEL_ASK at most
+CHANNEL_FRESH, CHANNEL_ASK = 2 * WATCH_TICK, 5.0
 WATCH_NOTES = 5  # the watchdog's messages an agent's next answer carries at most
 BACK_STILL_PAUSE, BACK_STILL_TRIES = 0.3, 6  # see Daemon._still_back
 SWIPE_UNCHANGED = "no_action: the screen didn't change after back's edge swipe (it moved and came back, or never moved)"
@@ -1303,6 +1307,14 @@ PICTURE_NOT_CLEARED = ("{where} couldn't be cleared first (replace, the default)
                        "keyboard's focus.{tap} Nothing was typed; look, then type again, or pass replace: false to add to "
                        "its text.")
 TAP_MADE = " The tap at {where} was made."  # (PF3c, review PF3b L11) said in a refusal that comes after the focusing tap
+# (2.1.2) a focus question got no answer in session.FOCUS_ASK (a stuck app's accessibility): said plainly, the line kept
+PICTURE_FOCUS_BUSY = ("no_action: the app is too busy to say which field has the keyboard's focus (it didn't answer in "
+                      "{ask:g} s).{tap}{cleared} Nothing was typed; try again in about 10 s.")
+# (2.1.2, review M2) the second such refusal of one app process, or one on an app already taken as stuck
+# (Session.focus_unanswered): a retry won't help (on the phone each one 10 s later took 12.5-25 s), only a relaunch did
+PICTURE_FOCUS_STUCK = ("no_action: this app's accessibility isn't answering: it didn't say which field has the keyboard's "
+                       "focus in {ask:g} s ({what}).{tap}{cleared} Nothing was typed; waiting doesn't restore it. close_app "
+                       "it, then open_app it.")
 # (PF3b, review PF3 finding 2) keys go only into a field proven to be the one aimed at
 PICTURE_FOCUS_UNPROVEN = ("the keyboard was already up (or the picture couldn't say whether it was), and the field with its "
                           "focus isn't the one at {where} (or the phone can't say). The tap at {where} was made. Nothing "
@@ -2218,6 +2230,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         self._bonus_task: "asyncio.Task | None" = None
         self._bonus_began = 0.0
         self._bonus_off: dict[str, tuple[float, float]] = {}
+        # (2.1.2) the app's pid each stop was earned by (None: not known): a new process of the app starts afresh
+        self._bonus_off_pid: dict[str, int | None] = {}
         self._late: LateTree | None = None
         self._touch_mono: float | None = None  # (2.1.1) the hub's monotonic time as the last touch went out
         # (2.1.1 round 3) the hub's monotonic time when an action's settle last ended on a still screen: a change before
@@ -2516,7 +2530,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         self.state, self.detail = state, detail
         watch = getattr(self, "watchdog", None)
         if watch is not None:
-            watch.state(state, getattr(self.session.device, "via", None))
+            # (2.1.2: the device channel's newest answer, as watch_once takes it; no question from here)
+            watch.state(state, getattr(self.session.device, "via", None),
+                        answering=state not in watchlib.UP and self._channel_fresh())
         if state in ("live", "locked"):
             self._connected.set()
         else:
@@ -2957,7 +2973,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 self.log(f"watchdog: {e}")
 
     async def watch_once(self) -> None:
-        self.watchdog.state(self.state, getattr(self.session.device, "via", None))
+        answering = False
+        if self.state not in watchlib.UP and self.state not in watchlib.STUCK:
+            answering = await self._device_answers()
+        self.watchdog.state(self.state, getattr(self.session.device, "via", None), answering=answering)
         now = time.monotonic()
         if self.state in watchlib.UP and now - self._battery_at >= self.battery_every:
             self._battery_at = now
@@ -2968,6 +2987,27 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 except Exception:
                     percent, charging = None, None
                 self.watchdog.battery(percent, charging)
+
+    def _channel_fresh(self) -> bool:
+        """(2.1.2) Did the phone's device channel answer within CHANNEL_FRESH (Device.channel_at)?"""
+        at = getattr(getattr(self, "session", None) and self.session.device, "channel_at", None)
+        return isinstance(at, float) and time.monotonic() - at < CHANNEL_FRESH
+
+    async def _device_answers(self) -> bool:
+        """(2.1.2) While the daemon's state is down: does the phone's own device channel answer (its process list, which
+        answers while the runner is stuck behind a frozen app)? Its newest answer (Device.channel_at) within
+        CHANNEL_FRESH, else one question now (CHANNEL_ASK at most). False when it can't be asked."""
+        if self._channel_fresh():
+            return True
+        device = self.session.device
+        ask = getattr(device, "foreground_apps", None)
+        if getattr(device, "rsd", None) is None or not callable(ask):
+            return False
+        try:
+            await asyncio.wait_for(ask(), CHANNEL_ASK)
+        except Exception:  # noqa: BLE001 - any failure (no answer in time, a dropped tunnel, an error): it can't be told
+            return False
+        return True
 
     def _watchdog_say(self, kind: str, text: str) -> None:
         """One watchdog message: the log, each host's dialog channel (a `notice`; the MCP server shows it in chat
@@ -5508,6 +5548,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         view = self.control.client(client_id)
         # an agent that hasn't looked yet has no "last look": its first list is whole anyway
         notes = [NOTE_PERSON] if 0 <= view.seen < self.control.person_generation else []
+        if self._waits_first(name):
+            # (2.1.2) `wait` waits first, then looks once: on a stuck app it answered not_answering in 0.3 s, never
+            # sleeping, and the agent needed a shell sleep to wait
+            return await self._wait_out(client_id, view, args, notes, shot)
         if isinstance(self.stuck, session_module.RunnerHeld):
             return await self._held_call(view, name, args, notes)
         if name == "close_app" and isinstance(self.stuck, AppNotAnswering):
@@ -5596,10 +5640,14 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # the agent sees what is in front now: typing without a target goes there (1.7.8, X item 4), and not into
             # another app that comes forward after the look (last Opus review, L); a cut-short look too (R200v M3)
             view.aimed_app = self.session.app if isinstance(self.session.app, tuple) else None
-            if full and full[0] in ("cut", "silent") and self._tier_now() != "full" and answer is not None:
+            if full and full[0] in ("cut", "silent", "stuck") and self._tier_now() != "full" and answer is not None:
                 budgets = getattr(self.session, "budgets", None)
                 long_ms = getattr(budgets, "long_ms", session_module.LONG_BUDGET_MS)
-                answer = {**answer, "text": answer["text"] + "\nNote: " + NOTE_FULL_CUT.format(seconds=long_ms / 1000)}
+                # (2.1.2) an app taken as stuck: said plainly that only a relaunch helps (on the phone, waiting never did;
+                # close_app then open_app brought its reads back 3 times out of 3)
+                stuck = self._stuck_words(getattr(self.session, "budget_app", None))
+                answer = {**answer, "text": answer["text"] + "\nNote: " + (
+                    stuck or NOTE_FULL_CUT.format(seconds=long_ms / 1000))}
             if (tier := self._tier_now()) != "full" and args.get("ocr") is not False:
                 # a screen that didn't answer the whole read: its text, read from the picture, comes without asking (and
                 # the picture with it in one request, judged first: PF2c, review PF2b finding 3)
@@ -6305,8 +6353,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         """At an agent's call: the check _recheck_later left for it. Done before personal mode's own check of the
         app in front, so the agent hears that a banner took its touch rather than `not_allowed`. An action is
         refused `stale` (its refs are for the app, back in front now); a look carries the note. `apps` reads
-        nothing of the screen and leaves the check for the next call; open_app makes it moot."""
-        if name == "apps" or (pending := self._recheck.pop(client_id, None)) is None or name == "open_app":
+        nothing of the screen and leaves the check for the next call; open_app makes it moot. (CodeRabbit, PR #34) A
+        `wait` that waits first (_waits_first) makes it after its sleep (_wait_out): made now, it would refuse at once."""
+        if name == "apps" or self._waits_first(name) or (pending := self._recheck.pop(client_id, None)) is None \
+                or name == "open_app":
             return
         if isinstance(self.stuck, session_module.RunnerHeld):
             return  # (round N: only a way out gets here then; nothing of the screen can be read)
@@ -7521,9 +7571,17 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         # closed (iOS ended it, or WebDriverAgent's terminate did): the process is gone, and its launch conditions with
         # it. A close that failed leaves the app running as it was launched, so they are kept (Codex, PR #8).
         self._launched_with.pop(bundle_id, None)
+        self._app_ended(bundle_id)
         self._closed_on_purpose = (bundle_id, view)  # its leaving the front is no news to this client's next call
         self.log(f"closed {bundle_id} through {way} in {time.monotonic() - began:.1f} s")
         return f"Closed {shown}."
+
+    def _app_ended(self, bundle_id: str) -> None:
+        """(2.1.2, review M2) The app was closed: its process is gone, and its stuck mark with it (one whose process id
+        wasn't known, as a focus question's may be, would else outlive the relaunch its words advise)."""
+        ended = getattr(self.session, "app_ended", None)
+        if callable(ended):
+            ended(bundle_id)
 
     async def _end_app(self, bundle_id: str) -> tuple[str, int]:
         """Ask iOS's process control to end the app: (the way it went, for the log; how many processes it ended).
@@ -7599,7 +7657,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         `not-answering`, the line kept), before anything of it waits for the line: the clock is asked once
         (Session.held_answers, HELD_ASK_WAIT at most). A real answer ends the state and the call goes on as usual. Else
         close_app, open_app and the home button go on, by the device channel (_held_call: how an agent gets out);
-        anything else is answered `not_answering` at once, nothing else asked."""
+        anything else is answered `not_answering` at once, nothing else asked. (2.1.2) `wait` asks nothing here: it
+        sleeps first, then asks the clock once (_wait_out)."""
+        if name == "wait":
+            return
         try:
             answered = await self.control.read(self.session.held_answers)
         except ConnectionLost as e:
@@ -7750,6 +7811,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if bundle_id == stuck.bundle_id:
             self.session._hit_quiet_until = 0.0  # (the app that kept a question is gone: the clock may be asked)
         self._launched_with.pop(bundle_id, None)
+        self._app_ended(bundle_id)
         self._closed_on_purpose = (bundle_id, view)
         self.log(f"closed {bundle_id} through iOS process control while the runner was held ({found} processes)")
         self._announce("agent", "close_app", label=_bare_name(shown, bundle_id))
@@ -7835,6 +7897,10 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 device_module.BEFORE_SEND.reset(token)
 
         await self.control.agent(close)
+        # (CodeRabbit, PR #34) its process is gone, and with it its launch conditions and its stuck mark (one with no pid
+        # would else outlive the relaunch), as the other closes do
+        self._launched_with.pop(stuck.bundle_id, None)
+        self._app_ended(stuck.bundle_id)
         self.log(f"closed {stuck.bundle_id}, which wasn't answering")
         self.stuck = None
         self._wake.set()
@@ -8016,10 +8082,43 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         return _answer(["Pressed home: Notification Center was open (iOS reports the phone as locked while it is); "
                         "look before acting."], notes)
 
-    async def _wait(self, view, args: dict, notes: list, shot) -> dict:
-        """Sleep outside the phone's queue (a person may act meanwhile), then answer with what changed."""
+    def _waits_first(self, name: str) -> bool:
+        """(2.1.2) A `wait` while the app in front isn't answering or the line is coming back: it sleeps before anything
+        is checked (_wait_out)."""
+        return name == "wait" and (isinstance(self.stuck, AppNotAnswering)
+                                   or (self.stuck is None and self.state == "reconnecting"))
+
+    async def _wait_out(self, client_id: str, view, args: dict, notes: list, shot) -> dict:
+        """(2.1.2) `wait` while the app in front isn't answering (or the given-up hold, RunnerHeld) or the line is coming
+        back: the sleep first, then one check. A given-up hold asks the clock once (as a way out does); the line live
+        again answers as `wait` does, with the check a top touch left for this call (_check_again, CodeRabbit PR #34);
+        else the refusal, said after the wait."""
         seconds = args["seconds"]
         await self.control.sleep(seconds)
+        if isinstance(self.stuck, session_module.RunnerHeld):
+            try:
+                answered = await self.control.read(lambda: self.session.held_answers(session_module.HIT_FREE_WAIT))
+            except ConnectionLost as e:
+                self.lost(e)
+                answered = False
+            if answered:
+                self._end_held("after a wait")
+        if self.stuck is None and self._connected.is_set():
+            await self._check_again(client_id, "wait")
+            if (taken := self._taken_notes.pop(client_id, None)) is not None:
+                notes = [*notes, taken]
+            return await self._wait(view, args, notes, shot, slept=True)
+        refusal = self._not_connected()
+        if refusal.code == "not_answering":
+            raise Refused(refusal.code, f"Waited {seconds:.1f} s; the app in front still isn't answering: {refusal}")
+        raise Refused(refusal.code, f"Waited {seconds:.1f} s; {refusal}")
+
+    async def _wait(self, view, args: dict, notes: list, shot, slept: bool = False) -> dict:
+        """Sleep outside the phone's queue (a person may act meanwhile), then answer with what changed. (2.1.2) `slept`:
+        the sleep was made already (_wait_out)."""
+        seconds = args["seconds"]
+        if not slept:
+            await self.control.sleep(seconds)
         result = f"Waited {seconds:.1f} s."
         if not args.get("look", True):
             view.unlooked += 1
@@ -10000,7 +10099,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                                        "Nothing was typed; look, then pass a target.")
             await self._last_checks("type_text", a, None, hit=False, police=False)
             self._dry(a, f"Would type {count} into the field with the keyboard's focus (read from the picture).")
-            focus = await self._focused_field(None, clear=clear)
+            focus = await self._focused_field(None, clear=clear, bundle=pictured)
             if focus.proven is not True:
                 raise Refused("not_actionable", PICTURE_NO_FOCUS.format(
                     why="no field has its focus" if focus.proven is False else "the phone can't say which field has its focus"))
@@ -10028,7 +10127,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             # phone blanks) witnesses nothing: the keyboard isn't known down by it
             before = None
         keys_top = keys_top_in_text(before, s.screen) if before is not None else None
-        down = await self._keys_before(before, keys_top)
+        down = await self._keys_before(before, keys_top, bundle=pictured)
         if handed and down is False and keys_top is None:
             # (PF3c, review PF3b L6) a field has the focus and the lines the o ref's check read show no keys: they may be
             # from before the keyboard came (a step before brought it). Read again
@@ -10046,7 +10145,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if y >= keys_top - KEYS_BAR:
                 # (PF3c decision 5) the field with the keyboard's focus: a point inside its frame is the field's, and its
                 # own lines are no suggestion bar
-                field_box = (await self._focused_field(None, clear=False)).rect
+                field_box = (await self._focused_field(None, clear=False, bundle=pictured)).rect
             # (PF3d, the lead's decision 1) only the part of its frame above the keyboard: never a key, nor the bar
             above = self._field_over_keys(field_box, before)
             if y >= self._keys_cover(before, field_box) and not (above is not None and ui._holds(above, (x, y))):
@@ -10071,7 +10170,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if down is True:
             # the keyboard came with this call's own tap: the field with its focus is the tapped one, wherever the
             # keyboard moved it. Asked to clear it, and for its frame (its typed text counts: PF3c decision 5)
-            focus = await self._focused_field(None, clear=clear)
+            focus = await self._focused_field(None, clear=clear, tap=tap_made, bundle=pictured)
             if clear and focus.proven is None:
                 raise Refused("not_actionable", "no_action: " + PICTURE_FOCUS_UNREAD.format(
                     where=f"The field at {where}", tap=tap_made))
@@ -10079,7 +10178,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 raise Refused("not_actionable", "no_action: " + PICTURE_NOT_CLEARED.format(
                     where=f"The field at {where}", tap=tap_made))
         else:
-            focus = await self._focused_field((x, y), clear=clear)
+            focus = await self._focused_field((x, y), clear=clear, tap=tap_made, bundle=pictured)
             if focus.proven is not True:
                 raise Refused("stale", PICTURE_FOCUS_UNPROVEN.format(where=where))
         if clear and not focus.cleared:
@@ -10148,7 +10247,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             return None
         return list(kept[1])
 
-    async def _keys_before(self, before: "list[ocr.Seen] | None", keys_top: float | None) -> bool | None:
+    async def _keys_before(self, before: "list[ocr.Seen] | None", keys_top: float | None,
+                           bundle: str | None = None) -> bool | None:
         """(PF3b, review PF3 finding 2; PF3c, the lead's decision 1) The keyboard before a picture-aimed focusing tap: True
         known down only with both witnesses (the picture read, and no keys in it; and WebDriverAgent says no field has
         the keyboard's focus), False known up (keys in the picture, or a field has the focus), None not known (the
@@ -10156,18 +10256,43 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if keys_top is not None:
             return False
         ask = getattr(self.session, "focus_now", None)
-        focused = await ask() if callable(ask) else None
+        try:
+            focused = await ask() if callable(ask) else None
+        except session_module.FocusUnanswered as e:
+            raise self._focus_busy("", e, bundle) from None  # (2.1.2: before the tap; nothing touched)
         if focused is None:
             return None
         if focused:
             return False
         return True if before is not None else None
 
-    async def _focused_field(self, at: "tuple[float, float] | None", clear: bool) -> "session_module.FieldFocus":
-        """Session.focused_field as a FieldFocus (a session without the question: the phone can't say)."""
+    async def _focused_field(self, at: "tuple[float, float] | None", clear: bool,
+                             tap: str = "", bundle: str | None = None) -> "session_module.FieldFocus":
+        """Session.focused_field as a FieldFocus (a session without the question: the phone can't say). (2.1.2) A
+        question that got no answer in time is refused not_actionable (PICTURE_FOCUS_BUSY; `tap`: the TAP_MADE words
+        when the focusing tap was made), the line kept; counted against `bundle`'s process (review M2)."""
         ask = getattr(self.session, "focused_field", None)
-        got = await ask(at, clear=clear) if callable(ask) else None
+        try:
+            got = await ask(at, clear=clear) if callable(ask) else None
+        except session_module.FocusUnanswered as e:
+            raise self._focus_busy(tap, e, bundle) from None
         return got if isinstance(got, session_module.FieldFocus) else session_module.FieldFocus(None)
+
+    def _focus_busy(self, tap: str, e: "session_module.FocusUnanswered | None" = None,
+                    bundle: str | None = None) -> Refused:
+        """(2.1.2) The refusal of a picture typing whose focus question got no answer: nothing typed, try again soon.
+        (Review M2) Counted against `bundle`'s process (Session.focus_unanswered): from the second, or on an app already
+        taken as stuck, the app is said stuck and the way out given (PICTURE_FOCUS_STUCK), not a retry."""
+        cleared = " The field may have been cleared." if e is not None and e.clearing else ""
+        count = getattr(self.session, "focus_unanswered", None)
+        mark = count(bundle) if callable(count) and bundle is not None else None
+        if mark is not None:
+            what = (f"{mark.focus} of its focus questions got no answer" if mark.focus >= session_module.FOCUS_STUCK
+                    else f"{mark.cuts} of its reads in a row timed out too")
+            return Refused("not_actionable", PICTURE_FOCUS_STUCK.format(ask=session_module.FOCUS_ASK, what=what, tap=tap,
+                                                                        cleared=cleared))
+        return Refused("not_actionable", PICTURE_FOCUS_BUSY.format(ask=session_module.FOCUS_ASK, tap=tap,
+                                                                   cleared=cleared))
 
     def _typed_into(self, view, box: "tuple[float, float, float, float] | None", text: str, bundle: str,
                     appended: bool = False) -> None:
@@ -15153,8 +15278,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         view.aimed_app = app
         refs = [dataclasses.replace(line, text=ui.shown(line.text)).line(ref) for ref, line in lines.items()]
         self._want_bonus(app[1])
+        # (2.1.2) an app taken as stuck: its elements can't be read at all, and a relaunch is the way back
         answer = _answer([*self._picture_head(app, len(lines), slow), *refs],
-                         [*self._veil_note(kept), *notes, NOTE_PICTURE])
+                         [*self._veil_note(kept), *notes, self._stuck_words(app[1]) or NOTE_PICTURE])
         return await self._add_shot(answer, view, shot, picture=seen.picture if shot is not None else None)
 
     def _picture_change(self, view, seen: "list[ocr.Seen]", listed: "list[ocr.Seen] | None" = None,
@@ -15298,7 +15424,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         read with a budget."""
         s = self.session
         held = getattr(s, "_held", None)
-        off = self._bonus_off.get(bundle)
+        off = self._bonus_off_now(bundle)
         if self._calls_now:
             return "a call is running"
         if self.unsettled:
@@ -15318,6 +15444,33 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if not callable(getattr(s, "bonus_tree", None)) or getattr(s, "tw_version", 0) < session_module.BOUNDED_VERSION:
             return "no budgeted read on this runner"
         return ""
+
+    def _stuck_words(self, bundle: "str | None") -> "str | None":
+        """(2.1.2) Session.stuck_words_of: how a stuck app is said in an answer (None: not stuck, or no such session)."""
+        said = getattr(self.session, "stuck_words_of", None)
+        words = said(bundle) if callable(said) and bundle else None
+        return words if isinstance(words, str) else None
+
+    def _app_pid(self, bundle: str) -> int | None:
+        """(2.1.2) The newest pid the session saw of `bundle` (the front route, a read's root); None: not known."""
+        pid_of = getattr(self.session, "pid_of", None)
+        pid = pid_of(bundle) if callable(pid_of) else None
+        return pid if isinstance(pid, int) else None
+
+    def _bonus_off_now(self, bundle: str) -> "tuple[float, float] | None":
+        """(2.1.2) The stop of `bundle`'s short reads, unless the app has run as a new process since it was earned (a
+        relaunch: the stop and its doubling are dropped; on the phone a relaunched app's first short read got the old
+        process's 600 s, and the fresh process, the one that read, was never read in the background)."""
+        off = self._bonus_off.get(bundle)
+        if off is None:
+            return None
+        earned_by, now_pid = self._bonus_off_pid.get(bundle), self._app_pid(bundle)
+        if earned_by is not None and now_pid is not None and now_pid != earned_by:
+            del self._bonus_off[bundle]
+            self._bonus_off_pid.pop(bundle, None)
+            self.log(f"short reads of {bundle}: a new process ({now_pid}, was {earned_by}), its stop dropped")
+            return None
+        return off
 
     async def _bonus_run(self) -> None:
         """The short read after a picture answer (BONUS_MS on the runner), once the runner is idle. Whole, of the app and
@@ -15351,9 +15504,12 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if got.source is None and got.took_ms == 0.0 and got.why.startswith(("another app in front", "front unknown")):
             return  # (PF1b, M8: nothing was read, another app is in front: says nothing of this app's speed)
         if got.source is None or got.took_ms > session_module.FAST_READ_MS:
-            # cut, silent, refused, or whole but slow: none for this app for a while (doubling)
-            span = min(BONUS_OFF_MAX, self._bonus_off[bundle][1] * 2) if bundle in self._bonus_off else BONUS_OFF
+            # cut, silent, refused, or whole but slow: none for this app for a while (doubling; 2.1.2: within one process
+            # of the app, a relaunched one starts at BONUS_OFF)
+            before = self._bonus_off_now(bundle)
+            span = min(BONUS_OFF_MAX, before[1] * 2) if before is not None else BONUS_OFF
             self._bonus_off[bundle] = (time.monotonic() + span, span)
+            self._bonus_off_pid[bundle] = self._app_pid(bundle)
             self.log(f"short read of {bundle}: {got.why or 'slow'} after {got.took_ms:.0f} ms; none for {span:.0f} s")
         else:
             self._bonus_off.pop(bundle, None)

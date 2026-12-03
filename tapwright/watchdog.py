@@ -61,9 +61,14 @@ class Watchdog:
         self.stuck_said = False
         self.battery_said = False
 
-    def state(self, state: str, via: str | None = None) -> None:
-        """The daemon's state now, and how the phone is reached when it is up. Call it on every change and on a tick."""
+    def state(self, state: str, via: str | None = None, answering: bool = False) -> None:
+        """The daemon's state now, and how the phone is reached when it is up. Call it on every change and on a tick.
+        (2.1.2) `answering`: the phone's own device channel (its process list) answered just now, though the daemon's
+        state is down. Then the phone is there and only the runner or the app in front is stuck: said as NOT_ANSWERING,
+        never "gone" (seen 2026-12-03: "unplugged?" while the process list answered over USB every 3.4 s)."""
         now = self.clock()
+        if state not in UP and answering:
+            state = STUCK[0]
         if state not in STUCK:
             self.stuck_since, self.stuck_said = None, False
         if state in UP:
@@ -78,9 +83,10 @@ class Watchdog:
         if not self.ever_up:
             return  # (not yet connected once: doctor and the first answer say why)
         if state in STUCK:  # the phone answers; one app doesn't: said as that, once, after the same grace
-            self.gone_since = None
             if self.stuck_since is None:
-                self.stuck_since = now
+                # (2.1.2) down since then: a state first taken for gone and then found answering keeps its time
+                self.stuck_since = self.gone_since if self.gone_since is not None else now
+            self.gone_since = None
             if not self.stuck_said and now - self.stuck_since >= self.grace:
                 self.stuck_said = True
                 self._say("not_answering", NOT_ANSWERING)

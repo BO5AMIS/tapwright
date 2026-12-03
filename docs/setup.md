@@ -326,7 +326,8 @@ It prints the file, its length and the number of frames. `tapwright serve` must 
   (the most frames written a second, 1 to 60; default: every frame the live view sends, about 15 a second while the
   screen moves; a still screen sends few or none, and with the AirPlay `--video` feed none). If a burst is cut by
   `--fps`, its last picture is kept and lasts until the next one. If encoding falls behind, the oldest waiting frames
-  are dropped (the command says how many) and the rest keep their real times.
+  are dropped (the command says how many) and the rest keep their real times. `--recover` records nothing: it saves
+  what a killed recording to `--out` left (below).
 - Timing: variable frame rate. Each picture is shown from the moment it was captured, so a still screen lasts as long
   as it really did and the last picture is held until you stop. Video time follows a clock a change of the computer's
   clock can't move. The picture's size is the first one's (full
@@ -336,9 +337,23 @@ It prints the file, its length and the number of frames. `tapwright serve` must 
   action log `~/.tapwright/log/actions-*.jsonl` uses the same clock, so a tap's `t` gives its place in the video:
   `video_ms` is its `t` minus the sidecar's `started_at`, or find the nearest frame by `captured_at`. A frame that was already on the screen
   when you started is at `video_ms` 0, with its real capture time.
-- Ctrl+C is safe at any moment: the command finishes the file, with the frames still waiting. The video and
-  `demo.frames.json` appear together, or not at all: if the file can't be finished (the disk is full) both are deleted
-  and it says so; if an error cuts the recording short, what was recorded is saved and the error is said.
+- Ctrl+C is safe at any moment: the command finishes the file, with the frames still waiting. So are SIGTERM and
+  SIGHUP on macOS and Linux, and Ctrl+Break and closing its console window on Windows. On Windows another program stops
+  it cleanly only with Ctrl+Break sent to its process group (start it in a group of its own); a SIGINT or SIGTERM sent
+  with `os.kill`, or `taskkill /F`, ends it at once. The video and `demo.frames.json` appear together, or not at
+  all: if the file can't be finished (the disk is full) both are deleted and it says so; if an error cuts the recording
+  short, what was recorded is saved and the error is said.
+- Started from an agent's background shell or a CI step, it can be ended by that shell's time limit before
+  `--seconds`: give the limit more than `--seconds`, or run it in a terminal of its own. If it is killed anyway (no
+  chance to finish), nothing is lost but about the last second: while it records, the video is written as a fragmented
+  MP4 (a fragment about every second; on a screen that stands still its picture is written again each second, so a
+  kill there loses about two seconds at most) and the frame list is valid JSON after every frame, both in
+  `demo.mp4.<id>.part` files. `tapwright record-video --out demo.mp4 --recover` (or the next recording to `demo.mp4`)
+  saves them as `demo.recovered.mp4` and `demo.recovered.frames.json` (marked `"recovered": true`, listing only the
+  frames the saved video holds; when its length can't be read, the frame list's `.part` is left as it was). A frame
+  list whose video isn't beside it is never removed. The `.part` of a recording made by 2.1.1 or older has no index and can't be rebuilt;
+  it is left where it is, and the command says so. A recording killed in its first second has written nothing yet
+  (empty `.part` files): they are removed, and the command says there was nothing to keep. The command says all this on stderr when it starts.
 - Without PyAV the command stops with `pip install "tapwright[video]"` and records nothing (there is no fallback file).
 - Privacy: **a recording shows whatever is on the phone's screen**: notifications, other apps, anything. Record test
   data, and look at the file before you share it. Only Tapwright's own reads of Notification Center (the

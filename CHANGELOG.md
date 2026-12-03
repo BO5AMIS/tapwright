@@ -1,5 +1,53 @@
 # Changelog
 
+## 2.1.2 (2026-12-03)
+
+A hotfix for an app whose own accessibility gets stuck. On a shopping app every read timed out on the phone for hours,
+whatever time it was given, until the app was closed and opened again. Tapwright made that worse: typing dropped the
+connection, the watchdog said the phone was unplugged, `wait` didn't wait, and a touch near the top held the phone's
+runner for 45 s. Runner 15 as before.
+
+- Typing no longer drops the connection. The questions about which field has the keyboard's focus are asked once and
+  for 8 s at most (before: 30 s, then asked again, and the silence counted as a lost line). When the app doesn't answer,
+  `type_text` says the app is too busy to say which field has the focus, that nothing was typed, and to try again in
+  about 10 s. From the second such refusal for the same app process, or when the app is already taken as stuck (see
+  below), it says instead that the app's accessibility isn't answering and to close it and open it again (`close_app`,
+  then `open_app`), and the app is taken as stuck: on the phone, retries 10 s later never answered in time either.
+  After a question went unanswered, a new session waits for the runner to answer its heartbeat first.
+- A stuck app is recognised: after 2 long (8 s) reads in a row of the same app process time out because its
+  accessibility doesn't answer, `look {"elements": "all"}` first tries a 1.5 s read, and spends 8 s only when that one
+  gives elements (other reads keep the existing limits on repeated 8 s reads). The look says plainly that the app's accessibility isn't answering and to close it and open
+  it again (`close_app`, then `open_app`), since waiting never helped. Closing the app, or a new process of it (after it
+  is reopened), starts afresh, and so do the background reads after a picture answer (they kept the old process's 10-minute stop).
+- A touch near the top of a stuck app no longer asks the app's own point what is there (that question held the runner
+  for 45 s). Only the status bar's clock is asked: a banner it sees is waited out as before, and otherwise the touch is
+  refused (`covered`), since nothing else can prove that no notification is there. The refusal says the app isn't
+  answering and to close it and open it again (`close_app`, then `open_app`). Touches lower down go as usual.
+- `wait` waits. On an app that wasn't answering it answered `not_answering` at once without waiting; now it waits the
+  time asked, then checks once.
+- The watchdog no longer says "the phone has gone ... (unplugged?)" while the phone still answers over its own channel:
+  it says the app in front has stopped answering, and to close it and open it again.
+- `tapwright record-video` no longer loses a take when it is killed. A 9-minute recording started from an agent's
+  background shell was ended 8 minutes in when that shell ended; it left an empty `take.mp4` and a `.part` file with no
+  index that no player could open. Now:
+  - The video is written as a fragmented MP4 (a fragment about every second, each written to the disk as it closes,
+    by an encoder that holds no frames back), so even a killed recording leaves a file that plays up to about its last
+    second. On a screen that stands still the last picture is written again each second, so a kill there loses about
+    two seconds at most, never the time since the screen last changed. The finished file is a fragmented MP4 too; it
+    plays in the usual players.
+  - The frame list (`.frames.json`) is valid JSON after every frame. A finished one has the same form as before.
+  - SIGTERM and SIGHUP (macOS, Linux), and Ctrl+Break and closing the console window (Windows), now finish the file
+    as Ctrl+C does.
+  - When it starts it says on stderr how to stop it and keep the file (on Windows: Ctrl+C or Ctrl+Break, or Ctrl+Break
+    sent to its process group, since a SIGINT or SIGTERM from another program ends it at once there), and that a
+    background shell with a time limit may end it first.
+  - A recording to the same `--out` (or `tapwright record-video --out FILE --recover`, which records nothing) saves
+    what a killed run left as `FILE.recovered.mp4` and `FILE.recovered.frames.json`, and frees the name. A `.part`
+    from 2.1.1 or older has no index and can't be rebuilt; it is left in place, and the command says so. One killed in
+    its first second holds nothing yet: it is removed, and said (`--recover` exits 0). A frame list left without its
+    video (an earlier recovery saved the video but couldn't write the list) is kept and said, never removed. When the
+    saved video's length can't be read (no PyAV), its frame list is left as it was rather than rewritten.
+
 ## 2.1.1 (2026-12-03)
 
 Fixes from real use of 2.1.0. Runner 15 as before.
