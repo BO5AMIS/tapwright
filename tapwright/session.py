@@ -4084,18 +4084,21 @@ class Session:
         label) is compared first when no other listed input has it, then its rect against where a fresh read of the
         tree shows the field now (under the tap, when another input has its key too). Without this, keys would land in
         the old field. An element that goes stale as the field takes focus (React Native redraws it) is "not yet";
-        raised (_FieldGone) only when the wait ends on it."""
+        raised (_FieldGone) only when the wait ends on it. (2.1.1, round 2) The wait ends on a question asked once the
+        focus had its whole FOCUS_WAIT: on a busy app one question took 3.4 s and said "nobody" (it was asked before the
+        field took the focus), and that one answer refused the typing; the field had the focus by the next call."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + FOCUS_WAIT
         while True:
             gone = False
+            asked_at = loop.time()
             element = await self._active_element()
             try:
                 if element and await self._is_field(element, field, point=point, tapped=tapped):
                     return element
             except _FieldGone:
                 gone = True
-            if loop.time() >= deadline:
+            if asked_at >= deadline:
                 if gone:
                     raise _FieldGone()
                 return None

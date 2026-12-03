@@ -1,12 +1,20 @@
 """Tapwright 2.1.1, round 2: findings from a practice run on a shopping app (2026-12-03, 2.1.0, picture answers)."""
 import asyncio
 
+import pytest
+
 from test_daemon import finish, make, started
 from test_long_block_screen_203 import PAGE, _on, _shop
 from test_picture_first_210 import PictureSession, quick_bonus  # noqa: F401
 from test_slow_readable_203 import CUT, SHOP, WHOLE, ShopRunner, Stream, look, state  # noqa: F401
 
+from test_session import phone  # noqa: F401
+
 from tapwright import session as session_module
+from tapwright import ui as ui_module
+from tapwright.control import Refused
+from tapwright.device import DeviceError
+from tapwright.session import Session
 
 
 def run(go):
@@ -134,3 +142,54 @@ def test_a_plain_look_has_no_full_read_and_no_such_note(quick_bonus):  # noqa: F
         assert all(x is None for x in seen) and "longest read" not in r["text"]
         await finish(stop, task)
     run(go)
+
+
+# ---- item 3: a focusing tap on a busy app is not refused on one slow answer ----
+
+def _slow_focus(phone, answers, slow):
+    """element/active: each answer in turn ("" for none: WebDriverAgent's error), each taking `slow` seconds."""
+    from test_session import NO_FOCUS, FIELD_RECT
+    asked = []
+    original = phone.http
+
+    async def http(method, path, payload=None, timeout=30.0):
+        if path.endswith("/element/active"):
+            asked.append(1)
+            await asyncio.sleep(slow)
+            if not answers[min(len(asked), len(answers)) - 1]:
+                raise DeviceError(NO_FOCUS)
+            return {"value": {"ELEMENT": "f0"}}
+        if path.endswith("/element/f0/rect"):
+            x, y, w, h = FIELD_RECT
+            return {"value": {"x": x, "y": y, "width": w, "height": h}}
+        return await original(method, path, payload, timeout)
+    phone.http = http
+    return asked
+
+
+def test_a_focus_question_that_answers_late_is_asked_again_before_typing_is_refused(phone, monkeypatch):
+    # (the phone, a shopping app's search field: the focusing tap went out, WebDriverAgent's "who has the focus" took
+    # 3.4 s and said nobody, and type_text answered "didn't take focus" after that one question; 10 s later the field
+    # had the focus)
+    from test_session import FIELD, _keyboard_after
+    monkeypatch.setattr(session_module, "FOCUS_POLL", 0.01)
+    monkeypatch.setattr(session_module, "FOCUS_WAIT", 0.1)
+    _keyboard_after(phone, 10 ** 9)
+    asked = _slow_focus(phone, ["", "f0"], slow=0.3)  # (one question takes longer than the whole wait)
+    s = Session(phone)
+    s.items = list(FIELD)
+    assert asyncio.run(s.type_text("hi", target=ui_module.Target(ref="e1"))) == "typed 2 characters"
+    assert len(asked) == 2 and phone.requests[-1][1].endswith("/wda/keys")
+
+
+def test_focus_that_never_comes_on_a_slow_phone_is_refused_after_one_more_question(phone, monkeypatch):
+    from test_session import FIELD
+    monkeypatch.setattr(session_module, "FOCUS_POLL", 0.01)
+    monkeypatch.setattr(session_module, "FOCUS_WAIT", 0.1)
+    asked = _slow_focus(phone, [""], slow=0.3)
+    s = Session(phone)
+    s.items = list(FIELD)
+    with pytest.raises(Refused) as e:
+        asyncio.run(s.type_text("hi", target=ui_module.Target(ref="e1")))
+    assert str(e.value) == "no_action: e1 input \"Email\" @10,10 200x40 didn't take focus."
+    assert len(asked) == 2 and not any(r[1].endswith("/wda/keys") for r in phone.requests)
