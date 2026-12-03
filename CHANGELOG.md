@@ -33,6 +33,18 @@ Fixes from real use of 2.1.0. Runner 15 as before.
 - (2.1.0 last review L3) A password field read on one line with its label ("Password ••••••") counts its dots for the
   answer's words. L1, L2 and L4 are left as they were (L1 would ask the clock inside `wait_for`'s polls, which 2.1.0 ruled
   out; the review asked no change for L2 and L4).
+- `look {"elements": "all"}` gets the long read (8 s) every time you ask. On a busy shopping app it often answered
+  `Elements: none` and a second look a few seconds later read the whole screen: after a long read on the same screen
+  had been cut, or a read had just been cut, or while the picture moved, it got 3 s, 1.5 s or no read at all. Now it
+  gets the 8 s read once, from the start. When even that read is cut, a note says so: the app was busy; look again in
+  a few seconds.
+- `type_text` into a field on a busy app no longer says "didn't take focus" too soon. Its tap had gone out, but the
+  phone took 3.4 s to say which field had the focus, and that one late answer ended the wait. Now the wait ends only on
+  a question asked after the field had its whole time to take the focus.
+- `grants --revoke-all` dates its audit lines with the same clock as its revoke marks.
+- The docs say what the code does since 1.7.5: no button word (Buy, Delete, Send, Post, Sign out) holds an agent's own
+  touch or asks a person for it. Only `explore`'s and a repair's own moves are held, by their skip floor. The host's
+  dialog is for moments that need a person, such as unlocking the phone.
 
 ## 2.1.0 (2026-11-30), "the Picture Update"
 
