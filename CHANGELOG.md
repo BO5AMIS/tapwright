@@ -16,6 +16,9 @@ as before.
     removes its empty placeholders and records to the same name. A `NAME.<pid>.starting` file marks them while it
     connects.
   - The note about a frame list kept without its video says how to stop it: move or delete the file.
+  - A finished recording that can't take its name (on Windows, a file another program holds open) is kept whole and
+    the command says where, to save with `--recover`; before, the cleanup deleted it. A saved video whose frame list
+    can't take its name stays saved, and its list is left beside it.
 - The watchdog says an unplugged phone has gone after its grace of 60 s, not about 30 s later.
 - When the app in front stops answering while a session starts (the screen's size, or the session's settings), the
   next session waits for the runner's heartbeat first, as it already did after the session's own start went

@@ -1058,6 +1058,7 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
         print(f"tapwright record-video: can't make {path} ({e.strerror or e})", file=sys.stderr)
         return 1
     committed = False
+    closed = video_saved = False  # (2.1.3, review 213 L4) how far the finish got: a whole take is never deleted
     writer = sidecar = source = None
     previous: list[tuple[int, object]] = []
     undo_close = None
@@ -1153,7 +1154,9 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
             end_ms = max(end_ms, recorder.video_end)
             writer.close(end_ms)
             sidecar.close(ended, end_ms, writer.size, source.dropped)
+            closed = True
             writer.commit()
+            video_saved = True
             sidecar.commit()
             committed = True
             kept = getattr(writer, "kept_fragmented", None)
@@ -1161,7 +1164,14 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
                 print(f"tapwright record-video: {path} is kept as a fragmented MP4 (it couldn't be copied into a plain "
                       f"one: {kept}); it plays, but some players show no length or seek slowly", file=sys.stderr)
         except Exception as e:  # noqa: BLE001 - a file that can't be finished is deleted, never half-saved
-            print(f"tapwright record-video: couldn't finish the file ({_why(e)}); nothing was saved", file=sys.stderr)
+            if video_saved:  # (review 213 L4) the video is whole under its name: only its frame list is missing
+                print(f"tapwright record-video: {path} is saved, but its frame list couldn't be put under its name "
+                      f"({_why(e)}); it is left as {sidecar.part}", file=sys.stderr)
+            elif closed:  # the whole take is in its .part: kept, never deleted for a failed rename
+                print(f"tapwright record-video: couldn't put the take under its name ({_why(e)}); it is kept whole as "
+                      f"{writer.part}: run record-video --recover with the same --out to save it", file=sys.stderr)
+            else:
+                print(f"tapwright record-video: couldn't finish the file ({_why(e)}); nothing was saved", file=sys.stderr)
             return 1
         if failure is not None:
             print(f"tapwright record-video: stopped early ({_why(failure)}); what came before is saved", file=sys.stderr)
@@ -1180,11 +1190,13 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
         if source is not None:
             source.close()
         if not committed:
-            for part in (writer, sidecar):
-                if part is not None:
-                    part.abandon()
+            if not closed:  # (review 213 L4) once both files were finished, their .part files are the take: kept
+                for part in (writer, sidecar):
+                    if part is not None:
+                        part.abandon()
             for p in reserved:
-                _unlink(p)
+                if not (video_saved and p == path):  # a video already under its name is the take itself
+                    _unlink(p)
         _unlink(mark)
         if undo_close is not None:
             undo_close()

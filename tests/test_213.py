@@ -358,3 +358,54 @@ def test_a_live_starting_runs_mark_is_never_removed(tmp_path):
     mark = recordvideo.starting_name(out, os.getpid())
     mark.write_bytes(b"")
     assert recordvideo.starting(out) == (True, 0) and mark.exists()
+
+
+@needs_av_213
+def test_a_take_whose_rename_fails_is_kept_whole_for_recover(tmp_path, monkeypatch, capsys):
+    """REVIEW-213 L4: when the finished take couldn't take its name (a sharing violation on Windows), the cleanup deleted
+    its .part, the take's only copy. Once both files are finished, their .part files are the take: kept."""
+    import errno
+
+    from test_record_video import FakeSource, Now, jpeg, stream_bytes
+
+    from tapwright import recordvideo
+    from tapwright.recordvideo import StreamParser
+
+    def busy(self):
+        raise PermissionError(errno.EACCES, "The process cannot access the file because it is being used")
+
+    monkeypatch.setattr(recordvideo.Mp4Writer, "commit", busy)
+    out = tmp_path / "take.mp4"
+    items = StreamParser().feed(stream_bytes([(jpeg(), 1, 100), (jpeg((5, 5, 5)), 2, 300)]))
+    assert recordvideo.run(str(out), connect_fn=lambda: FakeSource(items), clock=Now(0), mono=Now(0.5)) == 1
+    err = capsys.readouterr().err
+    assert "kept whole" in err and "--recover" in err and "nothing was saved" not in err, err
+    parts = sorted(p.name for p in tmp_path.iterdir())
+    video_part = [p for p in tmp_path.iterdir() if p.name.endswith(".part") and ".frames." not in p.name]
+    assert len(video_part) == 1 and video_part[0].stat().st_size > 0, parts
+    assert not out.exists(), parts  # (the empty placeholder goes; recover reserves the name again)
+
+
+@needs_av_213
+def test_a_saved_video_whose_frame_list_cant_take_its_name_is_never_deleted(tmp_path, monkeypatch, capsys):
+    """REVIEW-213 L4: a frame list that failed its rename after the video was saved made the cleanup delete the saved
+    take.mp4. The video stays; the list stays in its .part, and the message says where."""
+    import errno
+
+    from test_record_video import FakeSource, Now, jpeg, read_back, stream_bytes
+
+    from tapwright import recordvideo
+    from tapwright.recordvideo import StreamParser
+
+    def busy(self):
+        raise PermissionError(errno.EACCES, "The process cannot access the file because it is being used")
+
+    monkeypatch.setattr(recordvideo.Sidecar, "commit", busy)
+    out = tmp_path / "take.mp4"
+    items = StreamParser().feed(stream_bytes([(jpeg(), 1, 100), (jpeg((5, 5, 5)), 2, 300)]))
+    assert recordvideo.run(str(out), connect_fn=lambda: FakeSource(items), clock=Now(0), mono=Now(0.5)) == 1
+    err = capsys.readouterr().err
+    assert f"{out} is saved" in err and "frame list" in err, err
+    assert len(read_back(out)[2]) == 2
+    lists = [x for x in tmp_path.iterdir() if x.name.startswith("take.frames.json") and x.name.endswith(".part")]
+    assert len(lists) == 1 and lists[0].stat().st_size > 0
