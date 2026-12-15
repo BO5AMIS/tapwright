@@ -1433,10 +1433,7 @@ class Session:
             # Asked before anything reads the app: once a read hangs behind a frozen app, nothing else gets an answer.
             locked = (await self.device.http("GET", f"/session/{sid}/wda/locked", timeout=LOCK_WAIT)).get("value")
         except ConnectionLost as e:
-            if "didn't answer" in str(e):
-                # (CodeRabbit, PR #34) the runner may still be busy with it, as with _call's: a session asked again on
-                # the same runner waits for its heartbeat first (_free_before_session), not queued behind this one
-                self.unanswered_at = time.monotonic()
+            self._unanswered(e)
             raise
         self.scale_by_runner = False
         try:
@@ -1445,6 +1442,7 @@ class Session:
                 size = (await self.device.http("GET", f"/session/{sid}/window/size", timeout=FIRST_READ_WAIT))["value"]
                 screen = (float(size["width"]), float(size["height"]))
         except ConnectionLost as e:
+            self._unanswered(e)  # (2.1.3) window/size reads the app: the read most likely to hang behind a frozen one
             raise await self._why_stuck(bool(locked), e) from e
         self.screen = screen
         # (review R200 H1) the phone may have turned while the line was down: upright is turn 0, and a landscape side
@@ -1454,8 +1452,12 @@ class Session:
         settings = dict(self.session_settings)
         if bounded:
             settings["twAXTimeout"] = AX_TIMEOUT  # a ceiling for every accessibility read besides the tree's budget
-        await self.device.http("POST", f"/session/{sid}/appium/settings", {"settings": settings},
-                               timeout=READ_CUT)  # (before sid is committed: no read can run without them)
+        try:
+            await self.device.http("POST", f"/session/{sid}/appium/settings", {"settings": settings},
+                                   timeout=READ_CUT)  # (before sid is committed: no read can run without them)
+        except ConnectionLost as e:
+            self._unanswered(e)
+            raise
         self.fast_tap = self.fast_drag = None  # a new session may be a new runner: ask again
         self.tw_version = 0
         if version is not None:  # the session-less route said it (the fork has answered both since route 1): kept
@@ -1563,6 +1565,13 @@ class Session:
         if source is None:
             return None, False
         return source, self.last_tier == "full" or _has_elements(source)
+
+    def _unanswered(self, e: ConnectionLost) -> None:
+        """(CodeRabbit, PR #34; 2.1.3 every question of a session's start) A question of the start that got no answer:
+        the runner may still be busy with it, as with _call's, so a session asked again on the same runner waits for its
+        heartbeat first (_free_before_session), not queued behind this one."""
+        if "didn't answer" in str(e):
+            self.unanswered_at = time.monotonic()
 
     async def _free_before_session(self) -> None:
         """(2.1.2) After a question to the runner got no answer (`unanswered_at`), the new session waits for the runner's
