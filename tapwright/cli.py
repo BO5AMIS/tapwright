@@ -1564,8 +1564,8 @@ def main() -> int:
         try:
             if a.policy:
                 print('Tapwright controls the whole phone: --apps and --dedicated restrict nothing (no call is refused and no screen is held back for them), so keep to the apps your user gave you. --policy only adds words to what explore, a repair and a bug check skip; --no-policy does nothing (all four are kept for compatibility).', file=sys.stderr)
-            # (its words still reach explore's and a repair's skip floor, which they only add to; no other call reads them:
-            # CodeRabbit, PR #20)
+            # (its words still reach explore's, a repair's and a bug check's skip floor, which they only add to; no other call
+            # reads them: CodeRabbit, PR #20; FLOOR_TOOLS)
             chosen = policies.load(a.policy) if a.policy else None
             ux_rules = uxcheck.load(a.ux_rules) if a.ux_rules else None
         except ValueError as e:
