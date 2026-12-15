@@ -8098,8 +8098,12 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         again answers as `wait` does, with the check a top touch left for this call (_check_again, CodeRabbit PR #34);
         else the refusal, said after the wait."""
         seconds = args["seconds"]
-        asked_at = self.control.clock()
+        asked_at, generation = self.control.clock(), self.control.generation
         await self.control.sleep(seconds)
+        if self.control.generation != generation:
+            # (CodeRabbit, PR #35) another agent acted during the sleep: the app in front may be its doing, so the check
+            # measured to the call's start must not open this agent's app again over it
+            self._recheck.pop(client_id, None)
         if isinstance(self.stuck, session_module.RunnerHeld):
             try:
                 answered = await self.control.read(lambda: self.session.held_answers(session_module.HIT_FREE_WAIT))
