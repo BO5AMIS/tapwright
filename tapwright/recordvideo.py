@@ -741,15 +741,16 @@ def starting_name(path: Path, pid: int) -> Path:
     return path.with_name(f"{path.name}.{pid}.starting")
 
 
-def starting(path: Path) -> bool:
-    """Is a run to `path` starting (starting_name, its process alive)? A dead run's mark is removed."""
+def starting(path: Path) -> tuple[bool, int]:
+    """Is a run to `path` starting (starting_name, its process alive)? And how many marks of runs killed while starting
+    were there (each removed)?"""
     from . import pidlock
     pattern = re.compile(re.escape(path.name) + r"\.(\d+)\.starting")
     try:
         names = os.listdir(path.parent)
     except OSError:
-        return False
-    going = False
+        return False, 0
+    going, dead = False, 0
     for name in names:
         m = pattern.fullmatch(name)
         if m is None:
@@ -759,7 +760,8 @@ def starting(path: Path) -> bool:
             going = True
         else:
             _unlink(path.parent / name)
-    return going
+            dead += 1
+    return going, dead
 
 
 def recover_leftovers(path: Path, tell: Callable[[str], None]) -> tuple[int, int, int, int]:
@@ -775,13 +777,19 @@ def recover_leftovers(path: Path, tell: Callable[[str], None]) -> tuple[int, int
         saved += done is True
         left += done is False
         emptied += done is None
-    if dead and not live and not starting(path):
+    going, killed_starting = starting(path)
+    if (dead or killed_starting) and not live and not going:
         for p in (path, sidecar_path(path)):
             try:
                 if p.stat().st_size == 0:
                     p.unlink()
             except OSError:
                 pass
+        if killed_starting and not dead:
+            # (2.1.3) a run killed while it connected: it had recorded nothing, only its empty placeholders were left
+            emptied += 1
+            tell(f"a recording to {path} was ended while it was starting: nothing to keep, so its empty files are "
+                 "removed")
     return saved, left, emptied, live
 
 

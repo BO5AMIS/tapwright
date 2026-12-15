@@ -358,7 +358,8 @@ It prints the file, its length and the number of frames. `tapwright serve` must 
   it is left where it is, and the command says so. A recording killed in its first second has written nothing yet
   (empty `.part` files): they are removed, and the command says there was nothing to keep. While a recording connects to the
   live view, before its `.part` files exist, an empty `demo.mp4.<pid>.starting` file marks `demo.mp4` as taken, so
-  another run's recovery never removes its empty placeholders; it goes once the recording has started. The command says all this on stderr when it starts.
+  another run's recovery never removes its empty placeholders; it goes once the recording has started. A recording
+  killed while it connected leaves only those empty files: the next recovery removes them, and says so. The command says all this on stderr when it starts.
 - Without PyAV the command stops with `pip install "tapwright[video]"` and records nothing (there is no fallback file).
 - Privacy: **a recording shows whatever is on the phone's screen**: notifications, other apps, anything. Record test
   data, and look at the file before you share it. Only Tapwright's own reads of Notification Center (the

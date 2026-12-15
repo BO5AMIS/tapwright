@@ -331,3 +331,30 @@ def test_the_daemons_watchdog_never_takes_a_fresh_channel_for_a_phone_found_gone
         assert [line for line in logged if line.startswith("Watchdog:")] == [watchdog.GONE_USB] and asked == []
         await finish(stop, task)
     asyncio.run(go())
+
+
+def test_a_run_killed_while_starting_leaves_only_what_the_next_recovery_removes(tmp_path, capsys):
+    """A run killed while it connected had made its mark and its empty placeholders, no .part: the next recovery removes
+    them (its pid is gone) and says so, instead of leaving a stale mark and names taken."""
+    from test_record_video_212 import DEAD_PID
+
+    from tapwright import recordvideo
+
+    out = tmp_path / "take.mp4"
+    out.write_bytes(b"")
+    recordvideo.sidecar_path(out).write_bytes(b"")
+    mark = recordvideo.starting_name(out, DEAD_PID)
+    mark.write_bytes(b"")
+    assert recordvideo.run(str(out), recover=True) == 0
+    err = capsys.readouterr().err
+    assert "ended while it was starting" in err, err
+    assert not mark.exists() and not out.exists() and not recordvideo.sidecar_path(out).exists()
+
+
+def test_a_live_starting_runs_mark_is_never_removed(tmp_path):
+    from tapwright import recordvideo
+
+    out = tmp_path / "take.mp4"
+    mark = recordvideo.starting_name(out, os.getpid())
+    mark.write_bytes(b"")
+    assert recordvideo.starting(out) == (True, 0) and mark.exists()
