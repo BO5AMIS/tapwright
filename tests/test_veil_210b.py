@@ -175,6 +175,9 @@ def test_F_a_banner_that_stays_past_the_carry_stays_cut_while_a_detector_sees_it
         s.clock_said = (session_module.BANNER_OVER, [8, 8, 384, 130])
         r = await d.run_tool("a", "look", NOSHOT)
         assert not leaked(r["text"]) and daemon_module.VEIL_TOP in r["text"]
+        # (2.1.3) the layer found a second ago: on Windows Python 3.10's monotonic clock (15.6 ms steps) the two looks
+        # could fall on one instant, and a renewal then looked like none
+        d.control.client("a").picture.veil_at -= 1.0
         first = d.control.client("a").picture.veil_at
         monkeypatch.setattr(daemon_module, "VEIL_CARRY", 0.0)  # (long after, still there)
         s.banner_answer = "slow"  # (the app would hold the runner: it is never asked)

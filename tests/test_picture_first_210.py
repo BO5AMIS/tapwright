@@ -294,7 +294,9 @@ def test_a_whole_late_read_is_used_by_the_next_call_while_the_picture_matches(qu
         s.bonus = BonusRead(LATE_XML, 300.0)
         d = make(s)
         stop, task = await started(d)
-        feeder = FrameFeeder(d.hub).start(then=b"A")
+        # (2.1.3) a frame every 20 ms, as a stream's: 4 ms apart, frames fell on one instant of Windows Python 3.10's
+        # monotonic clock (15.6 ms steps), their gap measured 0, and the screen was never proven the same
+        feeder = FrameFeeder(d.hub, every=0.02).start(then=b"A")
         await asyncio.sleep(0.05)
         await d.run_tool("a", "look", {"screenshot": False})
         await idle(d, s, lambda: d._late is not None)
@@ -317,7 +319,9 @@ def test_a_late_read_is_ignored_once_the_picture_changed(quick_bonus):
         s.bonus = BonusRead(LATE_XML, 300.0)
         d = make(s)
         stop, task = await started(d)
-        feeder = FrameFeeder(d.hub).start(then=b"A")
+        # (2.1.3) a frame every 20 ms, as a stream's: 4 ms apart, frames fell on one instant of Windows Python 3.10's
+        # monotonic clock (15.6 ms steps), their gap measured 0, and the screen was never proven the same
+        feeder = FrameFeeder(d.hub, every=0.02).start(then=b"A")
         await asyncio.sleep(0.05)
         await d.run_tool("a", "look", {"screenshot": False})
         await idle(d, s, lambda: d._late is not None)
@@ -477,7 +481,9 @@ def test_an_id_on_a_picture_answer_with_a_late_read_is_found_in_it(quick_bonus):
         s.bonus = BonusRead(LATE_XML, 300.0)
         d = make(s)
         stop, task = await started(d)
-        feeder = FrameFeeder(d.hub).start(then=b"A")
+        # (2.1.3) a frame every 20 ms, as a stream's: 4 ms apart, frames fell on one instant of Windows Python 3.10's
+        # monotonic clock (15.6 ms steps), their gap measured 0, and the screen was never proven the same
+        feeder = FrameFeeder(d.hub, every=0.02).start(then=b"A")
         await asyncio.sleep(0.05)
         await d.run_tool("a", "look", {"screenshot": False})
         await idle(d, s, lambda: d._late is not None)
