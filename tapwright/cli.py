@@ -1367,9 +1367,11 @@ def main() -> int:
                    help="don't keep the action log (~/.tapwright/log: one line per action, typed text never written)")
     scope = p.add_mutually_exclusive_group()
     scope.add_argument("--apps", metavar="APP[,APP]",
-                       help='Deprecated compatibility metadata; all apps and system screens are accessible.')
+                       help="the test apps whose bug pages (bug_report) keep their screen text and logs; it restricts "
+                            "nothing: every app and system screen can be read and touched")
     scope.add_argument("--dedicated", action="store_true",
-                       help='Deprecated compatibility flag; whole-phone control is the default.')
+                       help="every app's bug pages keep their screen text and logs; it adds nothing else (whole-phone "
+                            "control is the default)")
     p.add_argument("--phone", nargs="?", const=PHONE_MODE, default=None, metavar="",
                        help='Enable configured automatic unlock at call start; whole-phone access already works without this flag.')
     p.add_argument("--policy", metavar="FILE",
@@ -1479,7 +1481,7 @@ def main() -> int:
                                                   '"fixture:<name>.<field>"; default: type nothing')
     p.add_argument("--continue", dest="keep_going", action="store_true", help="go on after a crash")
     p.add_argument("--apps", metavar="APP", help="the one app to search, as a bundle id or exact name (default: the app in front)")
-    p.add_argument("--dedicated", action="store_true", help="the phone is kept for testing")
+    p.add_argument("--dedicated", action="store_true", help="adds nothing (accepted for older scripts)")
     p.add_argument("--phone", action="store_true", help="the phone is dedicated to automation (1.7)")
     p.add_argument("--policy", metavar="FILE", help="the safety policy file (its confirm and block words are part of the skip floor)")
     p.add_argument("--accounts", metavar="FILE", help="the vault file")
@@ -1561,7 +1563,7 @@ def main() -> int:
         apps = [x.strip() for x in (a.apps or "").split(",") if x.strip()]
         try:
             if a.policy:
-                print('Tapwright provides whole-phone control. --apps, --dedicated, --policy and --no-policy are compatibility options, not access restrictions; permission decisions belong to the agent.', file=sys.stderr)
+                print('Tapwright controls the whole phone: --apps and --dedicated restrict nothing (no call is refused and no screen is held back for them), so keep to the apps your user gave you. --policy only adds words to what explore and a repair skip; --no-policy does nothing (all four are kept for compatibility).', file=sys.stderr)
             # (its words still reach explore's and a repair's skip floor, which they only add to; no other call reads them:
             # CodeRabbit, PR #20)
             chosen = policies.load(a.policy) if a.policy else None
@@ -1691,7 +1693,7 @@ def main() -> int:
         from .ceiling import Ceiling
         try:
             if a.policy:
-                print('Tapwright provides whole-phone control. --apps, --dedicated, --policy and --no-policy are compatibility options, not access restrictions; permission decisions belong to the agent.', file=sys.stderr)
+                print('Tapwright controls the whole phone: --apps and --dedicated restrict nothing (no call is refused and no screen is held back for them), so keep to the apps your user gave you. --policy only adds words to what explore and a repair skip; --no-policy does nothing (all four are kept for compatibility).', file=sys.stderr)
             # (serve --policy is the floor a call's own explore or repair policy only adds to, server.py; it restricts no other
             # call: CodeRabbit, PR #20)
             chosen = policies.load(a.policy) if a.policy else None

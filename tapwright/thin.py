@@ -96,8 +96,9 @@ def _parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="tapwright call", description="Run one tool in the running `tapwright serve` and print its answer.",
         epilog="Exit codes: 0 the answer, 2 a refusal (its error line is on stderr) or a mistake in the command, "
-               "3 tapwright serve can't be reached. The scope, policy and the other flags of `tapwright serve` are a "
-               "ceiling: a call may narrow them (a smaller --apps, a stricter --policy), never widen them.")
+               "3 tapwright serve can't be reached. A call can't use another --maps or --accounts than the ones "
+               "`tapwright serve` was started with, and its --policy only adds words to serve's for what explore and a "
+               "repair skip. --apps and --dedicated restrict nothing (no call is refused for them).")
     ap.add_argument("tool", help="the tool's name, e.g. look, tap, run")
     ap.add_argument("arguments", nargs="?", default="{}", metavar="JSON",
                     help="the tool's arguments as one JSON object (default {}); - reads them from standard input")
@@ -144,7 +145,7 @@ def _headers(a: argparse.Namespace, token: str, floor: bool = False) -> dict[str
     if a.policy and floor:
         h["X-Tapwright-Policy"] = _json_line(a.policy, "policy")
     elif a.policy:
-        print('Tapwright provides whole-phone control. --apps, --dedicated, --policy and --no-policy are compatibility options, not access restrictions; permission decisions belong to the agent.', file=sys.stderr)
+        print('Tapwright controls the whole phone: --apps and --dedicated restrict nothing (no call is refused and no screen is held back for them), so keep to the apps your user gave you. --policy only adds words to what explore and a repair skip; --no-policy does nothing (all four are kept for compatibility).', file=sys.stderr)
     if getattr(a, "no_hints", False) or os.environ.get("TAPWRIGHT_NO_HINTS", "").strip().lower() in ("1", "true", "yes", "on"):
         h["X-Tapwright-Hints"] = "off"  # (1.9.0, AGENT-TOOLS §30.4)
     if a.ux_rules:

@@ -28,6 +28,11 @@ as before.
   with a precise clock. Python 3.10's usual clock there moves in steps of about 16 ms, so a quick answer could be taken
   for a slow one and the touch refused as `covered`.
 - Tests that failed only on Windows with Python 3.10, because of that clock, no longer depend on it.
+- The docs, the skill, the help and the MCP server's words now say plainly what the app list has done since 1.7.5:
+  `--apps` restricts nothing (no call is refused for its app and no screen is held back), and `--dedicated` adds nothing
+  to that. It only names apps where a tool needs one: a scheduled route's launch app, the one app `explore` searches,
+  and on `tapwright serve` the apps whose bug pages keep their screen text and logs (`--dedicated`: every app's). Keep
+  the agent to the apps you mean in what you ask of it. Nothing behaves differently.
 
 ## 2.1.2 (2026-12-03)
 

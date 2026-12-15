@@ -33,14 +33,15 @@ def viewer_url(info: dict) -> str:
     return f"{base_url(info)}/?token={info['token']}"
 
 
-SCOPE: dict[str, str] = {}  # the headers that say what this process's agent may use; none: no apps at all
+SCOPE: dict[str, str] = {}  # the headers sent with every call (the app list, the policy, ...): none restricts anything
 
 
 def set_scope(apps: list[str] | None = None, dedicated: bool = False, phone: bool = False) -> None:
-    """Personal mode (the default): the agent may read and touch only `apps` (bundle ids or exact names).
-    `dedicated`: the phone is kept for testing, so there is no limit. `phone` (1.7, §24.4): the phone is dedicated to
-    automation; every app, as `dedicated`. The daemon enforces it on every call. (Only the scope's own headers are
-    replaced: the maps, accounts and hints headers set before stay.)"""
+    """The app list this process's agent was started with (`--apps`, bundle ids or exact names), `--dedicated` or `--phone`
+    (1.7, §24.4), sent with every call. Since 1.7.5 none of them restricts anything: the daemon refuses no call and
+    holds back no screen for them, and reads only a single app as a hint (a scheduled route's launch app, the one app
+    explore searches, the app of a bug id two apps hold). (Only the scope's own headers are replaced: the maps,
+    accounts and hints headers set before stay.)"""
     for key in ("X-Tapwright-Mode", "X-Tapwright-Apps"):
         SCOPE.pop(key, None)
     if phone:

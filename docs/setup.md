@@ -83,7 +83,7 @@ tapwright install --client claude      # or --client codex, --client cursor
 - Cursor: it edits `mcpServers.tapwright` in `~/.cursor/mcp.json` (`.cursor/mcp.json` with
   `--project DIR`).
 - Run it again to update the integration; it never adds a second entry.
-- Whole-phone access is the default in 1.7.5. No app list or dedicated mode is required. Legacy app/policy options do not restrict calls; see [migration](agent-directed-control.md).
+- Whole-phone access is the default in 1.7.5. No app list or dedicated mode is required. The app list (`--apps`) restricts nothing: no call is refused for its app and no screen is held back, and `--dedicated` adds nothing to that; keep the agent to the apps you mean in what you ask of it. See [migration](agent-directed-control.md).
 
 ### Driving fast: the options
 
