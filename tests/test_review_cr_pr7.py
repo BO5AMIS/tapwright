@@ -2,7 +2,7 @@
 import asyncio
 
 import pytest
-from fakes import DescribingSession, button, el
+from fakes import DescribingSession, button
 
 from tapwright import journey, session as session_module, store, uxcheck
 from tapwright.control import Refused
@@ -61,7 +61,13 @@ def test_ux_check_checks_nothing_of_an_app_that_was_in_front_for_the_read_and_le
             return await real_read(view)
         d._silent_read = silent_read
         checking = asyncio.ensure_future(d.run_tool("a", "ux_check", {}, scope=Scope((APP,))))
-        await in_turn.wait()
+        # (CodeRabbit, PR #35) ux_check ending before its read would leave the event unset for good: whichever comes
+        # first is waited for, and a check that ended without reading fails the test with what it ended with
+        turned = asyncio.ensure_future(in_turn.wait())
+        await asyncio.wait((turned, checking), return_when=asyncio.FIRST_COMPLETED)
+        if not in_turn.is_set():
+            turned.cancel()
+            pytest.fail(f"ux_check ended before its read of the screen: {checking.exception() or checking.result()!r}")
         other = asyncio.ensure_future(d.control.agent(to_theirs))
         try:
             await checking
