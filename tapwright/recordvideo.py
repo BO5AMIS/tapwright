@@ -85,7 +85,8 @@ MUX_OPTIONS = {"movflags": "frag_keyframe+delay_moov+default_base_moof", "frag_d
                "flush_packets": "1"}
 # (CodeRabbit, PR #34) ms a still screen's picture waits before it is encoded again: the newest packet is held until the
 # next one comes and a fragment closes only when a later packet arrives, so without new packets a kill lost everything
-# since the last picture. Encoded again each second, a kill on a still screen loses about two seconds at most.
+# since the last picture. (2.1.3, review 212 L3) The repeat's packet is muxed at once (Mp4Writer._send_held), which
+# closes the fragment before it: a kill on a still screen loses about the last second at most.
 STILL_REPEAT_MS = 1000
 STOP_SIGNALS = ("SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP")  # each only asks the loop to stop
 CLOSE_GRACE = 4.5  # s: Windows ends a process 5 s after its console is closed; the file is finished before that
@@ -283,7 +284,7 @@ def part_name(path: Path) -> Path:
 class Mp4Writer:
     """H.264 in a fragmented MP4 with PyAV (MUX_OPTIONS: a kill leaves a file that plays up to the last whole fragment).
     The size is the first picture's (cut to even numbers); a later picture of another size (a rotation) is fitted into
-    it. Written to a `.part` file; `commit()` renames it."""
+    it. Written to a `.part` file; `commit()` copies it into a plain MP4 under the final name."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -295,6 +296,8 @@ class Mp4Writer:
         self.encoder: str | None = None
         self._held = None  # the newest packet: its duration is known only when the next one (or the end) comes
         self._picture: Image.Image | None = None  # the newest picture, at the video's size (repeat encodes it again)
+        self.kept_fragmented: str | None = None  # (2.1.3) why commit kept the fragmented file as the take, if it did
+        self.end_ms: int | None = None  # (2.1.3) where close said the video ends: the copy's last picture lasts until it
 
     def _open_with(self, name: str, size: tuple[int, int]) -> None:
         """One encoder, opened here with the file's own options. Raises when it can't be used for a file."""
@@ -346,7 +349,23 @@ class Mp4Writer:
         if self.container is None or self._picture is None or (self.last_pts is not None and video_ms <= self.last_pts):
             return False
         self._encode(self._picture, video_ms)
+        self._send_held()
         return True
+
+    def _send_held(self) -> None:
+        """(2.1.3, review 212 L3) A still screen's repeat is muxed at once instead of held, with a provisional duration
+        (STILL_REPEAT_MS, when the next repeat comes if the screen stays still): it comes a second or more after the
+        fragment before it began, so muxing it closes that fragment, which goes to the disk. Held, it closed the fragment
+        only at the next repeat, and a kill lost about two seconds. The provisional duration is the last picture's length
+        only in a `.part` a kill leaves: each fragment says where it starts, so the next picture is at its own time, and
+        the finished copy takes each picture's length from the next one's time and the last one's from `end_ms`
+        (remux)."""
+        held, self._held = self._held, None
+        if held is None:
+            return
+        if held.time_base:
+            held.duration = max(1, int(STILL_REPEAT_MS / 1000 / held.time_base))
+        self.container.mux(held)
 
     def _encode(self, picture: Image.Image, video_ms: int) -> None:
         import av
@@ -371,6 +390,7 @@ class Mp4Writer:
         """Finish the file: the last picture lasts until `end_ms` on the video's clock."""
         if self.container is None:
             return
+        self.end_ms = end_ms
         try:
             self._mux(self.stream.encode(None))
             if self._held is not None:
@@ -384,7 +404,20 @@ class Mp4Writer:
             container.close()
 
     def commit(self) -> None:
-        os.replace(self.part, self.path)
+        """The finished take under its name. (2.1.3, review 212 L2) As a plain MP4: the fragments copied by stream copy
+        (no encoding again) into one file whose index, with the length, is at its start (`+faststart`), so every player
+        shows the length and seeks well; the fragmented form is only for the `.part` a kill may leave. When the copy
+        fails the fragmented file is the take (it plays) and `kept_fragmented` says why: the take is never lost for it."""
+        plain = plain_name(self.part)
+        try:
+            remux(self.part, plain, self.end_ms)
+            os.replace(plain, self.path)
+        except Exception as e:  # noqa: BLE001 - any failure of the copy: the fragmented file is kept
+            _unlink(plain)
+            self.kept_fragmented = _why(e)
+            os.replace(self.part, self.path)
+            return
+        _unlink(self.part)
 
     def abandon(self) -> None:
         if self.container is not None:
@@ -397,6 +430,36 @@ class Mp4Writer:
             self.part.unlink()
         except OSError:
             pass
+
+
+def plain_name(part: Path) -> Path:
+    """(2.1.3) Where a finished `.part` is copied into a plain MP4 before it takes the final name."""
+    return part.with_name(part.name + ".plain")
+
+
+def remux(src: Path, dst: Path, end_ms: int | None = None) -> None:
+    """(2.1.3) `src`'s video copied into `dst` as a plain MP4 with its index first (`+faststart`): the packets as they
+    are, with their times, so the pictures and where they are in the video don't change. Each picture lasts until the
+    next one's time; the last one until `end_ms` (ms on the video's clock), when given and after it (a still screen's
+    last repeat was muxed with a provisional duration, Mp4Writer._send_held)."""
+    import av
+    with av.open(str(src)) as given:
+        stream = given.streams.video[0]
+        with av.open(str(dst), "w", format="mp4", options={"movflags": "+faststart"}) as out:
+            copy = out.add_stream_from_template(stream)
+            last = None
+            for packet in given.demux(stream):
+                if packet.dts is None:
+                    continue  # (the demuxer's empty packet at the end)
+                if last is not None:
+                    out.mux(last)
+                packet.stream = copy
+                last = packet
+            if last is not None:
+                tb = last.time_base
+                if end_ms is not None and tb and last.pts is not None and Fraction(end_ms, 1000) > last.pts * tb:
+                    last.duration = max(1, round((Fraction(end_ms, 1000) - last.pts * tb) / tb))
+                out.mux(last)
 
 
 def sidecar_path(out: Path) -> Path:
@@ -603,7 +666,7 @@ def _save_leftover(path: Path, lo: Leftover, tell: Callable[[str], None]) -> boo
         # (CodeRabbit, PR #34) frames with no video: the video was saved by an earlier recovery that couldn't write the
         # frame list (it said where this is), or the run was killed between the two. The only list of those frames
         tell(f"{lo.frames} is the frame list of a recording whose video isn't next to it (saved already as "
-             f"{path.stem}.recovered*.mp4, or never written): it is left as it is")
+             f"{path.stem}.recovered*.mp4, or never written): it is left as it is; move or delete it to stop this note")
         return False
     found = mp4_fragments(lo.video) if lo.video is not None else (0, 0)
     if found is None:
@@ -672,24 +735,61 @@ def _save_leftover(path: Path, lo: Leftover, tell: Callable[[str], None]) -> boo
     return True
 
 
+def starting_name(path: Path, pid: int) -> Path:
+    """(2.1.3, review 212 L5) The mark of a run to `path` that has made its placeholders but has no `.part` yet (it is
+    still connecting): `NAME.<pid>.starting`."""
+    return path.with_name(f"{path.name}.{pid}.starting")
+
+
+def starting(path: Path) -> tuple[bool, int]:
+    """Is a run to `path` starting (starting_name, its process alive)? And how many marks of runs killed while starting
+    were there (each removed)?"""
+    from . import pidlock
+    pattern = re.compile(re.escape(path.name) + r"\.(\d+)\.starting")
+    try:
+        names = os.listdir(path.parent)
+    except OSError:
+        return False, 0
+    going, dead = False, 0
+    for name in names:
+        m = pattern.fullmatch(name)
+        if m is None:
+            continue
+        pid = int(m.group(1))
+        if pid == os.getpid() or pidlock.process_alive(pid):
+            going = True
+        else:
+            _unlink(path.parent / name)
+            dead += 1
+    return going, dead
+
+
 def recover_leftovers(path: Path, tell: Callable[[str], None]) -> tuple[int, int, int, int]:
     """Save the killed runs' files next to `path` (_save_leftover). Their empty placeholders, `path` and its frame list,
-    go too, unless a run to `path` is still going. Returns (saved, left as they were, removed with nothing to keep, runs
-    still going)."""
+    go too, unless a run to `path` is still going, or (2.1.3, review 212 L5) starting: those are its placeholders.
+    Returns (saved, left as they were, removed with nothing to keep, runs still going)."""
     dead, live = leftovers(path)
     saved = left = emptied = 0
     for lo in dead:
+        if lo.video is not None:
+            _unlink(plain_name(lo.video))  # (2.1.3) a copy a kill cut short: its .part is whole and saved below
         done = _save_leftover(path, lo, tell)
         saved += done is True
         left += done is False
         emptied += done is None
-    if dead and not live:
+    going, killed_starting = starting(path)
+    if (dead or killed_starting) and not live and not going:
         for p in (path, sidecar_path(path)):
             try:
                 if p.stat().st_size == 0:
                     p.unlink()
             except OSError:
                 pass
+        if killed_starting and not dead:
+            # (2.1.3) a run killed while it connected: it had recorded nothing, only its empty placeholders were left
+            emptied += 1
+            tell(f"a recording to {path} was ended while it was starting: nothing to keep, so its empty files are "
+                 "removed")
     return saved, left, emptied, live
 
 
@@ -941,16 +1041,24 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
         print(NEED_PYAV, file=sys.stderr)
         return 2
     side = sidecar_path(path)
+    mark = starting_name(path, os.getpid())
     try:
+        # (2.1.3, review 212 L5) the mark first: until this run's .part files exist, it tells another run's recovery
+        # that the placeholders are this run's, not a killed run's
+        path.parent.mkdir(parents=True, exist_ok=True)
+        mark.touch()
         reserved = _reserve(path, side)
     except FileExistsError:
+        _unlink(mark)
         print(f"tapwright record-video: {path} (or its frame list) was just made by another run: choose another name",
               file=sys.stderr)
         return 2
     except OSError as e:
+        _unlink(mark)
         print(f"tapwright record-video: can't make {path} ({e.strerror or e})", file=sys.stderr)
         return 1
     committed = False
+    closed = video_saved = False  # (2.1.3, review 213 L4) how far the finish got: a whole take is never deleted
     writer = sidecar = source = None
     previous: list[tuple[int, object]] = []
     undo_close = None
@@ -970,6 +1078,7 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
         try:
             writer = writer_factory(path)
             sidecar = Sidecar(side, path.name, started)
+            _unlink(mark)  # (its frames .part shows the run is going now)
         except OSError as e:
             print(f"tapwright record-video: can't start the files ({_why(e)}); nothing was saved", file=sys.stderr)
             return 1
@@ -983,7 +1092,7 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
         tell(stop_words(os.getpid(), bool(seconds), sys.platform == "win32")
              + ". A background shell with a time limit (an agent's "
              "command, a CI step) may end it first: give that limit more than --seconds, or run it in a terminal of its "
-             f"own. If it is ended anyway, what it recorded up to about the last second (two on a still screen) stays in {path.name}.<id>.part: "
+             f"own. If it is ended anyway, what it recorded up to about the last second stays in {path.name}.<id>.part: "
              f"`tapwright record-video --out {path} --recover` (or the next recording to {path.name}) saves it as "
              f"{recovered_name(path).name}.")
         first_note = mono() + NO_FRAME_NOTE
@@ -1045,11 +1154,24 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
             end_ms = max(end_ms, recorder.video_end)
             writer.close(end_ms)
             sidecar.close(ended, end_ms, writer.size, source.dropped)
+            closed = True
             writer.commit()
+            video_saved = True
             sidecar.commit()
             committed = True
+            kept = getattr(writer, "kept_fragmented", None)
+            if kept is not None:
+                print(f"tapwright record-video: {path} is kept as a fragmented MP4 (it couldn't be copied into a plain "
+                      f"one: {kept}); it plays, but some players show no length or seek slowly", file=sys.stderr)
         except Exception as e:  # noqa: BLE001 - a file that can't be finished is deleted, never half-saved
-            print(f"tapwright record-video: couldn't finish the file ({_why(e)}); nothing was saved", file=sys.stderr)
+            if video_saved:  # (review 213 L4) the video is whole under its name: only its frame list is missing
+                print(f"tapwright record-video: {path} is saved, but its frame list couldn't be put under its name "
+                      f"({_why(e)}); it is left as {sidecar.part}", file=sys.stderr)
+            elif closed:  # the whole take is in its .part: kept, never deleted for a failed rename
+                print(f"tapwright record-video: couldn't put the take under its name ({_why(e)}); it is kept whole as "
+                      f"{writer.part}: run record-video --recover with the same --out to save it", file=sys.stderr)
+            else:
+                print(f"tapwright record-video: couldn't finish the file ({_why(e)}); nothing was saved", file=sys.stderr)
             return 1
         if failure is not None:
             print(f"tapwright record-video: stopped early ({_why(failure)}); what came before is saved", file=sys.stderr)
@@ -1068,11 +1190,14 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
         if source is not None:
             source.close()
         if not committed:
-            for part in (writer, sidecar):
-                if part is not None:
-                    part.abandon()
+            if not closed:  # (review 213 L4) once both files were finished, their .part files are the take: kept
+                for part in (writer, sidecar):
+                    if part is not None:
+                        part.abandon()
             for p in reserved:
-                _unlink(p)
+                if not (video_saved and p == path):  # a video already under its name is the take itself
+                    _unlink(p)
+        _unlink(mark)
         if undo_close is not None:
             undo_close()
         finished.set()  # (a console that is closing may end the process now)

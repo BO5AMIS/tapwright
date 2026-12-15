@@ -1433,10 +1433,7 @@ class Session:
             # Asked before anything reads the app: once a read hangs behind a frozen app, nothing else gets an answer.
             locked = (await self.device.http("GET", f"/session/{sid}/wda/locked", timeout=LOCK_WAIT)).get("value")
         except ConnectionLost as e:
-            if "didn't answer" in str(e):
-                # (CodeRabbit, PR #34) the runner may still be busy with it, as with _call's: a session asked again on
-                # the same runner waits for its heartbeat first (_free_before_session), not queued behind this one
-                self.unanswered_at = time.monotonic()
+            self._unanswered(e)
             raise
         self.scale_by_runner = False
         try:
@@ -1445,6 +1442,7 @@ class Session:
                 size = (await self.device.http("GET", f"/session/{sid}/window/size", timeout=FIRST_READ_WAIT))["value"]
                 screen = (float(size["width"]), float(size["height"]))
         except ConnectionLost as e:
+            self._unanswered(e)  # (2.1.3) window/size reads the app: the read most likely to hang behind a frozen one
             raise await self._why_stuck(bool(locked), e) from e
         self.screen = screen
         # (review R200 H1) the phone may have turned while the line was down: upright is turn 0, and a landscape side
@@ -1454,8 +1452,12 @@ class Session:
         settings = dict(self.session_settings)
         if bounded:
             settings["twAXTimeout"] = AX_TIMEOUT  # a ceiling for every accessibility read besides the tree's budget
-        await self.device.http("POST", f"/session/{sid}/appium/settings", {"settings": settings},
-                               timeout=READ_CUT)  # (before sid is committed: no read can run without them)
+        try:
+            await self.device.http("POST", f"/session/{sid}/appium/settings", {"settings": settings},
+                                   timeout=READ_CUT)  # (before sid is committed: no read can run without them)
+        except ConnectionLost as e:
+            self._unanswered(e)
+            raise
         self.fast_tap = self.fast_drag = None  # a new session may be a new runner: ask again
         self.tw_version = 0
         if version is not None:  # the session-less route said it (the fork has answered both since route 1): kept
@@ -1563,6 +1565,13 @@ class Session:
         if source is None:
             return None, False
         return source, self.last_tier == "full" or _has_elements(source)
+
+    def _unanswered(self, e: ConnectionLost) -> None:
+        """(CodeRabbit, PR #34; 2.1.3 every question of a session's start) A question of the start that got no answer:
+        the runner may still be busy with it, as with _call's, so a session asked again on the same runner waits for its
+        heartbeat first (_free_before_session), not queued behind this one."""
+        if "didn't answer" in str(e):
+            self.unanswered_at = time.monotonic()
 
     async def _free_before_session(self) -> None:
         """(2.1.2) After a question to the runner got no answer (`unanswered_at`), the new session waits for the runner's
@@ -3129,7 +3138,9 @@ class Session:
         the caller judges its time against the clock's own round trip, review RK H1; round N: its answer is the phone's
         own time of the lookup, in seconds, from runner 16, else None: phone_time); "unasked" (no such route);
         "error" (another refusal); "silent" (no answer in time: the quiet is set, review RH M1); "quiet" (none sent:
-        HIT_QUIET after a silence, or too little time left)."""
+        HIT_QUIET after a silence, or too little time left). (2.1.3) The seconds are measured with time.perf_counter: on
+        Windows, Python 3.10's monotonic clock moves in 15.6 ms steps, about a tenth of HIT_WITNESS_PROMPT, and a prompt
+        answer could be measured as a slow one."""
         quiet = getattr(self, "_hit_quiet_until", 0.0) - time.monotonic()
         if quiet > 0:
             trace.note("banner_quiet", round(quiet, 1))  # (a hit question got no answer: none is sent)
@@ -3137,7 +3148,7 @@ class Session:
         left = min(HIT_BANNER_WAIT, deadline - time.monotonic()) if wait is None else wait
         if wait is None and left < HIT_TRY_MIN:
             return "quiet", None, 0.0  # (too little of the call's deadline left: not asked)
-        began = time.monotonic()
+        began = time.perf_counter()
         try:
             answer = await asyncio.wait_for(
                 self._call("GET", f"{HIT_PATH}?x={xy[0]:.2f}&y={xy[1]:.2f}", timeout=left, again=False, once=True),
@@ -3148,24 +3159,24 @@ class Session:
             if sets_quiet:  # (round O, review RN-L3: not after a held state's clock question)
                 self._hit_quiet_until = time.monotonic() + HIT_QUIET
             trace.note("banner_silent", {**where, "asked": [round(xy[0]), round(xy[1])]})
-            return "silent", None, time.monotonic() - began
+            return "silent", None, time.perf_counter() - began
         except DeviceError as e:
             said = str(e).lower()
             if HIT_NOTHING in said:
                 phone = phone_time(said, self.tw_version)
                 if phone is not None:
                     trace.note("hit_phone", {**where, **phone_words(str(e))})  # (round O: the whole and the error too)
-                return "nothing", phone, time.monotonic() - began
+                return "nothing", phone, time.perf_counter() - began
             return ("unasked" if "unknown command" in said or "unknown method" in said else "error"), None, \
-                time.monotonic() - began
+                time.perf_counter() - began
         except Exception:  # noqa: BLE001 - no answer in time (or the wait failed): the runner may be on it still
             if sets_quiet:
                 self._hit_quiet_until = time.monotonic() + HIT_QUIET
             trace.note("banner_silent", {**where, "asked": [round(xy[0]), round(xy[1])]})
-            return "silent", None, time.monotonic() - began
+            return "silent", None, time.perf_counter() - began
         if xy == HIT_WITNESS:
             self._clock_real_at = time.monotonic()  # (round S: the clock answered: the runner wasn't held then)
-        return "answer", answer, time.monotonic() - began
+        return "answer", answer, time.perf_counter() - began
 
     def _witness_of(self, answer: object, where: dict) -> "tuple[str | None, list | None]":
         """(round K) What the status bar's clock says: (BANNER_OVER, frame) for a banner there by _banner_of's rule, a

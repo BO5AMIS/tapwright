@@ -103,7 +103,7 @@ For a manual Claude Code registration:
 claude mcp add tapwright -- tapwright mcp
 ```
 
-Tapwright 1.7.5 provides whole-phone control by default. Apps, Home, Settings, system alerts and cross-app workflows are available. Permission judgment belongs to the agent and the user's instructions. Existing `--apps`, `--dedicated`, `--policy` and `--no-policy` options are compatibility inputs, not access restrictions. See the [1.7.5 migration contract](docs/agent-directed-control.md).
+Tapwright 1.7.5 provides whole-phone control by default. Apps, Home, Settings, system alerts and cross-app workflows are available. Permission judgment belongs to the agent and the user's instructions. The app list (`--apps`) restricts nothing: no call is refused for its app and no screen is held back, and `--dedicated` adds nothing to that. It only names apps where a tool needs one: a scheduled route's launch app, the one app `explore` searches, which app's bug `bug_report` means when two apps keep the same bug id, and (on `tapwright serve`) the apps whose bug pages keep their screen text and logs (`--dedicated`: every app's). Keep to the apps your user gave you yourself. `--policy` restricts none of your actions either: its words only add to what `explore`, a repair and a bug check skip. See the [1.7.5 migration contract](docs/agent-directed-control.md).
 
 Other MCP clients: register `tapwright mcp` (stdio). Then ask, for example: *"Open MyApp
 on my phone, sign up with a test email, and tell me if anything looks broken."*
@@ -233,7 +233,7 @@ tapwright view      # opens the live view in your browser
 
 To keep real-time footage of the live view: `tapwright record-video --out demo.mp4 [--seconds N] [--fps N]` writes an
 H.264 MP4 (`pip install "tapwright[video]"`) and `demo.frames.json`, each frame's capture time on the action log's
-clock. A recording that is killed keeps all but about its last second, two on a still screen (`--recover`). A recording shows whatever is on
+clock. A recording that is killed keeps all but about its last second (`--recover`). A recording shows whatever is on
 the phone's screen, so record test data
 ([docs/setup.md](docs/setup.md#recording-the-live-view-as-a-video)).
 

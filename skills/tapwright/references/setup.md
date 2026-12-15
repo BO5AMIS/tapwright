@@ -64,7 +64,7 @@ The server is a stdio command:
 tapwright mcp
 ```
 
-- Whole-phone control is the default in 1.7.5. Legacy --apps/--dedicated/--policy/--no-policy flags are not access restrictions. Permission judgment belongs to the agent. --phone retains its separate configured automatic-unlock behavior.
+- Whole-phone control is the default in 1.7.5. The app list (`--apps`) restricts nothing: no call is refused for its app and no screen is held back, and `--dedicated` adds nothing to that. It only names apps where a tool needs one: a scheduled route's launch app, the one app `explore` searches, which app's bug `bug_report` means when two apps keep the same bug id, and (on `tapwright serve`) the apps whose bug pages keep their screen text and logs (`--dedicated`: every app's). Keep to the apps your user gave you yourself. `--policy` restricts none of your actions either: its words only add to what `explore`, a repair and a bug check skip. Permission judgment belongs to the agent. --phone retains its separate configured automatic-unlock behavior.
 
 **Claude Code**
 

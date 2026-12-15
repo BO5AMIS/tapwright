@@ -64,7 +64,9 @@ def test_l6_back_doesnt_take_the_button_from_a_cut_answer():
         d = make()
         stop, task = await started(d)
         d.hub.publish(b"A")
-        feeder = FrameFeeder(d.hub).start(frames=[b"B"], then=b"C")
+        # (2.1.3) the screen changes with the touch (the edge swipe), never on the feeder's timer: on Windows Python 3.10
+        # the change could come before back's mark, and back then found nothing changed
+        feeder = FrameFeeder(d.hub).start(then=b"B").change_on_touch(d.session, b"C")
         d.session.screen = UPRIGHT
         d.session.tier = "shallow"  # (the agent's own look was cut short: its list can't prove one back control)
         d.session.tree = SEARCH

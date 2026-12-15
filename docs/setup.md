@@ -83,7 +83,7 @@ tapwright install --client claude      # or --client codex, --client cursor
 - Cursor: it edits `mcpServers.tapwright` in `~/.cursor/mcp.json` (`.cursor/mcp.json` with
   `--project DIR`).
 - Run it again to update the integration; it never adds a second entry.
-- Whole-phone access is the default in 1.7.5. No app list or dedicated mode is required. Legacy app/policy options do not restrict calls; see [migration](agent-directed-control.md).
+- Whole-phone access is the default in 1.7.5. No app list or dedicated mode is required. The app list (`--apps`) restricts nothing: no call is refused for its app and no screen is held back, and `--dedicated` adds nothing to that; keep the agent to the apps you mean in what you ask of it. See [migration](agent-directed-control.md).
 
 ### Driving fast: the options
 
@@ -340,20 +340,29 @@ It prints the file, its length and the number of frames. `tapwright serve` must 
 - Ctrl+C is safe at any moment: the command finishes the file, with the frames still waiting. So are SIGTERM and
   SIGHUP on macOS and Linux, and Ctrl+Break and closing its console window on Windows. On Windows another program stops
   it cleanly only with Ctrl+Break sent to its process group (start it in a group of its own); a SIGINT or SIGTERM sent
-  with `os.kill`, or `taskkill /F`, ends it at once. The video and `demo.frames.json` appear together, or not at
-  all: if the file can't be finished (the disk is full) both are deleted and it says so; if an error cuts the recording
-  short, what was recorded is saved and the error is said.
+  with `os.kill`, or `taskkill /F`, ends it at once. If the file can't be finished (the disk is full) both files are
+  deleted and it says so. Once both are finished nothing is deleted: if the video can't be put under its name, the whole
+  take is kept in its `.part` files and the command says so and how to save it (`--recover` with the same `--out`); if
+  only the frame list can't, the video is saved and the frame list is left as its `.part` file, which the command
+  names. If an error cuts the recording
+  short, what was recorded is saved and the error is said. A finished recording is a plain MP4 with its index (and its
+  length) at the start: what was written while recording is copied into it, not encoded again. If that copy fails the
+  fragmented file written while recording is kept as the video instead (it plays, but some players show no length or
+  seek slowly), and the command says so.
 - Started from an agent's background shell or a CI step, it can be ended by that shell's time limit before
   `--seconds`: give the limit more than `--seconds`, or run it in a terminal of its own. If it is killed anyway (no
   chance to finish), nothing is lost but about the last second: while it records, the video is written as a fragmented
   MP4 (a fragment about every second; on a screen that stands still its picture is written again each second, so a
-  kill there loses about two seconds at most) and the frame list is valid JSON after every frame, both in
+  kill there loses about the last second at most too) and the frame list is valid JSON after every frame, both in
   `demo.mp4.<id>.part` files. `tapwright record-video --out demo.mp4 --recover` (or the next recording to `demo.mp4`)
   saves them as `demo.recovered.mp4` and `demo.recovered.frames.json` (marked `"recovered": true`, listing only the
   frames the saved video holds; when its length can't be read, the frame list's `.part` is left as it was). A frame
   list whose video isn't beside it is never removed. The `.part` of a recording made by 2.1.1 or older has no index and can't be rebuilt;
   it is left where it is, and the command says so. A recording killed in its first second has written nothing yet
-  (empty `.part` files): they are removed, and the command says there was nothing to keep. The command says all this on stderr when it starts.
+  (empty `.part` files): they are removed, and the command says there was nothing to keep. While a recording connects to the
+  live view, before its `.part` files exist, an empty `demo.mp4.<pid>.starting` file marks `demo.mp4` as taken, so
+  another run's recovery never removes its empty placeholders; it goes once the recording has started. A recording
+  killed while it connected leaves only those empty files: the next recovery removes them, and says so. The command says all this on stderr when it starts.
 - Without PyAV the command stops with `pip install "tapwright[video]"` and records nothing (there is no fallback file).
 - Privacy: **a recording shows whatever is on the phone's screen**: notifications, other apps, anything. Record test
   data, and look at the file before you share it. Only Tapwright's own reads of Notification Center (the

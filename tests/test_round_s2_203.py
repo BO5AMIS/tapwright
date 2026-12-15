@@ -126,12 +126,25 @@ def test_a_refused_touch_whose_hold_ended_before_the_refusal_leaves_no_mark():
     run(go)
 
 
-def test_hold_standing_is_a_hold_with_no_real_clock_answer_after_it():
+def test_hold_standing_is_a_hold_with_no_real_clock_answer_after_it(monkeypatch):
+    # (2.1.3) the session's clock moves only when the test says: on Windows Python 3.10's monotonic clock moves in
+    # 15.6 ms steps, so the clock's answer and the next hold, a moment apart here, could fall on the same instant
+    now = [1000.0]
+
+    class Clock:
+        def __getattr__(self, name):
+            return getattr(time, name)
+
+        def monotonic(self):
+            return now[0]
+    monkeypatch.setattr(session_module, "time", Clock())
     s = unread()
     s._hold("point", TAB)
     assert Session_standing(s)
-    s._clock_real_at = time.monotonic()
+    now[0] += 0.01
+    s._clock_real_at = now[0]
     assert not Session_standing(s)
+    now[0] += 0.01
     s._hold("point", TAB)
     assert Session_standing(s)
     s.runner_held = session_module.RunnerHeld(SHOP[1], SHOP[0])

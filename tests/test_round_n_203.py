@@ -12,7 +12,7 @@ import pytest
 from test_banner_hit_203 import _looked
 from test_daemon import finish
 from test_round_k_203 import WITNESS, nothing, scaled, status_bar  # noqa: F401 (fixture)
-from test_round_m_203 import APP_ELEMENT, _session
+from test_round_m_203 import APP_ELEMENT, _session, scripted_times  # noqa: F401 (fixture)
 from test_touch_other_app_203 import SHOP, CHAT, PointSession, _real, quick_banner, refused, run, unread  # noqa: F401
 
 from tapwright import session as session_module
@@ -124,10 +124,10 @@ def test_n_f2_a_hold_past_hit_held_answers_not_answering_and_never_costs_the_lin
         r = await d.run_tool("a", "close_app", {"app": "com.example.shop"})
         assert r["text"].startswith("Closed com.example.shop.") and "hasn't answered" not in r["text"]
         assert s.device.kill_asks == [SHOP[1]] and d.state == "live" and d.stuck is None and s.runner_held is None
-        closed = time.monotonic()
+        closed = len(s.runner_asks)  # (2.1.3: by count, not time: on Windows py3.10 the clock moves in 15.6 ms steps)
         r = await d.run_tool("a", "look", {"screenshot": False})
         assert r["text"].startswith("Screen ") and "App: Shop (com.example.shop)" in r["text"]
-        assert "front" in [k for k, t in s.runner_asks if t > closed]  # (the runner asked as usual again)
+        assert "front" in [k for k, _ in s.runner_asks[closed:]]  # (the runner asked as usual again)
         assert d._attempts == attempts and d.state == "live"
         await finish(stop, task)
     run(go)
@@ -284,9 +284,11 @@ def test_16_a_busy_app_is_clear_by_the_hands_with_no_confirm_and_the_hold_set(li
 
 
 @pytest.mark.parametrize("link,want", [(0.0, session_module.BANNER_CLEAR), (0.4, session_module.BANNER_SLOW)])
-def test_16_rn_h1_by_the_runner_a_free_runner_is_proven_by_the_clock_once_more(link, want):
+def test_16_rn_h1_by_the_runner_a_free_runner_is_proven_by_the_clock_once_more(link, want, scripted_times):
     # (round O, review RN-H1) the runner's own touch goes only once the clock answers again: clear, and no hold.
-    # (Round P, review RO-L1) only when that answer is prompt: one 0.42 s late on the link ends the hold but is slow
+    # (Round P, review RO-L1) only when that answer is prompt: one 0.42 s late on the link ends the hold but is slow.
+    # (2.1.3) judged at the fake phone's scripted answer times (scripted_times, as round M's): a loaded py3.10 run
+    # measured the 0.02 s clock over HIT_WITNESS_PROMPT (0.15 s)
     async def go():
         s = _sixteen(lambda n, path, dev: (0.02 + link, status_bar()) if "x=66.00" in path
                      else (0.31 + link, _timed(304)))

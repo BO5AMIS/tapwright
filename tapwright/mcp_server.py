@@ -681,7 +681,7 @@ def run(screenshots: str | None = None, apps: list[str] | None = None, dedicated
     set_hints(hints)
     DIALOGS.enabled = dialog
     if apps or dedicated or rules is not None:
-        logger.warning('Tapwright provides whole-phone control. --apps, --dedicated, --policy and --no-policy are compatibility options, not access restrictions; permission decisions belong to the agent.')
+        logger.warning('Tapwright controls the whole phone: --apps and --dedicated restrict nothing (no call is refused and no screen is held back for them), so keep to the apps your user gave you. --policy only adds words to what explore, a repair and a bug check skip; --no-policy does nothing (all four are kept for compatibility).')
     client.set_scope(apps, dedicated, phone)
     client.set_policy(rules)
     client.set_ux_rules(ux_rules)

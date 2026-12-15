@@ -2532,7 +2532,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if watch is not None:
             # (2.1.2: the device channel's newest answer, as watch_once takes it; no question from here)
             watch.state(state, getattr(self.session.device, "via", None),
-                        answering=state not in watchlib.UP and self._channel_fresh())
+                        answering=state not in watchlib.UP and state not in watchlib.NO_DEVICE
+                        and self._channel_fresh())
         if state in ("live", "locked"):
             self._connected.set()
         else:
@@ -2974,7 +2975,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
 
     async def watch_once(self) -> None:
         answering = False
-        if self.state not in watchlib.UP and self.state not in watchlib.STUCK:
+        if self.state not in (*watchlib.UP, *watchlib.STUCK, *watchlib.NO_DEVICE):  # (2.1.3: no phone: nothing to ask)
             answering = await self._device_answers()
         self.watchdog.state(self.state, getattr(self.session.device, "via", None), answering=answering)
         now = time.monotonic()
@@ -3282,7 +3283,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         self._called_at = time.monotonic()  # (the log watchers ask the process list more often while agents call: _proc_gap)
         # Legacy app lists can identify a scheduled route's launch app; they never limit access.
         app_hint = app_hint or (scope.apps[0] if scope is not None and len(scope.apps) == 1 else None)
-        floor_rules = policy  # (only explore's and a repair's skip floor reads it: _FLOOR_RULES)
+        floor_rules = policy  # (only explore's, a repair's and a bug check's skip floor reads it: _FLOOR_RULES)
         scope, policy = None, safety.NONE
         left = self._photo_wait_left()
         if left is not None and name not in PHOTO_WAIT_FREE:
@@ -6345,27 +6346,33 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         after the answer's check (seen on the phone 2026-11-11 with look: false), so the agent's next call asks
         again, if it comes within RECHECK_WITHIN and no person acted in between (Tapline's review)."""
         if taken is None and before is not None and self.session.top_touch:
-            self._recheck[client_id] = (before, time.monotonic(), self.control.person_generation)
+            self._recheck[client_id] = (before, self.control.clock(), self.control.person_generation)
         else:
             self._recheck.pop(client_id, None)
 
-    async def _check_again(self, client_id: str, name: str) -> None:
+    async def _check_again(self, client_id: str, name: str, asked_at: float | None = None,
+                           generation: int | None = None) -> None:
         """At an agent's call: the check _recheck_later left for it. Done before personal mode's own check of the
         app in front, so the agent hears that a banner took its touch rather than `not_allowed`. An action is
         refused `stale` (its refs are for the app, back in front now); a look carries the note. `apps` reads
         nothing of the screen and leaves the check for the next call; open_app makes it moot. (CodeRabbit, PR #34) A
-        `wait` that waits first (_waits_first) makes it after its sleep (_wait_out): made now, it would refuse at once."""
+        `wait` that waits first (_waits_first) makes it after its sleep (_wait_out): made now, it would refuse at once.
+        (2.1.3, REVIEW-LAST-212 L2) `asked_at`: when the call came (the controller's clock), for such a wait: the
+        check's age is measured to then, so a wait longer than RECHECK_WITHIN keeps it. (REVIEW-LAST-213 M1)
+        `generation`: the screen's generation when such a wait began; any action since (another agent's, or a person's)
+        drops the check, compared inside the relaunch's own turn (_taken_away)."""
         if name == "apps" or self._waits_first(name) or (pending := self._recheck.pop(client_id, None)) is None \
                 or name == "open_app":
             return
         if isinstance(self.stuck, session_module.RunnerHeld):
             return  # (round N: only a way out gets here then; nothing of the screen can be read)
         before, when, persons = pending
-        if time.monotonic() - when > RECHECK_WITHIN or self.control.person_generation != persons:
+        now = self.control.clock() if asked_at is None else asked_at
+        if now - when > RECHECK_WITHIN or self.control.person_generation != persons:
             return
         await self.wait_connected()
         view = self.control.client(client_id)
-        taken = await self._taken_away(view, before, top=True)
+        taken = await self._taken_away(view, before, top=True, generation=generation)
         if taken is None:
             return
         if name in ACTIONS:
@@ -6374,7 +6381,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         self._taken_notes[client_id] = taken
 
     async def _taken_away(self, view, before: tuple[str, str] | None,
-                          read: tuple[str, str] | None = None, top: bool | None = None) -> str | None:
+                          read: tuple[str, str] | None = None, top: bool | None = None,
+                          generation: int | None = None) -> str | None:
         """After an agent's touch that began where a notification banner comes down: did another app come to the
         front? A banner landing between the check before the touch and the touch itself takes it (seen on the phone
         2026-11-11: twice Mail opened, once on a toggle at y 159). Then the app the touch was meant for is opened
@@ -6383,7 +6391,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         once (about 70 ms, and only after a touch near the top). The home screen or a notification pulled open
         count too, unless an alert is up (a permission prompt the touch raised is the app's own) or the phone's
         process list still has the app in front (a banner still sliding over it). `top`: whether the touch began
-        near the top, when it isn't the latest action's (the check at the next call, see _run_tool)."""
+        near the top, when it isn't the latest action's (the check at the next call, see _run_tool). `generation`:
+        the screen's generation the check holds to (a wait's, _check_again): when any action has moved it by the
+        relaunch's own turn, the app in front may be that action's doing, so nothing is opened and None is said. It is
+        compared inside the turn, which holds the queue, so no action can come between it and the launch (an action
+        that was still going when the wait ended moves it only as it ends: REVIEW-LAST-213 M1)."""
         s = self.session
         if before is None or not (s.top_touch if top is None else top):
             return None
@@ -6414,8 +6426,16 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 await self._read(lambda: self._silent_read(view))
             if view.alert_now is not None:
                 return None
+        async def relaunch() -> bool:
+            if generation is not None and self.control.generation != generation:
+                return False
+            await s.launch(bundle)
+            return True
+        if not await self.control.agent(relaunch):
+            self.log(f"the agent's touch near the top left {bundle} for {front}, but another action came since: "
+                     "left as it is")
+            return None
         self._left_front = bundle  # (if it was a crash that took the app, the answer's crash note is looked for)
-        await self.control.agent(lambda: s.launch(bundle))
         self.log(f"the agent's touch near the top left {bundle} for {front}: opened {bundle} again")
         if front == SPRINGBOARD:
             return NOTE_TAKEN_SYSTEM.format(other=SYSTEM_IN_FRONT, app=f"{name} ({bundle})")
@@ -8094,7 +8114,13 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         again answers as `wait` does, with the check a top touch left for this call (_check_again, CodeRabbit PR #34);
         else the refusal, said after the wait."""
         seconds = args["seconds"]
+        asked_at, generation = self.control.clock(), self.control.generation
         await self.control.sleep(seconds)
+        if self.control.generation != generation:
+            # (CodeRabbit, PR #35) another agent acted during the sleep: the app in front may be its doing, so the check
+            # measured to the call's start must not open this agent's app again over it. (REVIEW-LAST-213 M1) An action
+            # still going as the sleep ends moves it only when it ends: _taken_away compares it again in its own turn
+            self._recheck.pop(client_id, None)
         if isinstance(self.stuck, session_module.RunnerHeld):
             try:
                 answered = await self.control.read(lambda: self.session.held_answers(session_module.HIT_FREE_WAIT))
@@ -8104,7 +8130,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if answered:
                 self._end_held("after a wait")
         if self.stuck is None and self._connected.is_set():
-            await self._check_again(client_id, "wait")
+            await self._check_again(client_id, "wait", asked_at, generation)
             if (taken := self._taken_notes.pop(client_id, None)) is not None:
                 notes = [*notes, taken]
             return await self._wait(view, args, notes, shot, slept=True)

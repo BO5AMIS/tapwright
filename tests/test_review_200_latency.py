@@ -228,7 +228,7 @@ def test_k_m3_the_apps_tool_lists_an_app_installed_since_the_list_was_kept(monke
     async def go():
         real, phone, _ = a_session()
         await real.apps()  # kept at connect
-        monkeypatch.setattr(session_module, "APPS_STALE", 0.0)  # (ten minutes later)
+        monkeypatch.setattr(session_module, "APPS_STALE", -1.0)  # (ten minutes later; -1: stale even when 0 s are measured)
         phone.listed.append({"bundle_id": "app.example.new", "name": "Newly", "version": "1", "build": "1"})
         d = make()
         stop, task = await started(d)

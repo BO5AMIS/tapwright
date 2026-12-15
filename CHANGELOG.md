@@ -1,5 +1,42 @@
 # Changelog
 
+## 2.1.3
+
+Small fixes the 2.1.2 reviews left for later, and tests that no longer depend on how fast the computer is. Runner 15
+as before.
+
+- `tapwright record-video`:
+  - A finished recording is a plain MP4 with its index, and so its length, at the start. What was written while
+    recording is copied into it without encoding again, so the pictures and their times are the same; every player
+    shows the length and seeks well. If that copy fails, the fragmented file is kept (it plays) and the command says
+    so.
+  - A recording killed on a screen that stands still loses about the last second at most, as on a moving screen
+    (before: about two seconds).
+  - A recording that is still connecting to the live view keeps its file names: another run's recovery no longer
+    removes its empty placeholders and records to the same name. A `NAME.<pid>.starting` file marks them while it
+    connects.
+  - The note about a frame list kept without its video says how to stop it: move or delete the file.
+  - A finished recording that can't take its name (on Windows, a file another program holds open) is kept whole and
+    the command says where, to save with `--recover`; before, the cleanup deleted it. A saved video whose frame list
+    can't take its name stays saved, and its list is left beside it.
+- The watchdog says an unplugged phone has gone after its grace of 60 s, not about 30 s later.
+- When the app in front stops answering while a session starts (the screen's size, or the session's settings), the
+  next session waits for the runner's heartbeat first, as it already did after the session's own start went
+  unanswered, instead of queueing behind the stuck question.
+- A `wait` of more than 5 s on an app that isn't answering still says afterwards when a notification banner took the
+  touch before it.
+- On Python 3.10 and 3.11, a gesture that is cancelled stops. Before, a cancellation that came just as a touch report
+  was sent was lost, and a long drag went on to its end. The finger is lifted either way, as before.
+- On Windows with Python 3.10, the check before a touch near the top of the screen measures how fast the phone answers
+  with a precise clock. Python 3.10's usual clock there moves in steps of about 16 ms, so a quick answer could be taken
+  for a slow one and the touch refused as `covered`.
+- Tests that failed only on Windows with Python 3.10, because of that clock, no longer depend on it.
+- The docs, the skill, the help and the MCP server's words now say plainly what the app list has done since 1.7.5:
+  `--apps` restricts nothing (no call is refused for its app and no screen is held back), and `--dedicated` adds nothing
+  to that. It only names apps where a tool needs one: a scheduled route's launch app, the one app `explore` searches,
+  and on `tapwright serve` the apps whose bug pages keep their screen text and logs (`--dedicated`: every app's). Keep
+  the agent to the apps you mean in what you ask of it. Nothing behaves differently.
+
 ## 2.1.2 (2026-12-03)
 
 A hotfix for an app whose own accessibility gets stuck. On a shopping app every read timed out on the phone for hours,

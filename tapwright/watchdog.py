@@ -31,6 +31,9 @@ BACK = "Watchdog: the phone is back (over {via})."
 NOT_ANSWERING = ("Watchdog: the app in front has stopped answering (the phone itself is there). Runs that need it will "
                  "fail until it answers; close_app it, then open_app it.")
 STUCK = ("not-answering",)  # a state with the phone there but the app in front frozen: its own event, never "gone"
+# (2.1.3, review 212 L6) the daemon found no phone: its device channel's recent answer (from before the unplug) never
+# makes it count as answering, so "gone" is said GRACE after it went, not CHANNEL_FRESH later
+NO_DEVICE = ("no-device",)
 BATTERY = ("Watchdog: the phone's battery is at {percent}%: it may switch itself off during a long run. Put it on a "
            "charger.")
 
@@ -67,7 +70,7 @@ class Watchdog:
         state is down. Then the phone is there and only the runner or the app in front is stuck: said as NOT_ANSWERING,
         never "gone" (seen 2026-12-03: "unplugged?" while the process list answered over USB every 3.4 s)."""
         now = self.clock()
-        if state not in UP and answering:
+        if state not in UP and state not in NO_DEVICE and answering:
             state = STUCK[0]
         if state not in STUCK:
             self.stuck_since, self.stuck_said = None, False

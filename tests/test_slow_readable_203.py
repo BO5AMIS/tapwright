@@ -538,7 +538,9 @@ def test_notification_centers_read_gets_no_long_try_and_feeds_no_memory(state):
 
 
 def test_a_quick_cut_is_asked_again_within_its_own_budget_and_is_not_the_long_try(state, monkeypatch):
-    monkeypatch.setattr(session_module, "RETRY_GAP", 0.0)
+    # (2.1.3) a gap of 1 ms, not 0: the retry's budget is what is left after the gap, so it is under the budget even when
+    # the read took no time on the clock (Python 3.10's monotonic clock on Windows moves in 15.6 ms steps)
+    monkeypatch.setattr(session_module, "RETRY_GAP", 0.001)
 
     async def go():
         stream = Stream()
@@ -701,7 +703,9 @@ def test_an_unchanged_answer_to_a_long_read_lifts_the_block_and_keeps_the_mark(s
 
 
 def test_a_quick_cut_retry_inside_a_long_read_is_the_long_read(state, monkeypatch):
-    monkeypatch.setattr(session_module, "RETRY_GAP", 0.0)
+    # (2.1.3) a gap of 1 ms, not 0: the retry's budget is what is left after the gap, so it is under the budget even when
+    # the read took no time on the clock (Python 3.10's monotonic clock on Windows moves in 15.6 ms steps)
+    monkeypatch.setattr(session_module, "RETRY_GAP", 0.001)
 
     async def go():
         stream = Stream()
