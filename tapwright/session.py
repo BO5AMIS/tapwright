@@ -1062,10 +1062,12 @@ UNKNOWN_FRONT = ("unknown_front: couldn't tell which app is in front of the phon
 UNSEEN_FRONT = ("unknown_front: your last look couldn't tell which app was in front, so nothing was touched; look again "
                 "(or open_app the app you mean, then look), then try again.")
 NO_LOOK = "no_look: no look yet in this session shows what is in front, so nothing was touched; look first."
+# (2.2.0) how an agent asks to touch the system layer itself, said at the end of every refusal a layer makes
+SYSTEM_ASK = ui.SYSTEM_ASK
 COVERED_BANNER = ("covered: a notification is over the top of the screen, so nothing was touched; wait a few seconds, "
                   "then look and try again. A timer, an alarm or a call stays until answered: send it away with a quick "
                   "swipe from it up off the top edge, at least 40 pt long and at most 0.5 s (swipe {x0: 215, y0: 70, "
-                  "x1: 215, y1: 2}), then look.")
+                  "x1: 215, y1: 2}), then look. " + SYSTEM_ASK)
 # (round H, review RG M5, M6) the hit test got no answer: the app in front is slow, not a banner
 # (round I, the lead on review RH M2) an element is refused too: the phone showed the hit test silent at a banner's own
 # points over a slow app, and one touch on a call's banner is too much
@@ -1090,7 +1092,7 @@ COVERED_SHEET = ("covered: another app's sheet ({bundle}) is over the screen, so
                  "you mean (an in-app browser, a sign-in sheet), look again and aim at its elements from that look.")
 SHEET_NOTE = "Note: another app's sheet ({bundle}) is over the screen; look again."
 COVERED_HOME = ("covered: a notification may be over the top of the home screen, so nothing was touched; aim at an "
-                "element (by ref, id or label), or look again.")
+                "element (by ref, id or label), or look again. " + SYSTEM_ASK)
 # (review RF H1) the app in front known only from iOS's process list, which can't see a banner
 COVERED_GUESS = ("covered: can't tell whether a notification is over the top of {app} (the phone's runner couldn't name "
                  "the app in front), so nothing was touched; aim at an element (by ref, id or label), or lower.")
@@ -1825,6 +1827,8 @@ class Session:
         agent's to answer, nor on the real home screen, where no app is in front."""
         if not source or BANNER_ID not in source or ui.SPRINGBOARD_ROOT not in source[:600] or "XCUIElementTypeAlert" in source:
             return False
+        if getattr(self, "show_system", False):
+            return False  # (2.2.0, `serve --privacy off`: the banner is read and listed as it is, not waited out)
         try:
             return bool(await asyncio.wait_for(self.device.foreground_apps(), 5))
         except Exception:
@@ -3659,7 +3663,7 @@ class Session:
                                            "Nothing was touched; look again.")
                 # (review RP2 M2) a point, an o ref, a text of the picture: never on the system over the app
                 raise Refused("not_actionable", f"covered: {self._words(now)}, so nothing was touched; aim at one of "
-                                                "its elements by ref, or look again.")
+                                                f"its elements by ref, or look again. {SYSTEM_ASK}")
             # in the banner zone, SpringBoard over the app: a banner may be there; wait it out (rule A), unless the
             # touch is the agent's flick up from it (round G: how a person sends a banner away)
             if rules.flick and await self.banner_at(at, now.app) == BANNER_OVER:
@@ -3723,6 +3727,38 @@ class Session:
             await self._call("POST", "/session/{sid}/actions", ui.tap(x, y, hold_ms), timeout=hold_ms / 1000 + ACTION_WAIT)
         self.last_point = (x, y)
         return f"{'Long-pressed' if hold_ms > 300 else 'Tapped'} {what}."
+
+    async def system_tap(self, x: float, y: float, hold_ms: int = TAP_MS) -> None:
+        """(2.2.0) A touch a person allowed on a system layer (a timer's pill, a banner, Control Center): through the
+        runner (its fast tap route, else W3C actions), never the hands, and with no front gate. The gate (_front_rules)
+        is what refuses every touch under SpringBoard's layer, `force` included (the hands' `before` runs it); the
+        runner's touch is XCTest's, which SpringBoard takes (phone 2026-11-30: one raw tap at a ringing timer's pill
+        closed it). What every touch has stays: Tapline's notice (touch_hook), the execution guard (a pause, a lock, a
+        person's turn) and the sent hook, which _timed runs right before the request. No `apps` check: the app in front
+        is not the touch's target. The trace notes the point."""
+        self.typed_into = None
+        self.input_point = (x, y)
+        self._gate_at, self._gate_spent, self.late_check = None, None, None
+        if self.touch_hook is not None:
+            await self.touch_hook(hold_ms)
+        trace.note("system_touch", {"at": [round(x), round(y)], "ms": hold_ms})
+        timeout = hold_ms / 1000 + ACTION_WAIT
+        if FAST_TAP != "0" and self.turn == 0 and self.screen[0] <= self.screen[1]:
+            await self.ensure()
+            await self._fast_routes()
+            if self.fast_tap:
+                try:
+                    await self._call("POST", FAST_TAP_PATH, {"x": x, "y": y, "duration": hold_ms / 1000, "wait": True},
+                                     timeout=timeout)
+                    self.last_point = (x, y)
+                    return
+                except DeviceError as e:
+                    said = str(e).lower()
+                    if isinstance(e, ConnectionLost) or not ("unknown command" in said or "unknown method" in said
+                                                            or "invalid argument" in said):
+                        raise  # (it may have been played: never touched twice)
+        await self._call("POST", "/session/{sid}/actions", ui.tap(x, y, hold_ms), timeout=timeout)
+        self.last_point = (x, y)
 
     async def _fast_tap(self, x: float, y: float, hold_ms: int) -> bool:
         """Touch through the fork's fast tap route when this runner has it (see FAST_TAP). False when the touch is

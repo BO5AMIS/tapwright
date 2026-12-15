@@ -2,7 +2,6 @@
 linear overlap sweep."""
 import json
 import random
-import time
 from io import StringIO
 
 import pytest
@@ -11,6 +10,7 @@ from test_account_values_raw_inside import daemon
 from test_daemon import finish, make, run, started
 from test_pr10_cycle4 import logging_to, with_accounts
 from test_pr10_cycle7 import HEADER, pull_with
+from work import grows_linearly
 
 from tapwright import accounts as accountlib
 from tapwright import batch, diagnostics
@@ -142,13 +142,9 @@ def test_a_dollar_brace_that_names_no_value_is_saved_as_typed(tmp_path):
 def test_many_matches_in_one_line_are_filtered_in_linear_time():
     found = redaction("abc")
     line = "abc " * 16000
-    found.scrub("warm abc")
-    began = time.perf_counter()
-    out = found.scrub(line)
-    took = time.perf_counter() - began
-    print(f"many-matches scrub of {len(line)} characters: {took:.3f} s")
-    assert out == "<t0's password> " * 16000
-    assert took < 0.5, took
+    assert found.scrub(line) == "<t0's password> " * 16000
+    # (PR #36: the work counted, not timed: a line 4 times as long costs at most work.LINEAR times as much)
+    grows_linearly(found.scrub, lambda n: "abc " * n, 1000)
 
 
 def test_the_longest_value_still_wins_an_overlap():

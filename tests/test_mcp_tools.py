@@ -7,8 +7,8 @@ from tapwright import client, mcp_server
 
 EXPECTED = {
     "look": {"screenshot", "width", "labels", "ocr", "elements"},  # (2.1.0: elements)
-    "tap": {"target", "force", "look", "screenshot", "dry_run", "brief"},
-    "long_press": {"target", "seconds", "force", "look", "screenshot", "dry_run", "brief"},
+    "tap": {"target", "force", "system", "look", "screenshot", "dry_run", "brief"},  # (2.2.0: system)
+    "long_press": {"target", "seconds", "force", "system", "look", "screenshot", "dry_run", "brief"},
     "type_text": {"text", "target", "replace", "submit", "force", "look", "screenshot", "dry_run", "brief", "as"},
     "scroll": {"direction", "amount", "to", "target", "look", "screenshot", "dry_run", "brief"},
     "toggle": {"target", "value", "force", "look", "screenshot", "dry_run", "brief"},
@@ -54,8 +54,8 @@ REQUIRED = {"compare_screen": ["name"], "run": ["steps"], "tap": ["target"], "lo
 DEFAULTS = {
     # (2.0) `ocr` and an action's `screenshot` unset: the daemon decides (a picture where a tree was cut short)
     "look": {"screenshot": True, "width": 600, "labels": False, "ocr": None, "elements": None},
-    "tap": {"force": False, "look": True, "screenshot": None, "dry_run": False},
-    "long_press": {"seconds": 1.0, "force": False, "look": True, "screenshot": None, "dry_run": False},
+    "tap": {"force": False, "system": False, "look": True, "screenshot": None, "dry_run": False},
+    "long_press": {"seconds": 1.0, "force": False, "system": False, "look": True, "screenshot": None, "dry_run": False},
     "type_text": {"target": None, "replace": True, "submit": False, "force": False, "look": True, "screenshot": None,
                   "dry_run": False},
     # no default direction in the schema: it is down, or the way `to` goes (as Tapline declares it)

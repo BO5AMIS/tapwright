@@ -9,6 +9,7 @@ import logging
 import os
 import secrets
 import socket
+import sys
 import time
 import urllib.parse
 from importlib.resources import files
@@ -781,6 +782,20 @@ async def serve(port: int = DEFAULT_PORT, keep_alive: bool = False, new_token: b
         if ceiling is not None and ceiling.is_set:  # the flags were not applied: the running daemon keeps its own
             print("the running daemon keeps the scope and policy it started with; stop it first (tapwright serve "
                   "--stop) to start one with these", flush=True)
+        # (PR #36, CodeRabbit) the owner's two switches, compared with the running daemon's (the defaults too: a plain
+        # `serve` while one runs with privacy off is told so), and its privacy said as it is, not as asked
+        running_privacy = found.get("privacy") or "on"
+        running_touches = found.get("system_touches") or "ask"
+        if ceiling is not None:
+            differ = [f"--{flag} {running} (not {asked})" for flag, running, asked in (
+                ("privacy", running_privacy, ceiling.privacy),
+                ("system-touches", running_touches, ceiling.system_touches)) if running != asked]
+            if differ:
+                print(f"the running daemon keeps {' and '.join(differ)}, as it started; stop it first (tapwright serve "
+                      "--stop) to start one with these", flush=True)
+        if running_privacy == "off":
+            from .service import PRIVACY_OFF_LINE
+            print(PRIVACY_OFF_LINE, file=sys.stderr, flush=True)
         return 0
 
     info = store.read_serve_info()
@@ -801,6 +816,10 @@ async def serve(port: int = DEFAULT_PORT, keep_alive: bool = False, new_token: b
         if lock is None:
             print("another tapwright serve is starting or stuck; see ~/.tapwright/serve.log", flush=True)
             return 1
+    if ceiling is not None and ceiling.privacy == "off":
+        # (PR #36, CodeRabbit) said once this process starts the daemon itself (`running` says a running one's own)
+        from .service import PRIVACY_OFF_LINE
+        print(PRIVACY_OFF_LINE, file=sys.stderr, flush=True)
     log = logging.getLogger("tapwright")
     daemon = server = sock = serving = stopping = None
     helpers: list[asyncio.Task] = []
@@ -825,7 +844,12 @@ async def serve(port: int = DEFAULT_PORT, keep_alive: bool = False, new_token: b
             # (1.10.0) keep_alive and accounts: what `service status` compares with the service's flags (R191 M4)
             store.write_serve_info({"pid": os.getpid(), "port": actual, "token": token,
                                     "started": int(time.time()), "keep_alive": bool(keep_alive),
-                                    "accounts": getattr(ceiling, "accounts", None) if ceiling is not None else None})
+                                    "accounts": getattr(ceiling, "accounts", None) if ceiling is not None else None,
+                                    # (2.2.0) what `service status` and `doctor` say of the owner's privacy switch
+                                    "privacy": getattr(ceiling, "privacy", "on") if ceiling is not None else "on",
+                                    # (round 3, review 220b L3) compared with the saved flags by `service status`
+                                    "system_touches": (getattr(ceiling, "system_touches", "ask") if ceiling is not None
+                                                       else "ask")})
             log.info("listening on http://127.0.0.1:%d", actual)
             print(f"Tapwright is serving on port {actual}; open the live view with `tapwright view`", flush=True)
             serving = asyncio.create_task(server.serve(sockets=[sock]))

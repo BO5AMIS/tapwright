@@ -578,11 +578,25 @@ def report_schedules() -> int:
     return len(stuck) + len(phone)
 
 
+def report_privacy() -> None:
+    """(2.2.0) Say the owner's privacy switch when the running daemon (or, none running, the service's saved flags) has
+    it off. Not a problem: the owner's choice."""
+    from . import client, service
+    try:
+        info = client.healthy(store.read_serve_info())
+        saved = service.saved_args() if info is None else None
+    except Exception:  # noqa: BLE001 - the switch can't be told: doctor goes on
+        return
+    if service.privacy_off(info, saved):
+        ok(service.PRIVACY_OFF_LINE)
+
+
 async def doctor(a) -> int:
     """Check the setup. With `--fix`, repair what can be repaired with the signing material already stored."""
     from importlib.metadata import version
     problems = 0
     ok(f"Python {sys.version.split()[0]}, pymobiledevice3 {version('pymobiledevice3')}")
+    report_privacy()
     problems += report_checkout()
     if problems:  # before the signing modules are imported: a conflicted one would raise SyntaxError first
         return problems
@@ -1386,6 +1400,14 @@ def main() -> int:
                    help="answer every action in brief unless the call says brief: false (the change block cut to 12 lines)")
     p.add_argument("--no-hints", action="store_true",
                    help="answers without the Known: and Hint: lines and instructions without the token rules: as in 1.8.5")
+    p.add_argument("--system-touches", choices=("ask", "free"), default="ask",
+                   help="a touch on a system layer (a timer's pill, a banner: tap with system: true) asks a person's OK "
+                        "(ask, the default); free lets every such touch go without asking: only for a phone kept for "
+                        "testing")
+    p.add_argument("--privacy", choices=("on", "off"), default="on",
+                   help="on (the default): notifications, Notification and Control Center, the lock screen and system "
+                        "pills are kept out of answers and pictures; off: they are read and shown as they are, so they "
+                        "reach agent transcripts. Only for a phone whose owner accepts that; no call can change it")
     p.add_argument("--maps", metavar="DIR",
                    help="where the per-app maps (<DIR>/<bundle id>/map.json and routes/) are kept, instead of "
                         "~/.tapwright/maps: keep them with a project so a team, CI and Tapline share one folder. A call "
@@ -1418,6 +1440,8 @@ def main() -> int:
     q.add_argument("--settle-on-video", action="store_true")
     q.add_argument("--restart-gate", choices=("on", "off"),
                    help="the check that starts no runner on a phone not unlocked since its restart (default on)")
+    q.add_argument("--system-touches", choices=("ask", "free"), help="serve's --system-touches (default ask)")
+    q.add_argument("--privacy", choices=("on", "off"), help="serve's --privacy (default on)")
     sv.add_parser("uninstall", help="remove the logon task (a running daemon keeps running until serve --stop)")
     sv.add_parser("status", help="whether the logon task is there and the daemon runs")
     sub.add_parser("view")
@@ -1709,7 +1733,8 @@ def main() -> int:
                           phone=whole, policy=chosen, no_dialog=a.no_dialog,
                           accounts=str(Path(a.accounts).expanduser().resolve()) if a.accounts else None,
                           maps=str(Path(a.maps).expanduser().resolve()) if a.maps else None, brief=a.brief,
-                          no_hints=a.no_hints)
+                          no_hints=a.no_hints, system_touches=a.system_touches, privacy=a.privacy)
+        # (PR #36, CodeRabbit: `Privacy: off` is said by server.serve, as the daemon that runs has it)
         return run(lambda: server.serve(port=port, keep_alive=a.keep_alive, new_token=a.new_token, phone=address,
                                         video=a.video, settle_on_video=a.settle_on_video, ceiling=ceiling))
     return run({"setup": setup, "doctor": doctor, "smoke": smoke, "probe": probe}[a.cmd], a)

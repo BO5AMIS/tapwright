@@ -718,6 +718,17 @@ class FakeSession:
         self._maybe_taken(hit.center)
         return f"Tapped {hit.line(actions=False)}."
 
+    async def system_tap(self, x, y, hold_ms=60):
+        """(2.2.0) Session.system_tap: a touch on a system layer, through the runner, no front gate. With `system_opens`
+        (a bundle id) set, the touch brings that app to the front (a banner's tap opens its app)."""
+        await self._touching(hold_ms)
+        self._record("system_tap")
+        self.system_taps = [*getattr(self, "system_taps", []), (x, y, hold_ms)]
+        self.last_point = (x, y)
+        opens = getattr(self, "system_opens", None)
+        if opens is not None:
+            self.foreground, self.app = opens, (self.app_names.get(opens, opens), opens)
+
     async def type_text(self, text, replace=False, submit=False, target=None, at=None, no_tap=False):
         self.no_tap = no_tap  # (1.7.8) the daemon said the field has focus and no focusing tap may be made
         if target is not None:

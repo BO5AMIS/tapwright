@@ -302,7 +302,7 @@ EXTRA = {
     ),
     'tap': (
         "makes a real touch at the element's centre, or at the centre of its visible part when a bar covers the "
-        'centre.'
+        "centre. `system: true` with a point touches a system layer (a timer's pill, a banner) once a person allows it."
     ),
     'long_press': 'holds for `seconds`.',
     'type_text': (
@@ -320,9 +320,8 @@ EXTRA = {
         "…`: the new state isn't read."
     ),
     'back': (
-        "closes an open popover with a touch outside it; else taps the navigation bar's back button (never a "
-        'Cancel, Close or Done), or swipes from the left edge when there is no navigation bar; `no_action` when '
-        'nothing changed.'
+        "closes an open popover with a touch outside it; else taps the app's back button, else a sheet's X or Close in "
+        "a top corner, else swipes from the left edge; `no_action` when nothing changed."
     ),
     'open_url': 'opens it on the phone, so another app may take it. The answer says which app came up.',
     'wait_for': (
@@ -402,6 +401,16 @@ EXTRA = {
 
 # (1.9.0 round 2) 1.8.5's own lines for the tools round 2 changed: `--lazy-tools` and `--no-hints` list these
 EXTRA_185 = {
+    # (2.2.0) tap's and back's words before the Reach Update: --lazy-tools and --no-hints list 1.8.5's byte for byte
+    'tap': (
+        "makes a real touch at the element's centre, or at the centre of its visible part when a bar covers the "
+        'centre.'
+    ),
+    'back': (
+        "closes an open popover with a touch outside it; else taps the navigation bar's back button (never a "
+        'Cancel, Close or Done), or swipes from the left edge when there is no navigation bar; `no_action` when '
+        'nothing changed.'
+    ),
     'look': (
         'reads the whole phone; the header may add `Keyboard:`. `ocr: true` also lists the text in the picture '
         'that no element carries, as `o1`, `o2`… (a target ref).'

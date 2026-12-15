@@ -1,2 +1,2 @@
 """tapwright: let LLM agents test apps on your real iPhone."""
-__version__ = "2.1.3"
+__version__ = "2.2.0"

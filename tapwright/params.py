@@ -11,8 +11,8 @@ _AIM = ("target", "index")  # `index` beside `target` is moved inside it by the 
 
 ALLOWED: dict[str, tuple[str, ...]] = {
     "look": ("screenshot", "width", "labels", "ocr", "elements"),
-    "tap": (*_AIM, "force", *_SHOT, "dry_run", *_BRIEF),
-    "long_press": (*_AIM, "seconds", "force", *_SHOT, "dry_run", *_BRIEF),
+    "tap": (*_AIM, "force", "system", *_SHOT, "dry_run", *_BRIEF),  # (system: 2.2.0, a touch on a system layer)
+    "long_press": (*_AIM, "seconds", "force", "system", *_SHOT, "dry_run", *_BRIEF),
     "type_text": ("text", *_AIM, "replace", "submit", "force", "as", *_SHOT, "dry_run", *_BRIEF),  # (as: a recording's variable)
     "scroll": ("direction", "amount", "to", *_AIM, "force", *_SHOT, "dry_run", *_BRIEF),  # (force: the daemon refuses it with no_action; the MCP tool omits it)
     "toggle": (*_AIM, "value", "force", *_SHOT, "dry_run", *_BRIEF),

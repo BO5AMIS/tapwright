@@ -4,7 +4,6 @@ typed text."""
 from fakes import bare
 import json
 import random
-import time
 import urllib.parse
 from io import StringIO
 
@@ -15,6 +14,7 @@ from test_daemon_routes import explore, folder, mapped
 from test_pr10_cycle4 import logging_to, with_accounts
 from test_pr10_cycle7 import HEADER, pull_with
 from test_pr10_cycle14 import one_char
+from work import grows_linearly
 
 from tapwright import accounts as accountlib
 from tapwright import batch, diagnostics, mapkeeper, routes, trip
@@ -313,30 +313,39 @@ def test_a_256_character_value_loads(tmp_path):
     assert loaded.problem is None and loaded.names == ("tester2",)
 
 
-def timed(found: accountlib.Redaction, text: str) -> tuple[str, float]:
-    began = time.perf_counter()
-    out = found.scrub(text)
-    return out, time.perf_counter() - began
-
-
 def test_a_256_character_value_in_a_128_kb_message_stays_fast():
-    out, took = timed(redaction("a" * 256), "a" * 128000)
-    assert took < 0.2 and out == "<t0's password>", took
-    out, took = timed(redaction("a" * 256), ("a" * 255 + "b") * 500)
-    assert took < 0.2 and out == ("a" * 255 + "b") * 500, took
+    """(PR #36) The work counted, not timed: a text 4 times as long costs at most work.LINEAR times as much, which a
+    quadratic or backtracking redaction breaks (a wall-clock limit failed on a loaded CI runner)."""
+    found = redaction("a" * 256)
+    assert found.scrub("a" * 128000) == "<t0's password>"
+    grows_linearly(found.scrub, lambda n: "a" * n, 4000)
+    assert found.scrub(("a" * 255 + "b") * 500) == ("a" * 255 + "b") * 500
+    grows_linearly(found.scrub, lambda n: ("a" * 255 + "b") * n, 16)
     rng = random.Random("cycle15-long")
     value = "".join(rng.choice("abcdefghijklmnopqrstuvwxyz0123456789-_") for _ in range(256))
     words = 'GET /api/v1/items?id=42&q=hello%20world {"user": "tester", "ok": true} the quick brown fox '
-    text = (words * (128000 // len(words) + 1))[:128000]
-    text = text[:1000] + value + text[1000:90000] + urllib.parse.quote(json.dumps(value)) + text[90000:]
-    out, took = timed(redaction(value), text)
-    assert took < 0.2 and value not in out and out.count("<t0's password>") == 2, took
+
+    def message(size: int) -> str:  # (the value at 1/128 of the way, and JSON then percent encoded at 45/64)
+        text = (words * (size // len(words) + 1))[:size]
+        a, b = size // 128, size * 45 // 64
+        return text[:a] + value + text[a:b] + urllib.parse.quote(json.dumps(value)) + text[b:]
+    found = redaction(value)
+    out = found.scrub(message(128000))
+    assert value not in out and out.count("<t0's password>") == 2
+    grows_linearly(found.scrub, message, 16000)
     # (a 64 KB line of nothing but escapes and a 256-character value of escape characters, both ways: the worst kind)
     value = "".join(rng.choice("abcdef%\\-") for _ in range(256))
     text = "".join(rng.choice("abcdef%\\- ") for _ in range(64000))
     text = text[:5000] + value + text[5000:40000] + json.dumps(value) + text[40000:]
-    out, took = timed(redaction(value), text)
-    assert took < 0.2 and value not in out and out.count("<t0's password>") >= 2, took
+    found = redaction(value)
+    out = found.scrub(text)
+    assert value not in out and out.count("<t0's password>") >= 2
+
+    def escapes(size: int) -> str:  # (the same kind of line at another length: the value at 1/12, JSON at 5/8)
+        line = "".join(random.Random(f"cycle15-escapes-{size}").choice("abcdef%\\- ") for _ in range(size))
+        a, b = size // 12, size * 5 // 8
+        return line[:a] + value + line[a:b] + json.dumps(value) + line[b:]
+    grows_linearly(found.scrub, escapes, 16000)
 
 
 @pytest.mark.parametrize("hay, needle", [("aaaa", "aa"), ("abababa", "aba"), ("aabaabaa", "aabaa"), ("xyz", "y"),

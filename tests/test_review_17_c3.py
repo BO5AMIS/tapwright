@@ -140,7 +140,7 @@ TOUCHES = {
     ("daemon", "Daemon._press_done", "key"): "a backspace taking back the new line a Done key typed into a multiline field",
     ("daemon", "Daemon._press_done", "tap"): "an input accessory's or toolbar's Done button just above the keyboard",
     ("daemon", "Daemon._back", "tap"): "the navigation bar's back button, or outside a popover: leaving",
-    ("daemon", "Daemon._back", "swipe"): "the edge swipe back: leaving",
+    ("daemon", "Daemon._back", "swipe"): "the edge swipe back, and (2.2.0) a sheet pulled down by its grabber: leaving",
     # (2.1.0 round PF3) the same touches aimed by a slow app's picture
     ("daemon", "Daemon._toggle_by_picture", "tap"): "checked",
     ("daemon", "Daemon._type_by_picture", "tap"): "checked",  # its focusing tap
@@ -148,6 +148,8 @@ TOUCHES = {
     ("daemon", "Daemon._scroll_to_picture", "scroll"): "a drag through the screen (activates nothing)",
     ("daemon", "Daemon._back_by_picture", "tap"): "the screen's back control read from its picture: leaving",
     ("daemon", "Daemon._close_sheet", "tap"): "beside a sheet, to close it: leaving",
+    ("daemon", "Daemon._tap_close", "tap"): "a sheet's own close control (an X or Close in a top corner, 2.2.0): leaving",
+    ("daemon", "Daemon._system_touch", "system_tap"): "checked",  # (2.2.0: and a person's OK first, _system_ok)
     ("daemon", "Daemon._close_sheet", "swipe"): "a sheet pulled down: leaving",
     ("daemon", "Daemon._person_action", "tap"): "a person's own input from the live view",
     ("daemon", "Daemon._person_action", "path"): "a person's own input from the live view",
@@ -170,7 +172,8 @@ TOUCHES = {
     ("unlock", "PhoneLockScreen.press_keys", "_call"): "the lock screen's passcode keys (serve --phone, §18.6)",
     ("unlock", "PhoneLockScreen.type_secret", "_call"): "the lock screen's passcode, typed (serve --phone, §18.6)",
 }
-PRIMITIVES = {"tap", "swipe", "scroll", "path", "key", "type_text", "press_button", "long_press", "_press", "alert"}
+PRIMITIVES = {"tap", "swipe", "scroll", "path", "key", "type_text", "press_button", "long_press", "_press", "alert",
+              "system_tap"}
 RECEIVERS = {"s", "session"}
 
 
