@@ -62,7 +62,7 @@ def test_a_wait_longer_than_the_recheck_window_on_a_frozen_app_keeps_its_banner_
         d._recheck["a"] = (("Lab", "com.example.lab"), d.control.clock(), d.control.person_generation)
         taken: list[tuple] = []
 
-        async def taken_away(view, before, read=None, top=None):
+        async def taken_away(view, before, read=None, top=None, generation=None):
             taken.append(before)
             return "Mail came to the front after your touch; Lab was opened again."
         d._taken_away = taken_away
@@ -384,6 +384,20 @@ def test_a_take_whose_rename_fails_is_kept_whole_for_recover(tmp_path, monkeypat
     video_part = [p for p in tmp_path.iterdir() if p.name.endswith(".part") and ".frames." not in p.name]
     assert len(video_part) == 1 and video_part[0].stat().st_size > 0, parts
     assert not out.exists(), parts  # (the empty placeholder goes; recover reserves the name again)
+    # (REVIEW-LAST-213 L4) the kept pair then recovers into a playable take: the run's process is taken as gone, as a
+    # killed run's (its pid in the names is no process's)
+    from test_record_video import read_back
+    from test_record_video_212 import DEAD_PID
+    for p in list(tmp_path.iterdir()):
+        if p.name.endswith(".part"):
+            p.rename(p.with_name(p.name.replace(f".{os.getpid()}-", f".{DEAD_PID}-")))
+    assert recordvideo.run(str(out), recover=True) == 0, capsys.readouterr().err
+    saved = tmp_path / "take.recovered.mp4"
+    assert saved.exists() and not [p for p in tmp_path.iterdir() if p.name.endswith(".part")]
+    import json
+    times = read_back(saved)[2]
+    frames = json.loads((tmp_path / "take.recovered.frames.json").read_text("utf-8"))["frames"]
+    assert times == [100, 300] and [f["video_ms"] for f in frames] == times, (times, frames)
 
 
 @needs_av_213
