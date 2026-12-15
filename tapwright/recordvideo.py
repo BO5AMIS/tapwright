@@ -735,10 +735,37 @@ def _save_leftover(path: Path, lo: Leftover, tell: Callable[[str], None]) -> boo
     return True
 
 
+def starting_name(path: Path, pid: int) -> Path:
+    """(2.1.3, review 212 L5) The mark of a run to `path` that has made its placeholders but has no `.part` yet (it is
+    still connecting): `NAME.<pid>.starting`."""
+    return path.with_name(f"{path.name}.{pid}.starting")
+
+
+def starting(path: Path) -> bool:
+    """Is a run to `path` starting (starting_name, its process alive)? A dead run's mark is removed."""
+    from . import pidlock
+    pattern = re.compile(re.escape(path.name) + r"\.(\d+)\.starting")
+    try:
+        names = os.listdir(path.parent)
+    except OSError:
+        return False
+    going = False
+    for name in names:
+        m = pattern.fullmatch(name)
+        if m is None:
+            continue
+        pid = int(m.group(1))
+        if pid == os.getpid() or pidlock.process_alive(pid):
+            going = True
+        else:
+            _unlink(path.parent / name)
+    return going
+
+
 def recover_leftovers(path: Path, tell: Callable[[str], None]) -> tuple[int, int, int, int]:
     """Save the killed runs' files next to `path` (_save_leftover). Their empty placeholders, `path` and its frame list,
-    go too, unless a run to `path` is still going. Returns (saved, left as they were, removed with nothing to keep, runs
-    still going)."""
+    go too, unless a run to `path` is still going, or (2.1.3, review 212 L5) starting: those are its placeholders.
+    Returns (saved, left as they were, removed with nothing to keep, runs still going)."""
     dead, live = leftovers(path)
     saved = left = emptied = 0
     for lo in dead:
@@ -748,7 +775,7 @@ def recover_leftovers(path: Path, tell: Callable[[str], None]) -> tuple[int, int
         saved += done is True
         left += done is False
         emptied += done is None
-    if dead and not live:
+    if dead and not live and not starting(path):
         for p in (path, sidecar_path(path)):
             try:
                 if p.stat().st_size == 0:
@@ -1006,13 +1033,20 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
         print(NEED_PYAV, file=sys.stderr)
         return 2
     side = sidecar_path(path)
+    mark = starting_name(path, os.getpid())
     try:
+        # (2.1.3, review 212 L5) the mark first: until this run's .part files exist, it tells another run's recovery
+        # that the placeholders are this run's, not a killed run's
+        path.parent.mkdir(parents=True, exist_ok=True)
+        mark.touch()
         reserved = _reserve(path, side)
     except FileExistsError:
+        _unlink(mark)
         print(f"tapwright record-video: {path} (or its frame list) was just made by another run: choose another name",
               file=sys.stderr)
         return 2
     except OSError as e:
+        _unlink(mark)
         print(f"tapwright record-video: can't make {path} ({e.strerror or e})", file=sys.stderr)
         return 1
     committed = False
@@ -1035,6 +1069,7 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
         try:
             writer = writer_factory(path)
             sidecar = Sidecar(side, path.name, started)
+            _unlink(mark)  # (its frames .part shows the run is going now)
         except OSError as e:
             print(f"tapwright record-video: can't start the files ({_why(e)}); nothing was saved", file=sys.stderr)
             return 1
@@ -1142,6 +1177,7 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
                     part.abandon()
             for p in reserved:
                 _unlink(p)
+        _unlink(mark)
         if undo_close is not None:
             undo_close()
         finished.set()  # (a console that is closing may end the process now)

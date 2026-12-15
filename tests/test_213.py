@@ -1,5 +1,6 @@
 """2.1.3: the 2.1.2 reviews' deferred Lows. Every unanswered question of a session's start marks the runner; ..."""
 import asyncio
+import os
 
 import pytest
 from test_session import Recorder
@@ -235,3 +236,48 @@ def test_a_take_stopped_just_after_a_repeat_ends_where_it_was_stopped(tmp_path):
     w.commit()
     times, duration = _plays(out)
     assert times == [0, 1000, 2000] and duration is not None and abs(duration / 1e6 - 2.001) < 0.002, (times, duration)
+
+
+def test_a_starting_runs_placeholders_survive_another_runs_recovery(tmp_path, monkeypatch, capsys):
+    """REVIEW-212 L5: a run that has reserved take.mp4 and take.frames.json (0 bytes) but is still connecting has no .part
+    yet. Another run to the same --out with a killed run's leftover beside them deleted those placeholders, passed its
+    own check and recorded to the same name. The starting run's mark keeps them."""
+    from test_record_video import FakeSource, FakeWriter, Now
+    from test_record_video_212 import DEAD_PID, fake_part
+
+    from tapwright import recordvideo
+    from tapwright.recordvideo import Part
+
+    monkeypatch.setattr(video, "available", lambda: True)
+    out = tmp_path / "take.mp4"
+    seen: dict[str, object] = {}
+
+    def connect():  # while the first run connects, a killed run's leftover is there and a second run starts
+        video_part, frames_part = fake_part(tmp_path, DEAD_PID, b"")
+        seen["second"] = recordvideo.run(str(out), connect_fn=lambda: FakeSource([]), writer_factory=lambda p: FakeWriter(),
+                                         clock=Now(0), mono=Now(0.0))
+        seen["placeholders"] = out.exists() and recordvideo.sidecar_path(out).exists()
+        seen["leftover"] = video_part.exists() or frames_part.exists()
+        return FakeSource([Part(b"a", 1, 5, "screen")])
+
+    w = FakeWriter()
+    assert recordvideo.run(str(out), connect_fn=connect, writer_factory=lambda p: w, clock=Now(0), mono=Now(0.0)) == 0
+    err = capsys.readouterr().err
+    assert seen == {"second": 2, "placeholders": True, "leftover": False}, (seen, err)  # (the leftover is dealt with)
+    assert f"{out} already exists" in err and w.committed
+    assert not recordvideo.starting_name(out, os.getpid()).exists()  # (gone once the run's .part files exist)
+
+
+def test_a_killed_starting_runs_mark_is_removed_and_the_placeholders_go(tmp_path, capsys):
+    """A run killed while connecting leaves its mark (its pid is gone): the next recovery removes it, and the dead run's
+    placeholders go as before."""
+    from test_record_video_212 import DEAD_PID, fake_part
+
+    from tapwright import recordvideo
+
+    out = tmp_path / "take.mp4"
+    fake_part(tmp_path, DEAD_PID, b"")
+    mark = recordvideo.starting_name(out, DEAD_PID)
+    mark.write_bytes(b"")
+    assert recordvideo.run(str(out), recover=True) == 0, capsys.readouterr().err
+    assert not mark.exists() and not out.exists() and not recordvideo.sidecar_path(out).exists()

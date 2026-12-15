@@ -356,7 +356,9 @@ It prints the file, its length and the number of frames. `tapwright serve` must 
   frames the saved video holds; when its length can't be read, the frame list's `.part` is left as it was). A frame
   list whose video isn't beside it is never removed. The `.part` of a recording made by 2.1.1 or older has no index and can't be rebuilt;
   it is left where it is, and the command says so. A recording killed in its first second has written nothing yet
-  (empty `.part` files): they are removed, and the command says there was nothing to keep. The command says all this on stderr when it starts.
+  (empty `.part` files): they are removed, and the command says there was nothing to keep. While a recording connects to the
+  live view, before its `.part` files exist, an empty `demo.mp4.<pid>.starting` file marks `demo.mp4` as taken, so
+  another run's recovery never removes its empty placeholders; it goes once the recording has started. The command says all this on stderr when it starts.
 - Without PyAV the command stops with `pip install "tapwright[video]"` and records nothing (there is no fallback file).
 - Privacy: **a recording shows whatever is on the phone's screen**: notifications, other apps, anything. Record test
   data, and look at the file before you share it. Only Tapwright's own reads of Notification Center (the
