@@ -655,6 +655,15 @@ SYSTEM_OPENED_UNKNOWN = ("which app was in front before the touch on the system 
                          "now: if it isn't your app, go back to yours with open_app.")
 SYSTEM_OPENED_UNSEEN = ("which app was in front before the touch on the system layer couldn't be told, nor which is now; "
                         "look, and if another app came to the front, go back to yours with open_app.")
+# (PR #36, CodeRabbit) `back` and a sheet's close X read from the screen's picture: whether a field holds a draft can't be
+# told without the tree
+PICTURE_CLOSE_UNCHECKED = ("no_action: the sheet's close control, {said}, was read from the screen's picture, and a "
+                           "picture can't tell whether a text field holds typed text, which closing may throw away "
+                           "without asking: back doesn't tap it. Nothing was touched; tap it yourself at ({x}, {y}) if "
+                           "nothing typed would be lost, or look {{\"elements\": \"all\"}} to read the app's own elements.")
+# (PR #36, CodeRabbit) the line to the phone dropped as the app in front was asked after the touch
+SYSTEM_OPENED_LOST = ("the line to the phone dropped right after the touch on the system layer, so which app is in front "
+                      "now couldn't be told; look, and if another app came to the front, go back to yours with open_app.")
 SYSTEM_FREE = "a touch on a system layer, allowed by this phone's setting (tapwright serve --system-touches free)."
 SYSTEM_PILL_HEIGHT = 100.0  # points: a layer at the very top no taller than this is a pill (the Dynamic Island's)
 # (2.2.0) the owner's privacy switch (`tapwright serve --privacy off`), said at the end of each agent's first answer
@@ -5278,10 +5287,18 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                 found = ui.resolve(view.items, target)
             except Refused:
                 found = None
+            # (PR #36, CodeRabbit) a read of a banner's tree over the app (_banner_read): its elements are the system's,
+            # never a match (as wait_for's and _presence's); the wait goes on, and at its end the expect is unread
+            banner = self._banner_read()
+            if banner:
+                found = None
             if isinstance(found, ui.Element) and (batch.has_text(found, expect["text"]) if batch.shows_text(expect)
                                                   else batch.has_value(found, expect["value"])):
                 return None
             if self.control.clock() >= deadline:
+                if banner:
+                    raise Refused("timeout", self._expect_unread(expect, self._unread_message(
+                        kind, expect[kind], False, timeout, False, True, self._over_home(view))))
                 if found is None and self._tier_now() != "full":
                     # (R200v H2) the element may be among what the cut-short read left out
                     raise Refused("timeout", self._expect_unread(expect))
@@ -12192,7 +12209,15 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             raise Refused("not_allowed", SYSTEM_NOT_HERE.format(what="a replay, a route or a journey's own move"))
         x, y = target.point
         where = f"({round(x)}, {round(y)})"
-        layer = await self._system_layer_at((x, y))
+
+        async def ready() -> "tuple[str | None, str | None]":
+            # (PR #36, CodeRabbit) what the touch needs asked before it goes (the app in front, the dispatch gate every
+            # touch passes: explore's floor), and then, last, the layer at the point: no question of the daemon's lies
+            # between that read and the touch, so a layer of another kind that came during the questions is seen
+            front = await self._front_bundle()
+            await self._last_checks(tool, a, None, hit=False)
+            return front, await self._system_layer_at((x, y))
+        before, layer = await ready()
         if layer is None:
             raise Refused("not_actionable", SYSTEM_CLEAR.format(x=round(x), y=round(y)))
         free = self._system_free()
@@ -12202,15 +12227,16 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             await self._system_ok(tool, (x, y), layer)
             # (the wait let go of the phone: anything may have changed) gone: nothing is touched; (round 2, M1) another
             # kind of layer there now: the OK was for the one it named, so the person is asked again, for this one
-            now = await self._system_layer_at((x, y))
+            before, now = await ready()
             if now is None:
                 raise Refused("stale", SYSTEM_GONE.format(x=round(x), y=round(y)))
             if now == layer:
                 break
             self.log(f"system touch at {where}: the layer allowed was {layer}, now {now}: asked again")
             layer = now
-        before = await self._front_bundle()
-        await self._last_checks(tool, a, None, hit=False)  # (the one dispatch gate every touch passes: explore's floor)
+        # (the known limit: the layer's read and the runner's touch are two requests, and Session.system_tap's own hooks
+        # (Tapline's notice, the execution guard) run between them; a layer that changes in those milliseconds is touched
+        # as the one read. The runner has no check of a layer's kind to close it)
         self._touching(None)
         await self.session.system_tap(x, y, hold_ms)
         if (touched := _SYSTEM_TOUCHED.get()) is not None:
@@ -12236,9 +12262,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
     async def _system_layer_at(self, at: tuple[float, float]) -> str | None:
         """(2.2.0) What of the system is at the point now, in a few words for the person's request and the answer (its
         kind, never the layer's own text). One question at the status bar's clock (Session.clock_layer, as `alert` asks):
-        Notification or Control Center, or a pill or a banner over the status bar whose frame holds the point. Else what
-        is in front (the system over the app), else the hit test at the point (Session.banner_at). None when the phone
-        says the app (or the home screen) is there; a point it can't judge is named as such, and the person decides."""
+        Notification or Control Center, or a pill or a banner over the status bar whose frame holds the point. Else the
+        hit test at the point (Session.banner_at), with what is in front naming a layer it doesn't clear (the system over
+        the app). None when the phone says the app (or the home screen) is there, also while the system is over another
+        part of the screen (PR #36, CodeRabbit: a banner at the top, the point lower on the app); a point it can't judge
+        is named as such, and the person decides."""
         s = self.session
         try:
             ask = getattr(s, "clock_layer", None)
@@ -12255,9 +12283,9 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if frame[0] <= at[0] < frame[0] + frame[2] and frame[1] <= at[1] < frame[1] + frame[3]:
                 return _layer_words(frame)
         front = await self._front_state_now()
-        if front is not None and front.kind == session_module.FRONT_OVER:
-            return "something of the system over the app (an alert, Notification Center or Control Center)"
-        app = front.app if front is not None and front.kind == session_module.FRONT_APP else None
+        over = front is not None and front.kind == session_module.FRONT_OVER
+        app = front.app if front is not None and front.kind in (session_module.FRONT_APP, session_module.FRONT_OVER) \
+            else None
         try:
             ask = getattr(s, "banner_at", None)
             verdict = await ask(at, app) if callable(ask) else session_module.BANNER_UNASKED
@@ -12267,7 +12295,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             self.log(f"system touch: hit question: {type(e).__name__}")
             verdict = session_module.BANNER_UNSURE
         if verdict == session_module.BANNER_CLEAR:
+            # (PR #36, CodeRabbit) with the system over the app too (a banner at the top only), the point the hit test
+            # gives to the app is the app's: no system touch goes there
             return None
+        if over:  # (the system over the app, the point not the app's: named as before the hit test was asked)
+            return "something of the system over the app (an alert, Notification Center or Control Center)"
         if verdict == session_module.BANNER_OVER:
             frame = getattr(s, "over_frame", None)
             return _layer_words(frame) if frame else ("a system banner over the top of the screen (a notification, a "
@@ -12414,7 +12446,16 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         touched.clear()
         read = getattr(self.session, "read_app", None)
         fresh = read[1] if isinstance(read, tuple) and len(read) > 1 and read is not was else None
-        candidates = [fresh, await self._front_bundle()]
+        try:
+            front_now = await self._front_bundle()
+        except ConnectionLost as e:
+            # (PR #36, CodeRabbit) the touch went out and the call's answer stands: the dropped line is said to the
+            # supervisor (it reconnects), and the note says the app in front now couldn't be told
+            self.lost(e)
+            if fresh is None:
+                return "Note: " + SYSTEM_OPENED_LOST
+            front_now = None
+        candidates = [fresh, front_now]
         if before is None:
             now = next((b for b in candidates if b and b != SPRINGBOARD), None)
             if now is None:  # (the home screen in front now is said by the answer itself)
@@ -12855,7 +12896,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         own, why, rtl = await self._own_back_in_picture(close=close_box)
         if own is None and not why and "el" in close_box:
             # (2.2.0) no back control in the picture, and one small X in a top corner: the sheet's close control
-            return await self._tap_close(view, a, close_box["el"], "picture", False, pictured=True)
+            return await self._tap_close(view, a, close_box["el"], "picture", False)  # (PR #36: no_action, said where)
         if own is not None and (word := self._needs_person(own)) is not None:
             raise Refused("not_actionable", f"no_action: the control in the corner, \"{own.label}\" in the picture, says "
                                             f"\"{word}\": back doesn't tap it. Nothing was touched; tap it yourself if that "
@@ -12925,10 +12966,11 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
                                             "first, or tap the close control yourself if that is what you mean.")
         return shut, how
 
-    async def _tap_close(self, view, a: dict, close: ui.Element, how: str, listed: bool, pictured: bool = False) -> str:
+    async def _tap_close(self, view, a: dict, close: ui.Element, how: str, listed: bool) -> str:
         """(2.2.0) `back`'s tap on a sheet's close control, through the same checks and banner wait as its back button's;
-        a control whose words would need a person's OK is never `back`'s to tap. The answer says what `back` used.
-        `pictured`: a slow app's picture view (_back_by_picture), where no tree is read before or after."""
+        a control whose words would need a person's OK is never `back`'s to tap, nor (PR #36, CodeRabbit) one read from
+        the picture (`how` "picture": a cut read's, or a slow app's picture view's): no_action, with where it is. The
+        answer says what `back` used."""
         if how == "picture":
             said = f'"{close.label}" in the picture at {round(close.center[0])},{round(close.center[1])}'
         else:
@@ -12936,14 +12978,16 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if (word := self._needs_person(close)) is not None:
             raise Refused("not_actionable", f"no_action: the sheet's close control, {said}, says \"{word}\": back doesn't "
                                             "tap it. Nothing was touched; tap it yourself if that is what you mean.")
+        if how == "picture":
+            # (PR #36, CodeRabbit) no tree says what the fields hold (a person's typing included): an X read from the
+            # picture is never `back`'s to tap, on a cut read or a slow app's picture view; the agent, who knows what was
+            # typed, can
+            raise Refused("not_actionable", PICTURE_CLOSE_UNCHECKED.format(
+                said=said, x=round(close.center[0]), y=round(close.center[1])))
         self._dry(a, f"Would tap the sheet's close control: {said}.")
-        if pictured:
-            view.back_before = None if a.get("look", True) else (self.hub.latest, None)
-        else:
-            await self._back_before(view, a, listed or (how == "list" and view.tree is not None))
+        await self._back_before(view, a, listed or (how == "list" and view.tree is not None))
         await self.session.tap(ui.Target(x=close.center[0], y=close.center[1]))
-        return (f"Tapped the sheet's close control: {said}." if how != "picture"
-                else f"Tapped the sheet's close control, read from its picture: {said}.")
+        return f"Tapped the sheet's close control: {said}."
 
     @staticmethod
     def _needs_person(own: ui.Element) -> str | None:

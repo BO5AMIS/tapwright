@@ -2340,8 +2340,10 @@ def sheet_close(items: list[Element], screen: tuple[float, float],
     if one is None:
         return None
     across, down = _corner_size(screen)
+    # (PR #36, CodeRabbit) a switch or a slider there is a control too: their actions are toggle and adjust, not tap
     others = [e for e in items
-              if e is not one and (e.role == "button" or "tap" in e.actions or e.role == "input") and e.enabled
+              if e is not one and (e.role in ("button", "input", "switch", "slider") or "tap" in e.actions
+                                   or "toggle" in e.actions) and e.enabled
               and not e.in_alert and e.width > 0 and e.height > 0 and not _same_place(e, one)
               and 0 <= e.center[0] <= across and 0 <= e.center[1] <= down]
     return None if others else one

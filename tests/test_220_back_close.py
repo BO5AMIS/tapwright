@@ -322,7 +322,8 @@ def test_on_a_cut_read_the_agents_last_answers_close_control_is_taken():
     run(go)
 
 
-def test_on_a_cut_read_a_small_x_in_the_pictures_top_corner_is_taken():
+def test_on_a_cut_read_a_small_x_in_the_pictures_top_corner_is_found_and_said_never_tapped():
+    """(PR #36, CodeRabbit) a picture can't tell whether a field holds typed text: back says where the X is."""
     async def go():
         d = make()
         stop, task = await started(d)
@@ -332,9 +333,11 @@ def test_on_a_cut_read_a_small_x_in_the_pictures_top_corner_is_taken():
         d.session.tier, d.session.tree = "shallow", []
         d.session.runner_text = [ocr.Seen("X", (26, 95, 20, 20), 1.0), ocr.Seen("Fresh bread", (16, 300, 120, 20), 1.0)]
         await d.run_tool("a", "look", {"screenshot": False})
-        r = await d.run_tool("a", "back", {"look": False})
-        assert r["text"].startswith("Tapped the sheet's close control, read from its picture:")
-        assert d.session.tap_points == [(36.0, 105.0)] and "swipe" not in d.session.calls
+        with pytest.raises(Refused) as e:
+            await d.run_tool("a", "back", {"look": False})
+        assert e.value.code == "not_actionable"
+        assert str(e.value).startswith('no_action: the sheet\'s close control, "X" in the picture at 36,105, was read from')
+        assert d.session.tap_points == [] and "swipe" not in d.session.calls
         await feeder.stop()
         await finish(stop, task)
     run(go)
@@ -365,7 +368,8 @@ def test_on_a_cut_read_the_picture_x_only_alone_small_and_in_a_corner(lines):
 
 # ---- a slow app's picture view (no tree read) ----
 
-def test_on_a_slow_apps_picture_view_back_taps_the_sheets_x_with_no_tree_read():
+def test_on_a_slow_apps_picture_view_back_says_the_sheets_x_with_no_tree_read_and_never_taps_it():
+    """(PR #36, CodeRabbit) as on a cut read: the X read from the picture is said, with where it is, never tapped."""
     from test_picture_first_210 import LINES
     from test_picture_first_210c import ActSession, picture_view
 
@@ -375,9 +379,13 @@ def test_on_a_slow_apps_picture_view_back_taps_the_sheets_x_with_no_tree_read():
         d = make(s)
         stop, task = await started(d)
         before = await picture_view(s, d)
-        r = await d.run_tool("a", "back", {"screenshot": False})
-        assert r["text"].startswith('Tapped the sheet\'s close control, read from its picture: "✕" in the picture at 36,105.')
-        assert s.tap_points[-1] == (36.0, 105.0) and s.tree_reads() == before
+        taps = list(s.tap_points)
+        with pytest.raises(Refused) as e:
+            await d.run_tool("a", "back", {"screenshot": False})
+        assert e.value.code == "not_actionable"
+        assert str(e.value).startswith('no_action: the sheet\'s close control, "✕" in the picture at 36,105, was read')
+        assert "tap it yourself at (36, 105)" in str(e.value)
+        assert s.tap_points == taps and s.tree_reads() == before
         await finish(stop, task)
     run(go)
 

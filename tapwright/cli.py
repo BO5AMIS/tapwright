@@ -1734,9 +1734,7 @@ def main() -> int:
                           accounts=str(Path(a.accounts).expanduser().resolve()) if a.accounts else None,
                           maps=str(Path(a.maps).expanduser().resolve()) if a.maps else None, brief=a.brief,
                           no_hints=a.no_hints, system_touches=a.system_touches, privacy=a.privacy)
-        if a.privacy == "off":
-            from .service import PRIVACY_OFF_LINE
-            print(PRIVACY_OFF_LINE, file=sys.stderr)
+        # (PR #36, CodeRabbit: `Privacy: off` is said by server.serve, as the daemon that runs has it)
         return run(lambda: server.serve(port=port, keep_alive=a.keep_alive, new_token=a.new_token, phone=address,
                                         video=a.video, settle_on_video=a.settle_on_video, ceiling=ceiling))
     return run({"setup": setup, "doctor": doctor, "smoke": smoke, "probe": probe}[a.cmd], a)

@@ -57,8 +57,9 @@ Two things an agent couldn't do on a real phone. Runner 15 as before.
   banner, chip, filter, tab or delete; in a known sheet's own top corners, where its top bar's Done counts too, or on an
   ordinary screen only alone in the top-left corner), then the sheet's other ways out or the edge swipe, then, when the
   swipe moved nothing, a pull down by the sheet's grabber. On a screen whose elements were read in part, the close
-  control comes from the agent's last answer or one small X alone in the picture's top-left corner, and on a slow app's
-  picture view from that X too, only when no back control shows. An X in the middle of the screen, a search field's
+  control comes from the agent's last answer. One small X alone in the picture's top-left corner (also on a slow app's
+  picture view), when no back control shows, is never tapped: a picture can't tell whether a field holds typed text, so
+  `back` answers `no_action` with where the X is, and the agent taps it if nothing typed would be lost. An X in the middle of the screen, a search field's
   clear button, a tab, an alert's button or a system layer's is never taken, and a sheet with typed text in a field is
   never closed by its X (`no_action`, saying why; with no sheet known, a field anywhere on the screen counts). On a
   cut read after an answer that listed a sheet, only that sheet's own X counts, never one from the picture. The answer
