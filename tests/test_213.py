@@ -79,3 +79,16 @@ def test_a_wait_longer_than_the_recheck_window_on_a_frozen_app_keeps_its_banner_
         assert "Mail came to the front after your touch" in r["text"], r["text"]
         await finish(stop, task)
     asyncio.run(go())
+
+
+def test_a_frame_list_kept_without_its_video_says_how_to_stop_the_note(tmp_path, capsys):
+    """REVIEW-LAST-212 L3: a frame list kept without its video is never removed, so every later run to that --out repeats
+    the note: it says how to stop it."""
+    from test_record_video_cr34_212 import _frames_only
+
+    from tapwright import recordvideo
+
+    frames_part = _frames_only(tmp_path, frames=True)
+    assert recordvideo.run(str(tmp_path / "take.mp4"), recover=True) == 1
+    err = capsys.readouterr().err
+    assert frames_part.exists() and "left as it is; move or delete it to stop this note" in err, err

@@ -603,7 +603,7 @@ def _save_leftover(path: Path, lo: Leftover, tell: Callable[[str], None]) -> boo
         # (CodeRabbit, PR #34) frames with no video: the video was saved by an earlier recovery that couldn't write the
         # frame list (it said where this is), or the run was killed between the two. The only list of those frames
         tell(f"{lo.frames} is the frame list of a recording whose video isn't next to it (saved already as "
-             f"{path.stem}.recovered*.mp4, or never written): it is left as it is")
+             f"{path.stem}.recovered*.mp4, or never written): it is left as it is; move or delete it to stop this note")
         return False
     found = mp4_fragments(lo.video) if lo.video is not None else (0, 0)
     if found is None:
