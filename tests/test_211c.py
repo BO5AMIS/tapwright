@@ -242,13 +242,17 @@ def test_the_local_text_reading_never_reads_a_frame_from_before_the_touch(monkey
         async def phone(queued=True):
             return b"PHONE"
         d._phone_picture = phone
+        # (2.1.3) the frames' arrivals on a clock the test moves: on Windows Python 3.10's monotonic clock moves in
+        # 15.6 ms steps, and a frame published 10 ms after the touch could arrive "at" it
+        now = [500.0]
+        d.hub._mono = lambda: now[0]
         d.hub.publish(stream)
         await d._screen_text("accurate", implicit=True)
         assert read[-1] == stream  # (no touch yet: the fresh frame is read)
         d._touch_mono = d.hub.mono() + 0.001  # a touch after the newest frame
         await d._screen_text("accurate", implicit=True)
         assert read[-1] == b"PHONE"
-        await asyncio.sleep(0.01)
+        now[0] += 0.01
         d.hub.publish(stream)  # a frame after the touch
         await d._screen_text("accurate", implicit=True)
         assert read[-1] == stream
