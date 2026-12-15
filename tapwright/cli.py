@@ -1299,11 +1299,11 @@ def main() -> int:
                    help="repair what it can with the phone on USB: mount the developer disk image, install or "
                         "re-sign WebDriverAgent with the stored profile, refresh the network pairing")
     p.add_argument("--policy", metavar="FILE",
-                   help='a policy file: its words only add to what explore and a repair skip (an agent'"'"'s own actions are never restricted by it)')
+                   help='a policy file: its words only add to what explore, a repair and a bug check skip (an agent'"'"'s own actions are never restricted by it)')
     p = sub.add_parser("grants", help="the grants of a policy file, their counts and last uses; --revoke-all; unlock")
     p.add_argument("action", nargs="?", choices=["unlock"],
                    help="unlock: remove a stuck policy edit lock (refused while its holder is alive)")
-    p.add_argument("--policy", metavar="FILE", help='a policy file: its words only add to what explore and a repair skip (an agent'"'"'s own actions are never restricted by it)')
+    p.add_argument("--policy", metavar="FILE", help='a policy file: its words only add to what explore, a repair and a bug check skip (an agent'"'"'s own actions are never restricted by it)')
     p.add_argument("--revoke-all", action="store_true",
                    help="revoke every grant in the file (it stays there, marked revoked) and stop any running route "
                         "between moves")
@@ -1319,7 +1319,7 @@ def main() -> int:
     q.add_argument("--with", dest="with_", action="append", metavar="NAME=VALUE|NAME=@FILE",
                    help="a value for one of the route's variables; @FILE is the text of that file, read at each run")
     q.add_argument("--name", help="the schedule's name (default: the route's)")
-    q.add_argument("--policy", metavar="FILE", help='a policy file: its words only add to what explore and a repair skip (an agent'"'"'s own actions are never restricted by it)')
+    q.add_argument("--policy", metavar="FILE", help='a policy file: its words only add to what explore, a repair and a bug check skip (an agent'"'"'s own actions are never restricted by it)')
     q.add_argument("--accounts", metavar="FILE", help="the vault the run uses")
     q.add_argument("--maps", metavar="DIR", help="where the route's map is kept (default: ~/.tapwright/maps)")
     ss.add_parser("list", help="the schedules and their tasks")
@@ -1375,7 +1375,7 @@ def main() -> int:
     p.add_argument("--phone", nargs="?", const=PHONE_MODE, default=None, metavar="",
                        help='Enable configured automatic unlock at call start; whole-phone access already works without this flag.')
     p.add_argument("--policy", metavar="FILE",
-                   help='a policy file: its words only add to what explore and a repair skip (an agent'"'"'s own actions are never restricted by it)')
+                   help='a policy file: its words only add to what explore, a repair and a bug check skip (an agent'"'"'s own actions are never restricted by it)')
     p.add_argument("--no-dialog", action="store_true",
                    help="no person's OK in the host's dialog (for 1.6; kept as the daemon's setting)")
     p.add_argument("--accounts", metavar="FILE",
@@ -1514,7 +1514,7 @@ def main() -> int:
                    help="for this project only: its .mcp.json (Claude Code) or .cursor/mcp.json (Cursor), and its skill folders")
     rules = p.add_mutually_exclusive_group()
     rules.add_argument("--policy", metavar="FILE",
-                       help='a policy file: its words only add to what explore and a repair skip (an agent'"'"'s own actions are never restricted by it)')
+                       help='a policy file: its words only add to what explore, a repair and a bug check skip (an agent'"'"'s own actions are never restricted by it)')
     rules.add_argument("--no-policy", action="store_true", help='Deprecated compatibility flag; actions no longer use label-based policies.')
     p.add_argument("--ux-rules", metavar="FILE",
                    help="the house rules file to register with the server (see tapwright mcp --ux-rules); a rerun "
@@ -1534,7 +1534,7 @@ def main() -> int:
                        help='Enable configured automatic unlock at call start; whole-phone access already works without this flag.')
     rules = p.add_mutually_exclusive_group()
     rules.add_argument("--policy", metavar="FILE",
-                       help='a policy file: its words only add to what explore and a repair skip (an agent'"'"'s own actions are never restricted by it)')
+                       help='a policy file: its words only add to what explore, a repair and a bug check skip (an agent'"'"'s own actions are never restricted by it)')
     rules.add_argument("--no-policy", action="store_true",
                        help='Deprecated compatibility flag; actions no longer use label-based policies.')
     p.add_argument("--ux-rules", metavar="FILE",
@@ -1563,7 +1563,7 @@ def main() -> int:
         apps = [x.strip() for x in (a.apps or "").split(",") if x.strip()]
         try:
             if a.policy:
-                print('Tapwright controls the whole phone: --apps and --dedicated restrict nothing (no call is refused and no screen is held back for them), so keep to the apps your user gave you. --policy only adds words to what explore and a repair skip; --no-policy does nothing (all four are kept for compatibility).', file=sys.stderr)
+                print('Tapwright controls the whole phone: --apps and --dedicated restrict nothing (no call is refused and no screen is held back for them), so keep to the apps your user gave you. --policy only adds words to what explore, a repair and a bug check skip; --no-policy does nothing (all four are kept for compatibility).', file=sys.stderr)
             # (its words still reach explore's and a repair's skip floor, which they only add to; no other call reads them:
             # CodeRabbit, PR #20)
             chosen = policies.load(a.policy) if a.policy else None
@@ -1693,7 +1693,7 @@ def main() -> int:
         from .ceiling import Ceiling
         try:
             if a.policy:
-                print('Tapwright controls the whole phone: --apps and --dedicated restrict nothing (no call is refused and no screen is held back for them), so keep to the apps your user gave you. --policy only adds words to what explore and a repair skip; --no-policy does nothing (all four are kept for compatibility).', file=sys.stderr)
+                print('Tapwright controls the whole phone: --apps and --dedicated restrict nothing (no call is refused and no screen is held back for them), so keep to the apps your user gave you. --policy only adds words to what explore, a repair and a bug check skip (all three are kept for compatibility).', file=sys.stderr)
             # (serve --policy is the floor a call's own explore or repair policy only adds to, server.py; it restricts no other
             # call: CodeRabbit, PR #20)
             chosen = policies.load(a.policy) if a.policy else None
