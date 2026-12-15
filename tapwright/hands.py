@@ -564,12 +564,22 @@ class Hands:
 
     # ---- sending ----
     async def _send(self, report: Awaitable[None]) -> None:
+        """One report, SEND_WAIT at most. (2.1.3) Not asyncio.wait_for: on Python 3.10 and 3.11 it drops a cancellation
+        that comes as the report is sent (it returns the report's result instead), so a cancelled gesture went on to
+        its end (a 2 s drag kept moving the finger for 2 s). asyncio.wait never drops it."""
+        sending = asyncio.ensure_future(report)
         try:
-            await asyncio.wait_for(report, SEND_WAIT)
+            done, _ = await asyncio.wait({sending}, timeout=SEND_WAIT)
+        except asyncio.CancelledError:
+            sending.cancel()  # (as wait_for did: the report is cancelled with its caller, if it isn't sent yet)
+            raise
+        if not done:
+            sending.cancel()
+            raise _SendFailed(asyncio.TimeoutError(), timed_out=True) from None
+        try:
+            sending.result()
         except asyncio.CancelledError:
             raise
-        except asyncio.TimeoutError as e:
-            raise _SendFailed(e, timed_out=True) from None
         except Exception as e:  # noqa: BLE001 - mapped by the caller
             raise _SendFailed(e) from None
 
