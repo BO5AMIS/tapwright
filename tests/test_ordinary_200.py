@@ -208,7 +208,10 @@ def _back_after_a_stalled_read(resumes: bool, age: float = 0.7) -> int:
         s = _listing_session()
         d = make(s)
         stop, task = await started(d)
-        feeder = FrameFeeder(d.hub).start(then=b"A")
+        # (2.1.3) a frame every 20 ms, as a stream's (30 ms and more on the phone): 4 ms apart, frames fell on one instant
+        # of Windows Python 3.10's monotonic clock (15.6 ms steps), their gap measured 0, and nothing could be proven
+        # still
+        feeder = FrameFeeder(d.hub, every=0.02).start(then=b"A")
         await asyncio.sleep(0.1)
         await d.run_tool("a", "look", {"screenshot": False})
         await feeder.stop()  # the runner sends no frames while it reads: the newest is as old as the read

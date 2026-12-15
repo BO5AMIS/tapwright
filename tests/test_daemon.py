@@ -1830,6 +1830,16 @@ def test_a_settle_that_hits_the_cap_says_so(monkeypatch):
         d.hub.publish(b"A")
         await d.run_tool("a", "look", {"screenshot": False})
         feeder = FrameFeeder(d.hub).start(churn=True)
+        # (2.1.3) the touch's own change comes with it, not on the feeder's timer: the settle waits settle_first_frame
+        # (10 ms here) for a first frame, and on Windows Python 3.10 a 4 ms sleep of the feeder can take 15.6 ms
+        real_tap, touched = d.session.tap, [0]
+
+        async def tap(*a, **kw):
+            said = await real_tap(*a, **kw)
+            touched[0] += 1
+            d.hub.publish(b"touched %d" % touched[0])
+            return said
+        d.session.tap = tap
         r = await d.run_tool("a", "tap", TAP)
         text = r["text"].splitlines()
         assert text[-1] == ("Note: the screen was still changing after 0.2 s (an animation or video); "

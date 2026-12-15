@@ -44,7 +44,9 @@ def jpeg(grey: int) -> bytes:
 async def with_late(d, s):
     """A picture look, then the short read comes back whole and is kept (the stream shows "A" throughout)."""
     s.bonus = BonusRead(LATE_XML, 300.0)
-    feeder = FrameFeeder(d.hub).start(then=b"A")
+    # (2.1.3) a frame every 20 ms, as a stream's: 4 ms apart, frames fell on one instant of Windows Python 3.10's
+    # monotonic clock (15.6 ms steps), their gap measured 0, the screen was never proven the same, and nothing was kept
+    feeder = FrameFeeder(d.hub, every=0.02).start(then=b"A")
     await asyncio.sleep(0.05)
     await d.run_tool("a", "look", {"screenshot": False})
     await idle(d, s, lambda: d._late is not None)

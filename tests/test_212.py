@@ -279,12 +279,20 @@ def test_the_daemons_watchdog_asks_the_device_channel_before_saying_gone(witness
             async def foreground_apps():
                 return ["com.example.shop"]
             device.foreground_apps = foreground_apps
+        # (2.1.3) the supervisor's reconnect waits until the check is done: it could make the state live while the check
+        # asked the device channel (seen on Windows Python 3.10), and the watchdog then had nothing to say
+        reconnect = asyncio.Event()
+
+        async def connect():
+            await reconnect.wait()
+        d._connect = connect
         d._set_state("reconnecting", "the connection dropped")
         now[0] = 61.0  # (the grace has passed, the daemon still reconnecting)
         await d.watch_once()
         said = [line for line in logged if line.startswith("Watchdog:")]
         assert said == ([watchdog.GONE_USB] if witness == "none" else [watchdog.NOT_ANSWERING])
         stop.set()
+        reconnect.set()
         await asyncio.wait_for(task, 2)
     run(go)
 

@@ -124,10 +124,10 @@ def test_n_f2_a_hold_past_hit_held_answers_not_answering_and_never_costs_the_lin
         r = await d.run_tool("a", "close_app", {"app": "com.example.shop"})
         assert r["text"].startswith("Closed com.example.shop.") and "hasn't answered" not in r["text"]
         assert s.device.kill_asks == [SHOP[1]] and d.state == "live" and d.stuck is None and s.runner_held is None
-        closed = time.monotonic()
+        closed = len(s.runner_asks)  # (2.1.3: by count, not time: on Windows py3.10 the clock moves in 15.6 ms steps)
         r = await d.run_tool("a", "look", {"screenshot": False})
         assert r["text"].startswith("Screen ") and "App: Shop (com.example.shop)" in r["text"]
-        assert "front" in [k for k, t in s.runner_asks if t > closed]  # (the runner asked as usual again)
+        assert "front" in [k for k, _ in s.runner_asks[closed:]]  # (the runner asked as usual again)
         assert d._attempts == attempts and d.state == "live"
         await finish(stop, task)
     run(go)

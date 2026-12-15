@@ -50,8 +50,18 @@ def test_ux_check_checks_nothing_of_an_app_that_was_in_front_for_the_read_and_le
         async def to_theirs():  # the way back is queued only once this has run, behind what was queued before it
             s.foreground, s.tree = "com.other.mail", list(theirs)
             later.append(asyncio.ensure_future(d.control.agent(back_to_mine)))
+        # (2.1.3) the other client acts once ux_check's turn has begun (its read of the screen), not after a 5 ms
+        # sleep: on Windows Python 3.10 the sleep could end before ux_check took its turn, and the other app was then
+        # in front for the whole check
+        in_turn, real_read = asyncio.Event(), d._silent_read
+
+        async def silent_read(view):
+            in_turn.set()
+            await asyncio.sleep(0.02)  # (the read takes a moment: the other client's action queues meanwhile)
+            return await real_read(view)
+        d._silent_read = silent_read
         checking = asyncio.ensure_future(d.run_tool("a", "ux_check", {}, scope=Scope((APP,))))
-        await asyncio.sleep(0.005)
+        await in_turn.wait()
         other = asyncio.ensure_future(d.control.agent(to_theirs))
         try:
             await checking

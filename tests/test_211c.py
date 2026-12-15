@@ -126,17 +126,25 @@ def test_a_change_the_last_action_made_and_that_stood_still_is_not_a_screen_chan
         d.session.hands_at = 11.0
         rect = (100.0, 800.0, 100.0, 100.0)
         s.items = [button("e1", "Add one", "plus", rect=rect)]
-        d.hub.publish(_frame_jpeg(80, 250))  # (the last tap's count changing)
+        # (2.1.3) the frames' arrivals on a clock the test moves, 20 ms a frame: on Windows Python 3.10's monotonic
+        # clock moves in 15.6 ms steps, and the settle's end fell on the same instant as the frames before it
+        now = [500.0]
+        d.hub._mono = lambda: now[0]
+
+        def put(jpeg: bytes) -> None:
+            now[0] += 0.02
+            d.hub.publish(jpeg)
+        put(_frame_jpeg(80, 250))  # (the last tap's count changing)
         for _ in range(3):
-            d.hub.publish(_frame_jpeg(80, 200))  # ... and standing: that action's settle ended still
+            put(_frame_jpeg(80, 200))  # ... and standing: that action's settle ended still
         d._still_mono = d.hub.mono()
-        await asyncio.sleep(0.01)
+        now[0] += 0.01
         for _ in range(2):
-            d.hub.publish(_frame_jpeg(80, 200))
+            put(_frame_jpeg(80, 200))
         before = d.hub.latest
         d._touch_mono = d.hub.mono()
         for _ in range(4):
-            d.hub.publish(_frame_jpeg(80, 150))
+            put(_frame_jpeg(80, 150))
         settled = daemon_module.Settled(0.4, True, False, True)
         await d._judge_hands("tap", 10.0, settled, daemon_module.ui.Target(id="plus"), (d.session.hands_at, None),
                              since=before)

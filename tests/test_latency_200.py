@@ -56,11 +56,12 @@ def test_a_stale_list_is_given_at_once_and_read_again_behind_the_call(monkeypatc
     async def go():
         s, phone, _ = a_session()
         await s.apps()
-        monkeypatch.setattr(session_module, "APPS_STALE", 0.0)
+        monkeypatch.setattr(session_module, "APPS_STALE", -1.0)  # (stale at once: py3.10 on Windows may measure 0 s)
         phone.listed.append({"bundle_id": "app.example.two", "name": "Two", "version": "1", "build": "1"})
         phone.takes = 0.05
-        began = asyncio.get_running_loop().time()
-        assert len(await s.apps()) == 1 and asyncio.get_running_loop().time() - began < 0.04  # nothing was waited for
+        # nothing was waited for: the call answers while the read behind it is still going (not a time bound: on a busy
+        # computer, or py3.10's 15.6 ms clock on Windows, the time measured says nothing certain)
+        assert len(await s.apps()) == 1 and s._apps_task is not None and not s._apps_task.done()
         assert len(await s.apps()) == 1
         await s._apps_task
         assert phone.reads == 2  # one read behind, not one for each call
@@ -72,7 +73,7 @@ def test_a_failed_read_behind_a_call_fails_nothing(monkeypatch):
     async def go():
         s, phone, _ = a_session()
         kept = await s.apps()
-        monkeypatch.setattr(session_module, "APPS_STALE", 0.0)
+        monkeypatch.setattr(session_module, "APPS_STALE", -1.0)  # (stale at once: py3.10 on Windows may measure 0 s)
 
         async def broken():
             raise RuntimeError("the phone's app list can't be had")
