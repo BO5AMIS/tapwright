@@ -38,3 +38,44 @@ def test_a_dropped_line_at_window_size_doesnt_mark_the_runner(phone):
     with pytest.raises(ConnectionLost):
         asyncio.run(s.ensure())
     assert s.unanswered_at is None
+
+
+def test_a_wait_longer_than_the_recheck_window_on_a_frozen_app_keeps_its_banner_check():
+    """REVIEW-LAST-212 L2: a `wait` on a stuck app sleeps first and makes the top touch's check after; its age was
+    measured from the touch to after the sleep, so `wait 10` dropped it and the agent never heard a banner took its
+    touch. The age is measured to the call's start now."""
+    from fakes import FakeSession
+    from test_daemon import finish, make, started, until_stuck
+
+    from tapwright import daemon as daemon_module
+
+    async def go():
+        s = FakeSession()
+        s.stuck = AppNotAnswering("com.example.lab", "Lab")
+        d = make(s, ready_wait=2.0)
+        stop, task = await started(d, until=())
+        await until_stuck(d)
+        d._recheck["a"] = (("Lab", "com.example.lab"), d.control.clock(), d.control.person_generation)
+        taken: list[tuple] = []
+
+        async def taken_away(view, before, read=None, top=None):
+            taken.append(before)
+            return "Mail came to the front after your touch; Lab was opened again."
+        d._taken_away = taken_away
+        fake_sleep = d.control.sleep
+
+        async def sleep(seconds):
+            await fake_sleep(seconds)
+            if seconds == 10.0:  # the app answers again during the wait
+                s.stuck = None
+                for _ in range(300):
+                    if d.state == "live":
+                        break
+                    await asyncio.sleep(0.01)
+        d.control.sleep = sleep
+        assert 10.0 > daemon_module.RECHECK_WITHIN
+        r = await d.run_tool("a", "wait", {"seconds": 10.0, "screenshot": False})
+        assert taken == [("Lab", "com.example.lab")]
+        assert "Mail came to the front after your touch" in r["text"], r["text"]
+        await finish(stop, task)
+    asyncio.run(go())

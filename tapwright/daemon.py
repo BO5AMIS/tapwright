@@ -6345,23 +6345,26 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         after the answer's check (seen on the phone 2026-11-11 with look: false), so the agent's next call asks
         again, if it comes within RECHECK_WITHIN and no person acted in between (Tapline's review)."""
         if taken is None and before is not None and self.session.top_touch:
-            self._recheck[client_id] = (before, time.monotonic(), self.control.person_generation)
+            self._recheck[client_id] = (before, self.control.clock(), self.control.person_generation)
         else:
             self._recheck.pop(client_id, None)
 
-    async def _check_again(self, client_id: str, name: str) -> None:
+    async def _check_again(self, client_id: str, name: str, asked_at: float | None = None) -> None:
         """At an agent's call: the check _recheck_later left for it. Done before personal mode's own check of the
         app in front, so the agent hears that a banner took its touch rather than `not_allowed`. An action is
         refused `stale` (its refs are for the app, back in front now); a look carries the note. `apps` reads
         nothing of the screen and leaves the check for the next call; open_app makes it moot. (CodeRabbit, PR #34) A
-        `wait` that waits first (_waits_first) makes it after its sleep (_wait_out): made now, it would refuse at once."""
+        `wait` that waits first (_waits_first) makes it after its sleep (_wait_out): made now, it would refuse at once.
+        (2.1.3, REVIEW-LAST-212 L2) `asked_at`: when the call came (the controller's clock), for such a wait: the
+        check's age is measured to then, so a wait longer than RECHECK_WITHIN keeps it."""
         if name == "apps" or self._waits_first(name) or (pending := self._recheck.pop(client_id, None)) is None \
                 or name == "open_app":
             return
         if isinstance(self.stuck, session_module.RunnerHeld):
             return  # (round N: only a way out gets here then; nothing of the screen can be read)
         before, when, persons = pending
-        if time.monotonic() - when > RECHECK_WITHIN or self.control.person_generation != persons:
+        now = self.control.clock() if asked_at is None else asked_at
+        if now - when > RECHECK_WITHIN or self.control.person_generation != persons:
             return
         await self.wait_connected()
         view = self.control.client(client_id)
@@ -8094,6 +8097,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         again answers as `wait` does, with the check a top touch left for this call (_check_again, CodeRabbit PR #34);
         else the refusal, said after the wait."""
         seconds = args["seconds"]
+        asked_at = self.control.clock()
         await self.control.sleep(seconds)
         if isinstance(self.stuck, session_module.RunnerHeld):
             try:
@@ -8104,7 +8108,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
             if answered:
                 self._end_held("after a wait")
         if self.stuck is None and self._connected.is_set():
-            await self._check_again(client_id, "wait")
+            await self._check_again(client_id, "wait", asked_at)
             if (taken := self._taken_notes.pop(client_id, None)) is not None:
                 notes = [*notes, taken]
             return await self._wait(view, args, notes, shot, slept=True)
