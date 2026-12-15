@@ -152,7 +152,7 @@ def test_a_copy_that_fails_keeps_the_fragmented_take(tmp_path, monkeypatch):
 
     from tapwright import recordvideo
 
-    def broken(src, dst):
+    def broken(src, dst, end_ms=None):
         dst.write_bytes(b"half")
         raise OSError(28, "No space left on device")
     monkeypatch.setattr(recordvideo, "remux", broken)
@@ -192,3 +192,46 @@ def test_a_take_kept_fragmented_is_said(tmp_path, monkeypatch, capsys):
                            writer_factory=lambda p: w, clock=Now(0), mono=Now(0.0)) == 0
     err = capsys.readouterr().err
     assert f"{out} is kept as a fragmented MP4" in err and "the disk is full" in err, err
+
+
+@needs_av_213
+def test_a_run_killed_on_a_still_screen_loses_about_the_last_second_at_most(tmp_path):
+    """REVIEW-212 L3: a still screen's repeat was held, and a fragment closed only when the next repeat came, so a kill
+    there lost about two seconds (3.5 s run: the video on the disk ended at 2.1 s). The repeat is muxed at once now:
+    each repeat closes the fragment before it, and the kill loses about the last second at most."""
+    from test_record_video_212 import decoded_times, run_and_kill
+    from test_record_video_cr34_212 import KILLED_STILL
+
+    from tapwright import recordvideo
+
+    done = run_and_kill(KILLED_STILL, tmp_path)
+    assert done.returncode == 9, done.stderr
+    part = tmp_path / done.stdout.strip()
+    times = decoded_times(part)
+    assert times[:2] == [0, 100] and times == sorted(times)
+    end, _ = recordvideo._video_facts(part)
+    assert end is not None and end >= 3500 - 1100, (end, times)
+
+
+@needs_av_213
+def test_a_take_stopped_just_after_a_repeat_ends_where_it_was_stopped(tmp_path):
+    """The repeat muxed at once has a provisional length (a second); the finished copy's last picture lasts until the
+    stop, not a second past it."""
+    from test_record_video_212 import jpeg
+
+    from tapwright import recordvideo
+    from tapwright.recordvideo import Part, Recorder
+
+    out = tmp_path / "end.mp4"
+    out.write_bytes(b"")
+    w = recordvideo.Mp4Writer(out)
+    r = Recorder(w, start_ms=0)
+    r.add(Part(jpeg(1), 1, 0, "screen"), 0)
+    for now in range(100, 2200, 100):
+        r.tick(now)
+    assert r.repeated_ms == 2000
+    r.finish(2001)
+    w.close(max(2001, r.video_end))
+    w.commit()
+    times, duration = _plays(out)
+    assert times == [0, 1000, 2000] and duration is not None and abs(duration / 1e6 - 2.001) < 0.002, (times, duration)

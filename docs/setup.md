@@ -350,7 +350,7 @@ It prints the file, its length and the number of frames. `tapwright serve` must 
   `--seconds`: give the limit more than `--seconds`, or run it in a terminal of its own. If it is killed anyway (no
   chance to finish), nothing is lost but about the last second: while it records, the video is written as a fragmented
   MP4 (a fragment about every second; on a screen that stands still its picture is written again each second, so a
-  kill there loses about two seconds at most) and the frame list is valid JSON after every frame, both in
+  kill there loses about the last second at most too) and the frame list is valid JSON after every frame, both in
   `demo.mp4.<id>.part` files. `tapwright record-video --out demo.mp4 --recover` (or the next recording to `demo.mp4`)
   saves them as `demo.recovered.mp4` and `demo.recovered.frames.json` (marked `"recovered": true`, listing only the
   frames the saved video holds; when its length can't be read, the frame list's `.part` is left as it was). A frame

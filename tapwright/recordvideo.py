@@ -85,7 +85,8 @@ MUX_OPTIONS = {"movflags": "frag_keyframe+delay_moov+default_base_moof", "frag_d
                "flush_packets": "1"}
 # (CodeRabbit, PR #34) ms a still screen's picture waits before it is encoded again: the newest packet is held until the
 # next one comes and a fragment closes only when a later packet arrives, so without new packets a kill lost everything
-# since the last picture. Encoded again each second, a kill on a still screen loses about two seconds at most.
+# since the last picture. (2.1.3, review 212 L3) The repeat's packet is muxed at once (Mp4Writer._send_held), which
+# closes the fragment before it: a kill on a still screen loses about the last second at most.
 STILL_REPEAT_MS = 1000
 STOP_SIGNALS = ("SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP")  # each only asks the loop to stop
 CLOSE_GRACE = 4.5  # s: Windows ends a process 5 s after its console is closed; the file is finished before that
@@ -296,6 +297,7 @@ class Mp4Writer:
         self._held = None  # the newest packet: its duration is known only when the next one (or the end) comes
         self._picture: Image.Image | None = None  # the newest picture, at the video's size (repeat encodes it again)
         self.kept_fragmented: str | None = None  # (2.1.3) why commit kept the fragmented file as the take, if it did
+        self.end_ms: int | None = None  # (2.1.3) where close said the video ends: the copy's last picture lasts until it
 
     def _open_with(self, name: str, size: tuple[int, int]) -> None:
         """One encoder, opened here with the file's own options. Raises when it can't be used for a file."""
@@ -347,7 +349,23 @@ class Mp4Writer:
         if self.container is None or self._picture is None or (self.last_pts is not None and video_ms <= self.last_pts):
             return False
         self._encode(self._picture, video_ms)
+        self._send_held()
         return True
+
+    def _send_held(self) -> None:
+        """(2.1.3, review 212 L3) A still screen's repeat is muxed at once instead of held, with a provisional duration
+        (STILL_REPEAT_MS, when the next repeat comes if the screen stays still): it comes a second or more after the
+        fragment before it began, so muxing it closes that fragment, which goes to the disk. Held, it closed the fragment
+        only at the next repeat, and a kill lost about two seconds. The provisional duration is the last picture's length
+        only in a `.part` a kill leaves: each fragment says where it starts, so the next picture is at its own time, and
+        the finished copy takes each picture's length from the next one's time and the last one's from `end_ms`
+        (remux)."""
+        held, self._held = self._held, None
+        if held is None:
+            return
+        if held.time_base:
+            held.duration = max(1, int(STILL_REPEAT_MS / 1000 / held.time_base))
+        self.container.mux(held)
 
     def _encode(self, picture: Image.Image, video_ms: int) -> None:
         import av
@@ -372,6 +390,7 @@ class Mp4Writer:
         """Finish the file: the last picture lasts until `end_ms` on the video's clock."""
         if self.container is None:
             return
+        self.end_ms = end_ms
         try:
             self._mux(self.stream.encode(None))
             if self._held is not None:
@@ -391,7 +410,7 @@ class Mp4Writer:
         fails the fragmented file is the take (it plays) and `kept_fragmented` says why: the take is never lost for it."""
         plain = plain_name(self.part)
         try:
-            remux(self.part, plain)
+            remux(self.part, plain, self.end_ms)
             os.replace(plain, self.path)
         except Exception as e:  # noqa: BLE001 - any failure of the copy: the fragmented file is kept
             _unlink(plain)
@@ -418,19 +437,29 @@ def plain_name(part: Path) -> Path:
     return part.with_name(part.name + ".plain")
 
 
-def remux(src: Path, dst: Path) -> None:
+def remux(src: Path, dst: Path, end_ms: int | None = None) -> None:
     """(2.1.3) `src`'s video copied into `dst` as a plain MP4 with its index first (`+faststart`): the packets as they
-    are, with their times, so the pictures and where they are in the video don't change."""
+    are, with their times, so the pictures and where they are in the video don't change. Each picture lasts until the
+    next one's time; the last one until `end_ms` (ms on the video's clock), when given and after it (a still screen's
+    last repeat was muxed with a provisional duration, Mp4Writer._send_held)."""
     import av
     with av.open(str(src)) as given:
         stream = given.streams.video[0]
         with av.open(str(dst), "w", format="mp4", options={"movflags": "+faststart"}) as out:
             copy = out.add_stream_from_template(stream)
+            last = None
             for packet in given.demux(stream):
                 if packet.dts is None:
                     continue  # (the demuxer's empty packet at the end)
+                if last is not None:
+                    out.mux(last)
                 packet.stream = copy
-                out.mux(packet)
+                last = packet
+            if last is not None:
+                tb = last.time_base
+                if end_ms is not None and tb and last.pts is not None and Fraction(end_ms, 1000) > last.pts * tb:
+                    last.duration = max(1, round((Fraction(end_ms, 1000) - last.pts * tb) / tb))
+                out.mux(last)
 
 
 def sidecar_path(out: Path) -> Path:
@@ -1019,7 +1048,7 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
         tell(stop_words(os.getpid(), bool(seconds), sys.platform == "win32")
              + ". A background shell with a time limit (an agent's "
              "command, a CI step) may end it first: give that limit more than --seconds, or run it in a terminal of its "
-             f"own. If it is ended anyway, what it recorded up to about the last second (two on a still screen) stays in {path.name}.<id>.part: "
+             f"own. If it is ended anyway, what it recorded up to about the last second stays in {path.name}.<id>.part: "
              f"`tapwright record-video --out {path} --recover` (or the next recording to {path.name}) saves it as "
              f"{recovered_name(path).name}.")
         first_note = mono() + NO_FRAME_NOTE
