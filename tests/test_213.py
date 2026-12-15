@@ -281,3 +281,53 @@ def test_a_killed_starting_runs_mark_is_removed_and_the_placeholders_go(tmp_path
     mark.write_bytes(b"")
     assert recordvideo.run(str(out), recover=True) == 0, capsys.readouterr().err
     assert not mark.exists() and not out.exists() and not recordvideo.sidecar_path(out).exists()
+
+
+def test_an_unplugged_phone_is_said_gone_after_the_grace_not_half_a_minute_later():
+    """REVIEW-212 L6: after a real unplug ("no-device") the process list had answered within CHANNEL_FRESH (30 s), so the
+    state counted as answering: held as not answering, its gone time reset, and "gone" said about 30 s after GRACE."""
+    from tapwright import watchdog
+
+    said, now = [], [0.0]
+    w = watchdog.Watchdog(lambda kind, text: said.append((kind, text)), clock=lambda: now[0], grace=60)
+    w.state("live", "USB")
+    for t in range(1, 31, 5):  # the channel's last answer, from before the unplug, is still fresh
+        now[0] = t
+        w.state("no-device", answering=True)
+    for t in range(31, 61, 5):
+        now[0] = t
+        w.state("no-device")
+    assert said == []
+    now[0] = 61
+    w.state("no-device")
+    assert said == [("gone", watchdog.GONE_USB)]
+
+
+def test_the_daemons_watchdog_never_takes_a_fresh_channel_for_a_phone_found_gone():
+    import time
+
+    from test_daemon import finish, make, started
+
+    from tapwright import watchdog
+
+    async def go():
+        logged: list = []
+        d = make(log=logged.append)
+        now = [0.0]
+        d.watchdog = watchdog.Watchdog(d._watchdog_say, clock=lambda: now[0], grace=60)
+        stop, task = await started(d)
+        await d.run_tool("a", "look", {"screenshot": False})
+        asked: list[int] = []
+
+        async def foreground_apps():
+            asked.append(1)
+            return ["com.example.shop"]
+        d.session.device.foreground_apps = foreground_apps
+        d.session.device.channel_at = time.monotonic()  # (answered just before the unplug)
+        now[0] = 1.0
+        d._set_state("no-device", "phone not found: plug it in and unlock it")
+        now[0] = 61.0
+        await d.watch_once()
+        assert [line for line in logged if line.startswith("Watchdog:")] == [watchdog.GONE_USB] and asked == []
+        await finish(stop, task)
+    asyncio.run(go())

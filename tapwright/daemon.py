@@ -2532,7 +2532,8 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
         if watch is not None:
             # (2.1.2: the device channel's newest answer, as watch_once takes it; no question from here)
             watch.state(state, getattr(self.session.device, "via", None),
-                        answering=state not in watchlib.UP and self._channel_fresh())
+                        answering=state not in watchlib.UP and state not in watchlib.NO_DEVICE
+                        and self._channel_fresh())
         if state in ("live", "locked"):
             self._connected.set()
         else:
@@ -2974,7 +2975,7 @@ class Daemon(bugtool.BugTools, exploretool.ExploreTools, journey_tool.JourneyToo
 
     async def watch_once(self) -> None:
         answering = False
-        if self.state not in watchlib.UP and self.state not in watchlib.STUCK:
+        if self.state not in (*watchlib.UP, *watchlib.STUCK, *watchlib.NO_DEVICE):  # (2.1.3: no phone: nothing to ask)
             answering = await self._device_answers()
         self.watchdog.state(self.state, getattr(self.session.device, "via", None), answering=answering)
         now = time.monotonic()
