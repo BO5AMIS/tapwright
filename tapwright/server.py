@@ -825,7 +825,12 @@ async def serve(port: int = DEFAULT_PORT, keep_alive: bool = False, new_token: b
             # (1.10.0) keep_alive and accounts: what `service status` compares with the service's flags (R191 M4)
             store.write_serve_info({"pid": os.getpid(), "port": actual, "token": token,
                                     "started": int(time.time()), "keep_alive": bool(keep_alive),
-                                    "accounts": getattr(ceiling, "accounts", None) if ceiling is not None else None})
+                                    "accounts": getattr(ceiling, "accounts", None) if ceiling is not None else None,
+                                    # (2.2.0) what `service status` and `doctor` say of the owner's privacy switch
+                                    "privacy": getattr(ceiling, "privacy", "on") if ceiling is not None else "on",
+                                    # (round 3, review 220b L3) compared with the saved flags by `service status`
+                                    "system_touches": (getattr(ceiling, "system_touches", "ask") if ceiling is not None
+                                                       else "ask")})
             log.info("listening on http://127.0.0.1:%d", actual)
             print(f"Tapwright is serving on port {actual}; open the live view with `tapwright view`", flush=True)
             serving = asyncio.create_task(server.serve(sockets=[sock]))

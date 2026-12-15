@@ -2230,6 +2230,154 @@ def own_back(items: list[Element], screen: tuple[float, float], rtl: bool | None
     return found[0] if len(found) == 1 else one_thing(found)
 
 
+# (2.2.0) how an agent asks to touch the system layer itself, said at the end of every refusal a layer makes (kept here,
+# where the MCP server can leave it out of 1.8.5's answers: their listing has no `system`, round 2 L2)
+SYSTEM_ASK = ("To touch the system layer itself (close a timer's pill, stop an alarm), tap its point with system: true: "
+              "a person must allow it.")
+
+
+# (2.2.0) A sheet's close control, what `back` takes when the screen has no back button (a shopping app's product page
+# shown as a sheet, a round X at its top left, phone 2026-12-03). (Round 2, M2) an allow-list: a label that is exactly one
+# of CLOSE_LABELS (case-folded and trimmed: Close, Dismiss, an X glyph, "Close" in a few languages), or an id whose whole
+# last word is close or dismiss, or that ends in closeButton / dismissButton (`closeButton`, `ic_close`, `sheet_close`,
+# `modalDismiss`, `btnDismiss`), never an id with a word of CLOSE_NOT anywhere (`bannerClose`, `chip-close`,
+# `filterChipClose`, `tab_close`, `deleteX`). "Done" only as a known sheet's own top bar's control (sheet_close)
+CLOSE_LABELS = frozenset(w.casefold() for w in (
+    "close", "dismiss", "x", "×", "✕", "✖", "⨯", "إغلاق", "اغلاق", "schließen", "fermer", "cerrar", "chiudi", "fechar",
+    "sluiten", "stäng", "lukk", "luk", "sulje", "zamknij", "kapat", "закрыть", "閉じる", "关闭", "關閉", "닫기", "סגור"))
+CLOSE_WORDS = frozenset({"close", "dismiss"})
+# a word anywhere in an id that makes its close something else's: a banner's, a promo's, a chip's or a filter's, a
+# tab's, a player's, or a control that deletes, removes or clears
+CLOSE_NOT = frozenset({"banner", "promo", "ad", "ads", "toast", "tooltip", "tip", "snackbar", "notification", "cookie",
+                       "coupon", "offer", "chip", "tag", "filter", "search", "tab", "trash", "delete", "remove", "clear",
+                       "video", "player", "account", "window", "door", "trade", "deal", "position", "store", "shop",
+                       "auto"})
+CLOSE_ROLES_NOT = frozenset({"tab", "cell", "link"})  # a tab bar's item, a row or a link is never a close control
+CLOSE_GLYPHS = frozenset({"x", "×", "✕", "✖", "╳", "⨯"})  # a close control's glyph as the picture's text reads it
+CLOSE_MAX = (120.0, 80.0)  # points across and down a close control fits in (a round X is about 30 to 44 pt)
+CLOSE_GLYPH_MAX = 48.0  # points: a picture's X glyph larger than this is a letter or a logo, not a close control
+SHEET_TOP_BAR = 64.0  # points below a sheet's top edge that are its top bar (where its Done sits)
+INPUT_SLACK = 8.0  # points around a text field within which a control on its row is the field's (a search's clear X)
+
+
+def _close_id(text: str) -> bool:
+    """(2.2.0 round 2, M2) Does an id say close and nothing else: its whole last word close or dismiss, or its last two
+    close button / dismiss button, and no word of CLOSE_NOT in it?"""
+    parts = name_parts(text)
+    if not parts or any(p in CLOSE_NOT for p in parts):
+        return False
+    return parts[-1] in CLOSE_WORDS or (len(parts) >= 2 and parts[-1] == "button" and parts[-2] in CLOSE_WORDS)
+
+
+def means_close(e: Element) -> bool:
+    """(2.2.0) Its label is exactly a close word (CLOSE_LABELS) or its id says close (_close_id), its id names nothing
+    else (CLOSE_NOT), and neither says back."""
+    if any(p in CLOSE_NOT for p in name_parts(e.identifier)):
+        return False
+    return (_close_id(e.identifier) or e.label.strip().casefold() in CLOSE_LABELS) and not _means_back(e)
+
+
+def _field_part(e: Element, items: list[Element]) -> bool:
+    """(2.2.0) Is the control a text field's own (a search field's clear button): inside a field's frame, or on its row
+    within INPUT_SLACK of its ends?"""
+    cx, cy = e.center
+    for f in items:
+        if f is e or f.role != "input" or f.width <= 0 or f.height <= 0:
+            continue
+        same_row = abs(f.center[1] - cy) <= max(f.height, e.height) / 2
+        if same_row and e.x <= f.x + f.width + INPUT_SLACK and e.x + e.width >= f.x - INPUT_SLACK:
+            return True
+    return False
+
+
+def _corner_size(screen: tuple[float, float]) -> tuple[float, float]:
+    return OWN_BACK_LANDSCAPE if screen[0] > screen[1] else OWN_BACK_UPRIGHT
+
+
+def _corner_of(rect: tuple[float, float, float, float], box: tuple[float, float, float, float],
+               screen: tuple[float, float], right: bool = True) -> bool:
+    """(2.2.0) Does the rect lie wholly in a top corner of the box (a sheet's frame, or the screen): within the corner's
+    OWN_BACK size across and down from the box's top-left (or, `right`, top-right) corner?"""
+    across, down = _corner_size(screen)
+    x, y, w, h = rect
+    bx, by, bw, _ = box
+    if not (y >= by - 1 and y + h <= by + down):
+        return False
+    return (x >= bx - 1 and x + w <= bx + across) or (right and x >= bx + bw - across and x + w <= bx + bw + 1)
+
+
+def _takes_close(e: Element) -> bool:
+    """A control a close control can be: takes a tap, enabled, no tab, row or link, not in an alert nor in a view another
+    process draws, nothing drawn over it, no bigger than CLOSE_MAX."""
+    return ((e.role == "button" or "tap" in e.actions) and e.role not in CLOSE_ROLES_NOT and e.enabled
+            and not e.in_alert and not e.placed and 0 < e.width <= CLOSE_MAX[0] and 0 < e.height <= CLOSE_MAX[1]
+            and not e.covered_by)
+
+
+def sheet_close(items: list[Element], screen: tuple[float, float],
+                sheet: tuple[float, float, float, float] | None = None) -> Element | None:
+    """(2.2.0) The one close control of the sheet in front, for `back` when the screen has no back button: an element
+    that takes a tap (_takes_close) whose label or id says close (means_close), never a text field's own control (a
+    search field's clear X). One thing listed twice (one_thing) counts once; None when none or several qualify: nothing
+    is guessed. (Round 2, M3) With a sheet known (`sheet`, its frame), only the sheet's own top corners count (never the
+    screen behind it), and a "Done" in its own top bar (SHEET_TOP_BAR below its top edge, anywhere across). (Round 2, M2)
+    With none known (an ordinary screen), only the screen's top-left corner counts, and only when the control is the
+    one control there: another control whose centre lies in that corner (a menu, a filter chip, a title button) means the
+    X is the header's own, and `back` swipes as before 2.2.0."""
+    def done_on_sheet(e: Element) -> bool:
+        if sheet is None or e.label.strip().casefold() != "done":
+            return False
+        x, y, w, _ = sheet
+        return y - 1 <= e.y and e.y + e.height <= y + SHEET_TOP_BAR and x - 1 <= e.x and e.x + e.width <= x + w + 1
+    if sheet is not None:
+        found = [e for e in items if _takes_close(e) and not _field_part(e, items)
+                 and ((means_close(e) and _corner_of(e.rect, sheet, screen)) or done_on_sheet(e))]
+        return found[0] if len(found) == 1 else one_thing(found)
+    whole = (0.0, 0.0, screen[0], screen[1])
+    found = [e for e in items if _takes_close(e) and not _field_part(e, items) and means_close(e)
+             and _corner_of(e.rect, whole, screen, right=False)]
+    one = found[0] if len(found) == 1 else one_thing(found)
+    if one is None:
+        return None
+    across, down = _corner_size(screen)
+    others = [e for e in items
+              if e is not one and (e.role == "button" or "tap" in e.actions or e.role == "input") and e.enabled
+              and not e.in_alert and e.width > 0 and e.height > 0 and not _same_place(e, one)
+              and 0 <= e.center[0] <= across and 0 <= e.center[1] <= down]
+    return None if others else one
+
+
+def typed_field(items: list[Element], sheet: tuple[float, float, float, float] | None = None) -> Element | None:
+    """(2.2.0 round 2, L5) A text field (in the sheet's frame, when one is known) that holds typed text (a value that
+    isn't its placeholder) or the keyboard's focus: closing the sheet by its X may throw that draft away."""
+    for e in items:
+        if e.role != "input" or e.in_alert or e.width <= 0 or e.height <= 0:
+            continue
+        if sheet is not None and not _holds(sheet, e.center):
+            continue
+        if e.focused or (e.value.strip() and not e.shows_placeholder):
+            return e
+    return None
+
+
+def picture_close(text: str) -> bool:
+    """(2.2.0) Is a line of the picture's text a close control's glyph alone ("X", "×", "✕")?"""
+    return text.strip().casefold() in CLOSE_GLYPHS
+
+
+GRABBER_LABELS = frozenset({"sheet grabber", "grabber"})
+GRABBER_MAX = (80.0, 30.0)
+
+
+def sheet_grabber(items: list[Element]) -> Element | None:
+    """(2.2.0) iOS's sheet grabber (the short bar at a sheet's top a person pulls down): by its label ("Sheet Grabber") or
+    an id with the part `grabber`, small, not in an alert nor another process's view. The one found, else None."""
+    found = [e for e in items
+             if (e.label.strip().casefold() in GRABBER_LABELS or "grabber" in name_parts(e.identifier))
+             and not e.in_alert and not e.placed and 0 < e.width <= GRABBER_MAX[0] and 0 < e.height <= GRABBER_MAX[1]]
+    return found[0] if len(found) == 1 else one_thing(found)
+
+
 def _is_back(node: ET.Element) -> bool:
     """A Back control by its own id or label (_says_back): the only control a bar's cover is lifted from (_on_bar). The
     tree's order can't tell a control laid on a bar from content under it (both come after the bar in real trees), so

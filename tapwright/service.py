@@ -37,9 +37,14 @@ SERVE_FLAGS = (("--apps", True, False), ("--dedicated", False, False), ("--phone
                ("--accounts", True, True), ("--maps", True, True), ("--policy", True, True), ("--port", True, False),
                ("--address", True, False), ("--no-log", False, False), ("--brief", False, False),
                ("--no-hints", False, False), ("--no-dialog", False, False), ("--video", False, False),
-               ("--settle-on-video", False, False), ("--restart-gate", True, False))
+               ("--settle-on-video", False, False), ("--restart-gate", True, False),
+               ("--system-touches", True, False), ("--privacy", True, False))  # (the last two: 2.2.0)
 FLAG_NAMES = frozenset(flag[2:].replace("-", "_") for flag, _, _ in SERVE_FLAGS)  # the dest names a saved service may hold
 GATE_VALUES = ("on", "off")  # --restart-gate
+CHOICES = {"system_touches": ("ask", "free"), "privacy": ("on", "off")}  # (2.2.0) serve's values for these
+# (2.2.0) said by `service status` and `doctor` when the daemon runs (or the service will start it) with --privacy off
+PRIVACY_OFF_LINE = ("Privacy: off (set by the phone's owner): notifications, Notification and Control Center, the lock "
+                    "screen and system pills reach agents and their transcripts as they are.")
 
 
 class ServiceError(ValueError):
@@ -63,6 +68,9 @@ def serve_args(values: dict[str, object]) -> list[str]:
         raise ServiceError("--settle-on-video needs --video")
     if values.get("restart_gate") is not None and values.get("restart_gate") not in GATE_VALUES:
         raise ServiceError(f"--restart-gate takes on or off, not {values.get('restart_gate')!r}")
+    for name, allowed in CHOICES.items():
+        if values.get(name) is not None and values.get(name) not in allowed:
+            raise ServiceError(f"--{name.replace('_', '-')} takes {' or '.join(allowed)}, not {values.get(name)!r}")
     args = ["serve", "--keep-alive"]
     for flag, takes, path in SERVE_FLAGS:
         value = values.get(flag[2:].replace("-", "_"))
@@ -178,10 +186,30 @@ def _forget() -> None:
         pass
 
 
+def privacy_off(info: dict | None, saved: list[str] | None) -> bool:
+    """(2.2.0) Does the running daemon say privacy off, or (none running) will the service's saved flags start it so?"""
+    if info is not None:
+        return info.get("privacy") == "off"
+    if saved is not None and "--privacy" in saved[:-1]:
+        return saved[saved.index("--privacy") + 1] == "off"
+    return False
+
+
 def flags_of(args: list[str]) -> dict:
-    """What `status` compares between the service and the running daemon: --keep-alive and the vault file."""
+    """What `status` compares between the service and the running daemon: --keep-alive, the vault file and (2.2.0
+    round 3, review 220b L3) the owner's switches --privacy and --system-touches (serve's defaults when not given)."""
+    def value(flag: str, default: str) -> str:
+        return args[args.index(flag) + 1] if flag in args[:-1] else default
     accounts = args[args.index("--accounts") + 1] if "--accounts" in args[:-1] else None
-    return {"keep_alive": "--keep-alive" in args, "accounts": accounts}
+    return {"keep_alive": "--keep-alive" in args, "accounts": accounts, "privacy": value("--privacy", "on"),
+            "system_touches": value("--system-touches", "ask")}
+
+
+def running_flags(info: dict) -> dict:
+    """The running daemon's side of flags_of, from its serve info (an older daemon's info names no switch: the
+    defaults)."""
+    return {"keep_alive": info.get("keep_alive"), "accounts": info.get("accounts"),
+            "privacy": info.get("privacy") or "on", "system_touches": info.get("system_touches") or "ask"}
 
 
 class Service:
@@ -316,11 +344,13 @@ class Service:
         else:
             where = f'the logon task "{TASK_NAME}" is {"installed" if task else "not installed"}'
         lines = [f"Service: {where}; the daemon is {'running' if info is not None else 'not running'}."]
+        if privacy_off(info, saved):
+            lines.append(PRIVACY_OFF_LINE)
         if unusable is not None:
             lines.append(f"The service's saved flags can't be used ({unusable}): automatic starts run a plain serve. Run "
                          "`tapwright service install` again with flags that work.")
         if info is not None and saved is not None:
-            want, have = flags_of(saved), {"keep_alive": info.get("keep_alive"), "accounts": info.get("accounts")}
+            want, have = flags_of(saved), running_flags(info)
             if want != have:
                 lines.append("The running daemon wasn't started with the service's flags (" + _differs(want, have) +
                              "): stop it with `tapwright serve --stop`; the next start (the task, or an agent's call) "
@@ -357,6 +387,10 @@ def _differs(want: dict, have: dict) -> str:
         said.append("--keep-alive " + ("missing" if want["keep_alive"] else "extra"))
     if want["accounts"] != have["accounts"]:
         said.append("--accounts " + ("missing" if have["accounts"] is None else "another file"))
+    for key in ("privacy", "system_touches"):  # (2.2.0 round 3, review 220b L3: the owner's switches)
+        if want.get(key) != have.get(key):
+            flag = "--" + key.replace("_", "-")
+            said.append(f"{flag} {want.get(key)} saved, {have.get(key)} running")
     return ", ".join(said) or "different flags"
 
 

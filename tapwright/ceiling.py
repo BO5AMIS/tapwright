@@ -19,11 +19,19 @@ class Ceiling:
     brief: bool = False  # `serve --brief`: answers are brief unless a call says `brief: false` (§13.4); not a limit
     maps: str | None = None  # `serve --maps DIR`: where the per-app map folders are (§18.9); a call can't move it
     no_hints: bool = False  # `serve --no-hints` (§30.4): no Known: or Hint: lines in any answer; not a limit
+    # (2.2.0) `serve --system-touches free`: a touch on a system layer (`system: true`) goes without a person's OK (the
+    # owner's flag alone, 2.2.0 round 2). "ask" (the default): a person is asked, on any phone
+    system_touches: str = "ask"
+    # (2.2.0) `serve --privacy off`: the owner's privacy switch. "on" (the default): system layers and the text at the
+    # top that isn't proven the app's own are cut from answers and pictures (veil.py). "off": they are read and shown as
+    # they are. Only the person starting the service sets it: no call, MCP flag or thin-call flag can
+    privacy: str = "on"
 
     @property
     def is_set(self) -> bool:
         return bool(self.apps or self.dedicated or self.phone or self.policy is not None or self.no_dialog or self.accounts
-                    or self.brief or self.maps or self.no_hints)
+                    or self.brief or self.maps or self.no_hints or self.system_touches != "ask"
+                    or self.privacy != "on")
 
     def check_maps(self, sent: str | None) -> tuple[str | None, str | None]:
         """(the maps root this call uses, why it is refused). With no daemon root: the call's own, else none (the tool's

@@ -77,7 +77,13 @@ def _result(text: str, image: str | None = None, is_error: bool = False,
 
 def _error(code: str, message: str) -> CallToolResult:
     """A failed call: `Error <code>: <message>` as the only content, with is_error set."""
-    return _result(f"Error {code}: {message}", is_error=True)
+    return _result(f"Error {code}: {_listed_words(message)}", is_error=True)
+
+
+def _listed_words(text: str) -> str:
+    """(2.2.0 round 2, L2) An answer in the words the listing gave: --lazy-tools and --no-hints list 1.8.5's tap, which
+    has no `system`, so how to ask for a system touch (ui.SYSTEM_ASK) is left out of what they answer."""
+    return text.replace(" " + ui.SYSTEM_ASK, "").replace(ui.SYSTEM_ASK, "") if LAZY_TOOLS else text
 
 
 class TapwrightServer(MCPServer):
@@ -144,7 +150,8 @@ class TapwrightServer(MCPServer):
 
 
 TARGET_SHORT = "Exactly one of ref, id, label, text, or x with y; index picks among matches."  # (1.9.0 round 2, eager only)
-ROUND2_ARGS = {"logs": ("all",), "look": ("elements",)}  # (1.9.0 round 2; 2.1.0: look's elements) arguments 1.8.5's listing didn't have
+# (1.9.0 round 2; 2.1.0: look's elements; 2.2.0: tap's and long_press's system) arguments 1.8.5's listing didn't have
+ROUND2_ARGS = {"logs": ("all",), "look": ("elements",), "tap": ("system",), "long_press": ("system",)}
 NEW_TOOLS_200 = ("pinch",)  # (2.0) tools 1.8.5's listing didn't have: left out of the lazy and --no-hints listing
 NEW_VALUES_200 = {"press_button": {"name": ("lock",)}}  # (2.0) values 1.8.5's listing didn't offer
 # (2.0) arguments whose default became "unset" (the daemon decides: an action's picture where a tree was cut short, a
@@ -284,7 +291,7 @@ async def _tool(tool: str, /, **args) -> CallToolResult:
     except Exception:  # the daemon unreachable: never crash the server
         logger.exception("tool %s crashed", tool)
         return _error("internal", f"{tool} failed unexpectedly. This is a bug; report it.")
-    text, image = answer.get("text") or "(no answer)", answer.get("image")
+    text, image = _listed_words(answer.get("text") or "(no answer)"), answer.get("image")
     if notice := _first_answer_notice():
         text += "\n" + notice
     if image and SHOTS_DIR is not None:  # file mode: one text item, the picture on disk
@@ -319,16 +326,19 @@ async def look(screenshot: bool = True, width: int = 600, labels: bool = False, 
 
 
 @server.tool(description=describe("tap"), structured_output=False)
-async def tap(target: Target, force: bool = False, look: bool = True, screenshot: bool | None = None,
+async def tap(target: Target, force: bool = False, system: bool = False, look: bool = True, screenshot: bool | None = None,
               dry_run: bool = False, brief: bool | None = None) -> CallToolResult:
-    return await _tool("tap", target=target, force=force, look=look, screenshot=screenshot, dry_run=dry_run, brief=brief)
+    extra = {"system": True} if system else {}  # (2.2.0; sent only when asked, so an older daemon takes the call)
+    return await _tool("tap", target=target, force=force, look=look, screenshot=screenshot, dry_run=dry_run, brief=brief,
+                       **extra)
 
 
 @server.tool(description=describe("long_press"), structured_output=False)
-async def long_press(target: Target, seconds: float = 1.0, force: bool = False, look: bool = True,
+async def long_press(target: Target, seconds: float = 1.0, force: bool = False, system: bool = False, look: bool = True,
                      screenshot: bool | None = None, dry_run: bool = False, brief: bool | None = None) -> CallToolResult:
+    extra = {"system": True} if system else {}  # (2.2.0)
     return await _tool("long_press", target=target, seconds=seconds, force=force, look=look, screenshot=screenshot,
-                       dry_run=dry_run, brief=brief)
+                       dry_run=dry_run, brief=brief, **extra)
 
 
 def _wire_names(**aliases: str):

@@ -46,7 +46,8 @@ def test_shared_texts_are_pinned_word_for_word():
     assert SHARED["viewer"].endswith("Their touches go first, and they can pause you. Give the link to the user only.")
     assert SHARED["back"].endswith("`not_actionable: no_action` when there is nothing to go back to.")
     assert EXTRA["tap"] == ("makes a real touch at the element's centre, or at the centre of its visible part "
-                            "when a bar covers the centre.")
+                            "when a bar covers the centre. `system: true` with a point touches a system layer (a "
+                            "timer's pill, a banner) once a person allows it.")  # (2.2.0)
     assert "`dry_run: true` on a touch or on `run` says what would happen without doing it." in INSTRUCTIONS
     assert SHARED["swipe"].startswith("Drag from `x0, y0` to `x1, y1`, in points, over `seconds` (default 0.35).")
 

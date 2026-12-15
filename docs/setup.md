@@ -131,6 +131,16 @@ ones as the daemon's own settings.
   phone, the XCTest passcode prompt, an iOS sheet automation can't answer); only the live view answers. No word on a
   button (Buy, Delete, Send, Post, Sign out) makes an agent's own touch wait for a person: since 1.7.5 none does. For a host that passes such a question to the model instead of showing it.
   Without it, a host that can show the dialog does, and the first answer, in chat or in the live view, wins.
+- **`--system-touches free`** (2.2.0, for a phone kept for testing): a touch an agent asks to make on a system layer
+  (a timer's pill, a banner: `tap` with `system: true`) goes without asking a person, whatever app list (`--apps`, a
+  hint only) a call came with. The default, `ask`, asks a person every time (in the host's dialog, else in the live
+  view), on any phone. Only the person starting the service sets it.
+- **`--privacy on|off`** (2.2.0, default `on`): with `off`, notifications, Notification and Control Center, the lock
+  screen and system pills are read and shown to agents as they are (no text cut at the top of the screen, nothing
+  painted black; a layer over the app is listed as the system's, never as a target), so they reach agent transcripts.
+  Only for a phone whose owner accepts that. Only the person starting the service sets it (also `tapwright service
+  install --privacy off`); no call can. Each agent's first answer, the live view, `tapwright service status` and
+  `tapwright doctor` say `Privacy: off (set by the phone's owner)`.
 - **`tapwright serve`** starts the authenticated local daemon with whole-phone access.
 - **`tapwright call`** sends one JSON call to that running daemon without starting another server. Example: `tapwright call look` or `tapwright call tap '{"target":{"id":"save"}}'`. Use a persistent MCP connection for lower per-call overhead.
 

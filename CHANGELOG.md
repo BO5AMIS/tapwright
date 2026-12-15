@@ -1,5 +1,69 @@
 # Changelog
 
+## 2.2.0, the Reach Update
+
+Two things an agent couldn't do on a real phone. Runner 15 as before.
+
+- An agent can touch a system layer when a person allows it. A timer's or a call's pill in the Dynamic Island, a
+  notification banner, Notification Center or Control Center over the app refuses every touch under it (`covered`,
+  `force` included), so an agent asked to close a ringing timer's pill could not. Now `tap` or `long_press` with
+  `system: true` and a point asks a person first, the same way a person's OK was asked before 1.7.5: in the host's
+  dialog when the agent's host has one (the call waits, up to 120 s), else in the live view (the call answers
+  `needs_confirmation` and goes through when it is made again after they allowed it). A decline is said, and the same
+  touch isn't asked again for a minute. An allow is for the point, the kind of layer the person was shown and the agent
+  that asked: another agent's call, or another kind of layer there by then, is asked anew. The request and the answer
+  name the layer by its kind and where the touch lands, never its text. Without an OK nothing changes: the refusals now end by saying how to ask.
+- The touch goes through the phone's runner with no front check. That check is what refused every touch under the
+  layer; the runner's own touch is one the system takes. Before the touch the phone is asked whether something of the
+  system is at the point (where the app is, nothing is asked and nothing touched) and asked again after the OK (gone:
+  nothing is touched).
+- When the touch brings another app to the front, the answer says which one and to go back with `open_app` (also when
+  a later step of a `run` failed). Its screen is answered as any other: an app list (`--apps`) is a hint only.
+  When the phone couldn't say which app was in front before the touch, the answer says so and names only the app
+  in front after it, unless that is the app the agent's last answer showed (nothing was opened).
+- A notification's or a call's banner (one that stayed past the read's 8 s wait, or any with privacy off) is no
+  longer touched by an ordinary touch, with privacy on and off, whether the agent's list showed it or the action's own
+  read found it (the aim wasn't in the agent's list): a tap, long press or any other touch aimed by ref, id, label or a
+  `{text}` at the banner's own element (or one inside its frame) is refused `covered` (`covered: e1 is a notification
+  banner's (the system's, over the app), not the app's, so nothing was touched; …`) with how to ask (`system: true`
+  and a person's OK). Over the home screen the same (`… over the home screen), not the home screen's …`); its own
+  icons and widgets are touched as before. Before, it opened the notification's app with no OK, and once the banner
+  had gone a touch aimed at its words, label or id landed on the app (or the home screen) under its old spot.
+  Control Center's tiles, Notification Center's rows and an alert's buttons are as before.
+- A read that is only a banner's tree over the app (SpringBoard's banner, or a call's) is never a match for
+  `wait_for`, a step's `if` or `expect`, nor proof that something has gone: the poll can't tell, and the wait goes on
+  (`timeout` at its end, saying a banner was over the app, or over the home screen; an `open_url` step's `expect`
+  too). Before, a banner whose words matched met the wait at once with privacy off, and after the read's 8 s wait
+  with privacy on.
+- `explore`, a repair, a replay, a saved route and a journey's own moves never ask and never touch a system layer, and
+  a dry run asks nobody. A phone kept for testing still asks, unless its owner starts the service with
+  `tapwright serve --system-touches free` (the owner's flag alone; no call can set it). `--lazy-tools` and `--no-hints`,
+  whose tap has no `system`, don't tell how to ask.
+- The owner's privacy switch: `tapwright serve --privacy on|off` (also saved by `tapwright service install`). `on`, the
+  default, is everything as before. `off` is for a phone whose owner accepts that notifications reach agent
+  transcripts: the top-band rule is off (text at the top is listed as read, no 8 s proof, no black paint in pictures),
+  and system layers are read and listed like any screen (a notification banner over the app, a pill's layer,
+  Notification and Control Center, the lock screen). A layer over the app is still found, and its lines are listed
+  after the app's under `System`, with no refs: they are never touched by their words nor matched by `wait_for`,
+  `if`, `expect` or `back`, and a touch under the layer is refused `covered` as before. The passcode rules, unlock
+  limits, explore's and a repair's skip floor and the touch-safety checks stay, and a system touch still needs a
+  person's OK unless `--system-touches free`. Each agent's first answer (a refusal too), the live view, `service
+  status` and `doctor` say `Privacy: off (set by the phone's owner)`, and `service status` says when the running
+  daemon's `--privacy` or `--system-touches` isn't the service's. Only the person starting the service sets it: no
+  tool argument, MCP flag or thin-call flag can.
+- `back` closes a sheet by its close control. A product page shown as a sheet, with a round X in its top-left corner and
+  no back button, wasn't closed by `back`'s edge swipe. The order is now: the app's back button, then the sheet's close
+  control (a label exactly Close, Dismiss or an X, or an id whose last word is close or dismiss and that names no
+  banner, chip, filter, tab or delete; in a known sheet's own top corners, where its top bar's Done counts too, or on an
+  ordinary screen only alone in the top-left corner), then the sheet's other ways out or the edge swipe, then, when the
+  swipe moved nothing, a pull down by the sheet's grabber. On a screen whose elements were read in part, the close
+  control comes from the agent's last answer or one small X alone in the picture's top-left corner, and on a slow app's
+  picture view from that X too, only when no back control shows. An X in the middle of the screen, a search field's
+  clear button, a tab, an alert's button or a system layer's is never taken, and a sheet with typed text in a field is
+  never closed by its X (`no_action`, saying why; with no sheet known, a field anywhere on the screen counts). On a
+  cut read after an answer that listed a sheet, only that sheet's own X counts, never one from the picture. The answer
+  says what `back` used.
+
 ## 2.1.3
 
 Small fixes the 2.1.2 reviews left for later, and tests that no longer depend on how fast the computer is. Runner 15

@@ -149,6 +149,8 @@ def band(screen: "tuple[float, float] | None") -> float:
 
 
 UNPROVEN = "unproven"
+# (2.2.0) the phone's owner started the service with `tapwright serve --privacy off`: no layer is found, nothing cut
+OFF = "privacy off"
 
 
 @dataclasses.dataclass(frozen=True)
@@ -186,11 +188,16 @@ class Veil:
     # the answer lists there (the text cut is unchanged: covers() never looks at either)
     paint_to: float = 0.0
     shown: "tuple[tuple[float, float, float, float], ...]" = dataclasses.field(default=(), compare=False, repr=False)
+    # (2.2.0 round 3, review 220b M1) a layer found with privacy off (`tapwright serve --privacy off`): the lines it
+    # covers are listed, marked as the system's, and the picture is sent as taken; but it is the touch and match side's
+    # layer as with privacy on (cut() and covers() unchanged): its lines are never a ref, a {text}, wait_for, if or
+    # expect match or the app's back button, and an o ref it covers is refused covered
+    listed: bool = False
 
     @property
     def signal(self) -> bool:
         """(PF2c) Did a detector find a layer (not only the rule's cut of text not proven the app's own)?"""
-        return self.why != UNPROVEN
+        return self.why not in (UNPROVEN, OFF)
 
     def region(self, screen: "tuple[float, float]") -> "tuple[float, float, float, float]":
         """The region the layer covers, in points: its box, the band, or the whole screen."""
@@ -701,3 +708,17 @@ def mask(picture: bytes, screen: "tuple[float, float]", veil: Veil) -> bytes:
     out = io.BytesIO()
     img.save(out, "JPEG", quality=90)
     return out.getvalue()
+
+
+def none_cut() -> Veil:
+    """(2.2.0) The layer of an answer made with privacy off (`tapwright serve --privacy off`) when no detector found a
+    system layer: it covers nothing (an empty box at the screen's corner, reaching nothing), is no detector's signal, and
+    paints nothing. (Round 3, M1) A layer a detector found is kept with privacy off too (Veil.listed)."""
+    return Veil((0.0, 0.0, 0.0, 0.0), OFF, reach=0.0)
+
+
+def in_signs(rect: "tuple[float, float, float, float]", signs: "Iterable[tuple[float, float]]") -> bool:
+    """(2.2.0 round 3) Is a line's centre in the rows (top, bottom in points) of one of a layer's detector regions
+    (Veil.signs)?"""
+    cy = rect[1] + rect[3] / 2
+    return any(top <= cy <= bottom for top, bottom in signs)

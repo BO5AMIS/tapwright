@@ -1308,6 +1308,7 @@ function createVideoBlock(io) {
     if (wsOpen && status) {
       if (status.driver === "agent" || status.driver === "person") core.push(status.driver + " driving");
       if (paused) core.push("agent paused");
+      if (status.privacy === "off") core.push("privacy off"); /* (2.2.0) set by the phone's owner: serve --privacy off */
     }
     if (haveFrame && !streamLive && !videoOn) core.push("picture reconnecting");
     if (shown.coverage === "app-window") core.push("app window only");
