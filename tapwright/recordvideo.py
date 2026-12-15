@@ -283,7 +283,7 @@ def part_name(path: Path) -> Path:
 class Mp4Writer:
     """H.264 in a fragmented MP4 with PyAV (MUX_OPTIONS: a kill leaves a file that plays up to the last whole fragment).
     The size is the first picture's (cut to even numbers); a later picture of another size (a rotation) is fitted into
-    it. Written to a `.part` file; `commit()` renames it."""
+    it. Written to a `.part` file; `commit()` copies it into a plain MP4 under the final name."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -295,6 +295,7 @@ class Mp4Writer:
         self.encoder: str | None = None
         self._held = None  # the newest packet: its duration is known only when the next one (or the end) comes
         self._picture: Image.Image | None = None  # the newest picture, at the video's size (repeat encodes it again)
+        self.kept_fragmented: str | None = None  # (2.1.3) why commit kept the fragmented file as the take, if it did
 
     def _open_with(self, name: str, size: tuple[int, int]) -> None:
         """One encoder, opened here with the file's own options. Raises when it can't be used for a file."""
@@ -384,7 +385,20 @@ class Mp4Writer:
             container.close()
 
     def commit(self) -> None:
-        os.replace(self.part, self.path)
+        """The finished take under its name. (2.1.3, review 212 L2) As a plain MP4: the fragments copied by stream copy
+        (no encoding again) into one file whose index, with the length, is at its start (`+faststart`), so every player
+        shows the length and seeks well; the fragmented form is only for the `.part` a kill may leave. When the copy
+        fails the fragmented file is the take (it plays) and `kept_fragmented` says why: the take is never lost for it."""
+        plain = plain_name(self.part)
+        try:
+            remux(self.part, plain)
+            os.replace(plain, self.path)
+        except Exception as e:  # noqa: BLE001 - any failure of the copy: the fragmented file is kept
+            _unlink(plain)
+            self.kept_fragmented = _why(e)
+            os.replace(self.part, self.path)
+            return
+        _unlink(self.part)
 
     def abandon(self) -> None:
         if self.container is not None:
@@ -397,6 +411,26 @@ class Mp4Writer:
             self.part.unlink()
         except OSError:
             pass
+
+
+def plain_name(part: Path) -> Path:
+    """(2.1.3) Where a finished `.part` is copied into a plain MP4 before it takes the final name."""
+    return part.with_name(part.name + ".plain")
+
+
+def remux(src: Path, dst: Path) -> None:
+    """(2.1.3) `src`'s video copied into `dst` as a plain MP4 with its index first (`+faststart`): the packets as they
+    are, with their times, so the pictures and where they are in the video don't change."""
+    import av
+    with av.open(str(src)) as given:
+        stream = given.streams.video[0]
+        with av.open(str(dst), "w", format="mp4", options={"movflags": "+faststart"}) as out:
+            copy = out.add_stream_from_template(stream)
+            for packet in given.demux(stream):
+                if packet.dts is None:
+                    continue  # (the demuxer's empty packet at the end)
+                packet.stream = copy
+                out.mux(packet)
 
 
 def sidecar_path(out: Path) -> Path:
@@ -679,6 +713,8 @@ def recover_leftovers(path: Path, tell: Callable[[str], None]) -> tuple[int, int
     dead, live = leftovers(path)
     saved = left = emptied = 0
     for lo in dead:
+        if lo.video is not None:
+            _unlink(plain_name(lo.video))  # (2.1.3) a copy a kill cut short: its .part is whole and saved below
         done = _save_leftover(path, lo, tell)
         saved += done is True
         left += done is False
@@ -1048,6 +1084,10 @@ def run(out: str, seconds: float | None = None, fps: int | None = None, *,
             writer.commit()
             sidecar.commit()
             committed = True
+            kept = getattr(writer, "kept_fragmented", None)
+            if kept is not None:
+                print(f"tapwright record-video: {path} is kept as a fragmented MP4 (it couldn't be copied into a plain "
+                      f"one: {kept}); it plays, but some players show no length or seek slowly", file=sys.stderr)
         except Exception as e:  # noqa: BLE001 - a file that can't be finished is deleted, never half-saved
             print(f"tapwright record-video: couldn't finish the file ({_why(e)}); nothing was saved", file=sys.stderr)
             return 1

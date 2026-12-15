@@ -342,7 +342,10 @@ It prints the file, its length and the number of frames. `tapwright serve` must 
   it cleanly only with Ctrl+Break sent to its process group (start it in a group of its own); a SIGINT or SIGTERM sent
   with `os.kill`, or `taskkill /F`, ends it at once. The video and `demo.frames.json` appear together, or not at
   all: if the file can't be finished (the disk is full) both are deleted and it says so; if an error cuts the recording
-  short, what was recorded is saved and the error is said.
+  short, what was recorded is saved and the error is said. A finished recording is a plain MP4 with its index (and its
+  length) at the start: what was written while recording is copied into it, not encoded again. If that copy fails the
+  fragmented file written while recording is kept as the video instead (it plays, but some players show no length or
+  seek slowly), and the command says so.
 - Started from an agent's background shell or a CI step, it can be ended by that shell's time limit before
   `--seconds`: give the limit more than `--seconds`, or run it in a terminal of its own. If it is killed anyway (no
   chance to finish), nothing is lost but about the last second: while it records, the video is written as a fragmented

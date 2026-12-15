@@ -6,7 +6,10 @@ from test_session import Recorder
 
 from tapwright import session as session_module
 from tapwright.device import AppNotAnswering, ConnectionLost
+from tapwright import video
 from tapwright.session import Session
+
+needs_av_213 = pytest.mark.skipif(not video.available(), reason="PyAV is not installed")
 
 
 @pytest.fixture
@@ -92,3 +95,100 @@ def test_a_frame_list_kept_without_its_video_says_how_to_stop_the_note(tmp_path,
     assert recordvideo.run(str(tmp_path / "take.mp4"), recover=True) == 1
     err = capsys.readouterr().err
     assert frames_part.exists() and "left as it is; move or delete it to stop this note" in err, err
+
+
+def _take(tmp_path, name="take.mp4"):
+    """A finished recording by the real writer: five pictures from 100 ms, a still screen to 3.55 s."""
+    from test_record_video_212 import jpeg
+
+    from tapwright import recordvideo
+    from tapwright.recordvideo import Part, Recorder
+
+    out = tmp_path / name
+    out.write_bytes(b"")  # (run's reserved name)
+    w = recordvideo.Mp4Writer(out)
+    r = Recorder(w, start_ms=0)
+    for i in range(1, 6):
+        r.add(Part(jpeg(i), i, i * 100, "screen"), i * 100)
+    for now in range(600, 3550, 100):
+        r.tick(now)
+    r.finish(3550)
+    w.close(max(3550, r.video_end))
+    fragmented = __import__("test_record_video_212").decoded_times(w.part)
+    return out, w, fragmented
+
+
+def _plays(path):
+    import av
+    with av.open(str(path)) as c:
+        s = c.streams.video[0]
+        times = [int(f.pts * f.time_base * 1000) for f in c.decode(s)]
+        return times, c.duration
+
+
+@needs_av_213
+def test_a_finished_recording_is_a_plain_mp4_with_its_index_first(tmp_path):
+    """REVIEW-212 L2: the finished file was the fragmented MP4 itself, with no length in its header (some players show
+    none, or seek poorly). It is copied (no encoding again) into a plain MP4, its index first; the pictures and their
+    places in the video are the same."""
+    from test_record_video_212 import boxes
+
+    from tapwright import recordvideo
+
+    out, w, fragmented = _take(tmp_path)
+    w.commit()
+    kinds = [k for k, _, _ in boxes(out.read_bytes())]
+    assert "moof" not in kinds and kinds.index("moov") < kinds.index("mdat"), kinds
+    times, duration = _plays(out)
+    assert times == fragmented and times[0] == 100 and duration is not None and abs(duration / 1e6 - 3.45) < 0.01
+    assert w.kept_fragmented is None and not w.part.exists()
+    assert not recordvideo.plain_name(w.part).exists()
+
+
+@needs_av_213
+def test_a_copy_that_fails_keeps_the_fragmented_take(tmp_path, monkeypatch):
+    """If the copy into a plain MP4 fails, the fragmented file is the take (it plays): never lost for it."""
+    from test_record_video_212 import boxes
+
+    from tapwright import recordvideo
+
+    def broken(src, dst):
+        dst.write_bytes(b"half")
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(recordvideo, "remux", broken)
+    out, w, fragmented = _take(tmp_path)
+    w.commit()
+    assert "moof" in [k for k, _, _ in boxes(out.read_bytes())]
+    assert _plays(out)[0] == fragmented and w.kept_fragmented == "the disk is full"
+    assert not w.part.exists() and not recordvideo.plain_name(w.part).exists()
+
+
+def test_a_copy_left_by_a_run_killed_while_finishing_is_removed_and_its_part_saved(tmp_path, capsys):
+    """A kill during the copy leaves its .plain beside the whole .part: the .part is saved as any killed run's, the
+    cut copy removed."""
+    from test_record_video_212 import DEAD_PID, fake_part
+    from test_record_video_cr34_212 import _one_fragment
+
+    from tapwright import recordvideo
+
+    video_part, _ = fake_part(tmp_path, DEAD_PID, _one_fragment())
+    cut = recordvideo.plain_name(video_part)
+    cut.write_bytes(b"\0\0\0\x08ftyp")
+    assert recordvideo.run(str(tmp_path / "take.mp4"), recover=True) == 0, capsys.readouterr().err
+    assert not cut.exists() and (tmp_path / "take.recovered.mp4").exists()
+
+
+def test_a_take_kept_fragmented_is_said(tmp_path, monkeypatch, capsys):
+    from test_record_video import FakeSource, FakeWriter, Now
+
+    from tapwright import recordvideo
+    from tapwright.recordvideo import Part
+
+    monkeypatch.setattr(video, "available", lambda: True)
+    w = FakeWriter()
+    w.kept_fragmented = "the disk is full"
+    out = tmp_path / "k.mp4"
+    assert recordvideo.run(str(out), connect_fn=lambda: FakeSource([Part(b"a", 1, 5, "screen")]),
+                           writer_factory=lambda p: w, clock=Now(0), mono=Now(0.0)) == 0
+    err = capsys.readouterr().err
+    assert f"{out} is kept as a fragmented MP4" in err and "the disk is full" in err, err
