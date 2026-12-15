@@ -340,8 +340,11 @@ It prints the file, its length and the number of frames. `tapwright serve` must 
 - Ctrl+C is safe at any moment: the command finishes the file, with the frames still waiting. So are SIGTERM and
   SIGHUP on macOS and Linux, and Ctrl+Break and closing its console window on Windows. On Windows another program stops
   it cleanly only with Ctrl+Break sent to its process group (start it in a group of its own); a SIGINT or SIGTERM sent
-  with `os.kill`, or `taskkill /F`, ends it at once. The video and `demo.frames.json` appear together, or not at
-  all: if the file can't be finished (the disk is full) both are deleted and it says so; if an error cuts the recording
+  with `os.kill`, or `taskkill /F`, ends it at once. If the file can't be finished (the disk is full) both files are
+  deleted and it says so. Once both are finished nothing is deleted: if the video can't be put under its name, the whole
+  take is kept in its `.part` files and the command says so and how to save it (`--recover` with the same `--out`); if
+  only the frame list can't, the video is saved and the frame list is left as its `.part` file, which the command
+  names. If an error cuts the recording
   short, what was recorded is saved and the error is said. A finished recording is a plain MP4 with its index (and its
   length) at the start: what was written while recording is copied into it, not encoded again. If that copy fails the
   fragmented file written while recording is kept as the video instead (it plays, but some players show no length or
