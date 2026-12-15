@@ -4,7 +4,6 @@ back to the original positions, instead of one regular expression per value."""
 from fakes import bare
 import json
 import random
-import time
 import urllib.parse
 from io import StringIO
 
@@ -13,6 +12,7 @@ from test_account_values_raw_inside import BUNDLE, daemon
 from test_daemon import finish, make, run, started
 from test_pr10_cycle4 import logging_to, with_accounts
 from test_pr10_cycle7 import HEADER, pull_with
+from work import grows_linearly, steps
 
 from tapwright import accounts as accountlib
 from tapwright import diagnostics, mapkeeper, routes, trip
@@ -91,42 +91,47 @@ def test_the_three_space_trace_is_refused_so_a_long_space_run_costs_nothing(tmp_
     loaded = accountlib.load(write(tmp_path, {"password": "   "}), git=lambda args, cwd: None)
     assert loaded.problem is not None
     text = "x" + " " * 16000 + "y"
-    began = time.perf_counter()
     assert loaded.scrub(text) == text
-    assert time.perf_counter() - began < 0.2
+    # (PR #36: the work counted, not timed) nothing is looked for: the same few steps whatever the run's length
+    assert steps(loaded.scrub, "x" + " " * 1000 + "y")[1] == steps(loaded.scrub, text)[1]
 
 
-# ---- performance ----
-def timed(found: accountlib.Redaction, text: str) -> tuple[str, float]:
-    began = time.perf_counter()
-    out = found.scrub(text)
-    return out, time.perf_counter() - began
-
-
+# ---- performance (PR #36: the work counted, not timed: a text 4 times as long costs at most work.LINEAR times as much,
+# which a quadratic or backtracking redaction breaks; a wall-clock limit failed on a loaded CI runner) ----
 def test_many_and_overlapping_matches_and_long_runs_stay_fast():
-    out, took = timed(redaction("abc "), "abc " * 16000)
-    assert took < 0.2 and "abc" not in out
-    out, took = timed(redaction("aaaa"), "a" * 20000)
-    assert took < 0.2 and out == "<t0's password>"
-    out, took = timed(redaction("some-pw-1"), "x" + " " * 16000 + "y")
-    assert took < 0.2 and out == "x" + " " * 16000 + "y"
-    out, took = timed(redaction("a b c"), "a" + " " * 16000 + "b c")
-    assert took < 0.2 and out == "<t0's password>"
+    found = redaction("abc ")
+    assert "abc" not in found.scrub("abc " * 16000)
+    grows_linearly(found.scrub, lambda n: "abc " * n, 1000)
+    found = redaction("aaaa")
+    assert found.scrub("a" * 20000) == "<t0's password>"
+    grows_linearly(found.scrub, lambda n: "a" * n, 2000)
+    found = redaction("some-pw-1")
+    assert found.scrub("x" + " " * 16000 + "y") == "x" + " " * 16000 + "y"
+    grows_linearly(found.scrub, lambda n: "x" + " " * n + "y", 2000)
+    found = redaction("a b c")
+    assert found.scrub("a" + " " * 16000 + "b c") == "<t0's password>"
+    grows_linearly(found.scrub, lambda n: "a" + " " * n + "b c", 2000)
+
+
+ESCAPES = ["%25", "%2F", "%41", "%E2%80%8E", "\\u0041", "\\\\", "\\x41", "\\n", "+", " ", "%C3%A9", "\\ud83d\\ude00",
+           "\\U0001F600", "\\\"", "%5C", "%", "\\", "a", "b", "‎"]
+
+
+def random_escapes(size: int) -> str:
+    rng = random.Random("cycle14-escapes")
+    text = ""
+    while len(text) < size:
+        text += rng.choice(ESCAPES)
+    return text
 
 
 def test_a_long_line_of_random_escapes_stays_fast():
-    rng = random.Random("cycle14-escapes")
-    pieces = ["%25", "%2F", "%41", "%E2%80%8E", "\\u0041", "\\\\", "\\x41", "\\n", "+", " ", "%C3%A9", "\\ud83d\\ude00",
-              "\\U0001F600", "\\\"", "%5C", "%", "\\", "a", "b", "‎"]
-    text = ""
-    while len(text) < 64 * 1024:
-        text += rng.choice(pieces)
+    text = random_escapes(64 * 1024)
     found = redaction("abc-secret-1", "tester2@example.com")
-    out, took = timed(found, text)
-    assert took < 0.2 and out == text
-    began = time.perf_counter()
+    assert found.scrub(text) == text
     assert not found.holds(text)
-    assert time.perf_counter() - began < 0.2
+    grows_linearly(found.scrub, random_escapes, 8 * 1024)
+    grows_linearly(found.holds, random_escapes, 8 * 1024)
 
 
 # ---- property tests: a value encoded per character, nested, with marks and whitespace ----
